@@ -593,6 +593,7 @@ fn recognize(db: &Arc<Db>, job: &Job, p: &Project) -> Result<(), String> {
                     &vad_path,
                     settings.whisper_vad,
                     &rec.source,
+                    &settings.whisper_device,
                     db,
                     &job.id,
                     &mut on_event,

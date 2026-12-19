@@ -273,6 +273,7 @@ pub fn transcribe(
     vad_model_path: &Path,
     use_vad: bool,
     language: &str,
+    device: &str,
     db: &Arc<Db>,
     job_id: &str,
     on_event: &mut dyn FnMut(AsrEvent),
@@ -282,7 +283,7 @@ pub fn transcribe(
     trace(&root, &format!("start input={} model={}", input.display(), model_path.display()));
     trace(&root, &format!("cpu {}", cpu_features()));
     let result = transcribe_inner(
-        input, ffmpeg, model_path, vad_model_path, use_vad, language, db, job_id, on_event,
+        input, ffmpeg, model_path, vad_model_path, use_vad, language, device, db, job_id, on_event,
     );
     match &result {
         Ok(()) => trace(&root, "finished ok"),
@@ -298,6 +299,7 @@ fn transcribe_inner(
     vad_model_path: &Path,
     use_vad: bool,
     language: &str,
+    device: &str,
     db: &Arc<Db>,
     job_id: &str,
     on_event: &mut dyn FnMut(AsrEvent),
@@ -339,6 +341,7 @@ fn transcribe_inner(
         .arg(if use_vad { "1" } else { "0" })
         .arg(raw_event.as_str())
         .arg(samples.len().to_string())
+        .arg(if device.trim().eq_ignore_ascii_case("gpu") { "gpu" } else { "cpu" })
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(child_stderr);
@@ -471,7 +474,7 @@ fn emit(v: Value) {
 /// Entry của tiến trình con: `qcut --whisper-child <root> <model> <vad> <use_vad> <lang> <n_samples>`;
 /// nhận n_samples f32 little-endian qua stdin, in sự kiện JSON mỗi dòng ra stdout.
 pub fn child_main(args: &[String]) -> i32 {
-    if args.len() < 6 {
+    if args.len() < 7 {
         return 2;
     }
     let root = PathBuf::from(&args[0]);
@@ -482,6 +485,7 @@ pub fn child_main(args: &[String]) -> i32 {
     let use_vad = args[3] == "1";
     let language = args[4].clone();
     let n: usize = args[5].parse().unwrap_or(0);
+    let use_gpu = args[6] == "gpu";
 
     let mut samples: Vec<f32> = Vec::with_capacity(n);
     {
@@ -512,7 +516,7 @@ pub fn child_main(args: &[String]) -> i32 {
             language,
         } => emit(json!({"t": "seg", "s": start, "e": end, "text": text, "lang": language})),
     };
-    match run_whisper(&root, &samples, &model, &vad, use_vad, &language, &mut on_event) {
+    match run_whisper(&root, &samples, &model, &vad, use_vad, &language, use_gpu, &mut on_event) {
         Ok(()) => {
             emit(json!({"t": "done"}));
             0
@@ -531,6 +535,7 @@ fn run_whisper(
     vad_model_path: &Path,
     use_vad: bool,
     language: &str,
+    use_gpu: bool,
     on_event: &mut dyn FnMut(AsrEvent),
 ) -> Result<(), String> {
     let raw_language = language.trim();
@@ -548,6 +553,26 @@ fn run_whisper(
     if !info.is_null() {
         let s = unsafe { CStr::from_ptr(info) }.to_string_lossy().to_string();
         trace(root, &format!("system_info {}", s.trim()));
+        // Bản whisper.cpp được build với lệnh CPU mà máy này không có -> sẽ chết bằng ILLEGAL_INSTRUCTION.
+        #[cfg(target_arch = "x86_64")]
+        {
+            let mut missing: Vec<&str> = Vec::new();
+            if s.contains(" AVX2 = 1") && !is_x86_feature_detected!("avx2") {
+                missing.push("AVX2");
+            }
+            if s.contains(" FMA = 1") && !is_x86_feature_detected!("fma") {
+                missing.push("FMA");
+            }
+            if s.contains(" AVX512 = 1") && !is_x86_feature_detected!("avx512f") {
+                missing.push("AVX512");
+            }
+            if !missing.is_empty() {
+                return Err(format!(
+                    "Bản whisper.cpp trong app được build với {} nhưng CPU này không hỗ trợ. Cần build lại whisper-rs-sys với GGML_NATIVE=OFF và tắt các lệnh đó (chỉ giữ AVX/F16C).",
+                    missing.join("/")
+                ));
+            }
+        }
     }
 
     // Silero VAD needs at least a second of audio to be meaningful; skip it for tiny clips.
@@ -578,9 +603,10 @@ fn run_whisper(
     }
 
     trace(root, "load whisper model");
-    // Luôn CPU: GPU backend (Vulkan/CUDA) là nguồn crash native phổ biến và app quảng bá chạy CPU.
+    // GPU chỉ có tác dụng nếu whisper-rs được build với feature vulkan/cuda; nếu không sẽ tự dùng CPU.
     let mut cparams = WhisperContextParameters::default();
-    cparams.use_gpu(false);
+    cparams.use_gpu(use_gpu);
+    trace(root, &format!("device={}", if use_gpu { "gpu" } else { "cpu" }));
     let ctx = WhisperContext::new_with_params(model_path, cparams)
         .map_err(|e| format!("Không tải được model Whisper ({}): {}", model_path.display(), e))?;
     trace(root, "model loaded");

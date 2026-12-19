@@ -2444,7 +2444,7 @@ impl App {
         });
     }
 
-    fn save_settings_from_ui(&mut self) {
+    pub(super) fn save_settings_from_ui(&mut self) {
         let mut s = self.settings.clone();
         s.api_key = Some(self.api_key_input.clone());
         for c in s.providers.iter_mut() {
@@ -2747,6 +2747,17 @@ impl App {
                 );
             });
             ui.checkbox(&mut self.settings.whisper_vad, "Dùng VAD Silero lọc khoảng lặng");
+            field(ui, "Thiết bị Whisper", |ui| {
+                combo_pairs(
+                    ui,
+                    "settings_whisper_device",
+                    &mut self.settings.whisper_device,
+                    &[
+                        ("cpu", "CPU"),
+                        ("gpu", "GPU (cần bản build Vulkan/CUDA, không có thì tự dùng CPU)"),
+                    ],
+                );
+            });
             field(ui, "Thiết bị OCR mặc định", |ui| {
                 combo_pairs(
                     ui,
@@ -2896,6 +2907,27 @@ impl App {
                     .size(12.0)
                     .color(theme::muted()),
             );
+        });
+        ui.add_space(8.0);
+        card(ui, "Thiết bị chạy Whisper", |ui| {
+            let before = self.settings.whisper_device.clone();
+            field(ui, "Thiết bị", |ui| {
+                settings_combo(
+                    ui,
+                    "models_whisper_device",
+                    &mut self.settings.whisper_device,
+                    &[("cpu", "CPU"), ("gpu", "GPU")],
+                    160.0,
+                );
+            });
+            ui.label(
+                RichText::new("GPU chỉ có tác dụng khi app được build với Vulkan/CUDA và máy có card hỗ trợ; nếu không sẽ tự chạy bằng CPU. CPU luôn dùng được nhưng chậm hơn, nên chọn model tiny/base/small.")
+                    .size(12.0)
+                    .color(theme::muted()),
+            );
+            if self.settings.whisper_device != before {
+                self.save_settings_from_ui();
+            }
         });
         ui.add_space(8.0);
         let models: Vec<Value> = status

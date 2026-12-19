@@ -2221,6 +2221,20 @@ impl App {
                     theme::muted(),
                     12.0,
                 );
+                {
+                    let before = self.settings.whisper_device.clone();
+                    field(ui, "Thiết bị Whisper", |ui| {
+                        combo_pairs(
+                            ui,
+                            "rec_whisper_device",
+                            &mut self.settings.whisper_device,
+                            &[("cpu", "CPU"), ("gpu", "GPU")],
+                        );
+                    });
+                    if self.settings.whisper_device != before {
+                        self.save_settings_from_ui();
+                    }
+                }
                 if settings_info.is_empty() {
                     note(
                         ui,
