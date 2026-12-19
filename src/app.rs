@@ -592,12 +592,25 @@ fn active_original_subtitle_text(p: &Project, t: f64) -> String {
 fn preview_subtitle_text(p: &Project, t: f64, show_original: bool) -> String {
     let new_text = active_new_subtitle_text(p, t);
     if !new_text.is_empty() {
-        new_text
-    } else if show_original {
-        active_original_subtitle_text(p, t)
-    } else {
-        String::new()
+        return new_text;
     }
+    // Before any subtitle/translation exists, show the recognized text so the layer is visible
+    // (export falls back to the original text the same way).
+    let any_new = p
+        .segments
+        .iter()
+        .any(|s| !s.subtitle.is_empty() || !s.translation.is_empty());
+    if show_original || !any_new {
+        let orig = active_original_subtitle_text(p, t);
+        if !orig.is_empty() {
+            return orig;
+        }
+    }
+    // No segments at all: editor-only placeholder so the new subtitle layer can be seen and moved.
+    if p.segments.is_empty() {
+        return "Phụ đề hiển thị ở đây".into();
+    }
+    String::new()
 }
 
 fn active_subtitle_text(p: &Project, t: f64) -> String {

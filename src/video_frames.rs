@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender};
 
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
@@ -39,6 +40,8 @@ pub struct VideoFrames {
     w: u32,
     h: u32,
     tex: Option<TextureHandle>,
+    last_rgba: Option<Arc<Vec<u8>>>,
+    frame_id: u64,
     shown_t: f64,
     // phát
     stream: Option<Stream>,
@@ -68,6 +71,8 @@ impl VideoFrames {
             w: 0,
             h: 0,
             tex: None,
+            last_rgba: None,
+            frame_id: 0,
             shown_t: -1.0,
             stream: None,
             queue: VecDeque::new(),
@@ -89,16 +94,30 @@ impl VideoFrames {
         self.stream = None;
         self.queue.clear();
         self.tex = None;
+        self.last_rgba = None;
         self.shown_t = -1.0;
         self.path = None;
     }
 
-    fn upload(&mut self, ctx: &Context, rgba: &[u8]) {
+    /// CPU copy of the frame currently shown (for glass blur). Key changes with every new frame.
+    pub fn cpu_frame(&self) -> Option<crate::preview::Frame> {
+        let rgba = self.last_rgba.as_ref()?;
+        Some(crate::preview::Frame {
+            key: format!("v{}", self.frame_id),
+            w: self.w,
+            h: self.h,
+            rgba: Arc::clone(rgba),
+        })
+    }
+
+    fn upload(&mut self, ctx: &Context, rgba: Vec<u8>) {
         let (w, h) = (self.w as usize, self.h as usize);
         if rgba.len() != w * h * 4 {
             return;
         }
-        let img = ColorImage::from_rgba_unmultiplied([w, h], rgba);
+        let img = ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+        self.frame_id += 1;
+        self.last_rgba = Some(Arc::new(rgba));
         match &mut self.tex {
             Some(t) => t.set(img, TextureOptions::LINEAR),
             None => self.tex = Some(ctx.load_texture("qcut-video-frame", img, TextureOptions::LINEAR)),
@@ -226,7 +245,7 @@ impl VideoFrames {
             self.still_inflight = false;
             if self.path.as_deref() == Some(p.as_path()) {
                 if let Some(bytes) = data {
-                    self.upload(ctx, &bytes);
+                    self.upload(ctx, bytes);
                     self.shown_t = ft;
                     self.last_error.clear();
                 } else if self.tex.is_none() {
@@ -271,7 +290,7 @@ impl VideoFrames {
                 }
             }
             if let Some((ft, buf)) = pick {
-                self.upload(ctx, &buf);
+                self.upload(ctx, buf);
                 self.shown_t = ft;
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(16));

@@ -358,8 +358,12 @@ impl App {
                                 img,
                                 TextureOptions::LINEAR,
                             );
+                            // Drop blurs of older frames; remember the latest one per blur strength.
+                            let blur_key = job_key.rsplit('|').next().unwrap_or("").to_string();
+                            let prefix = format!("{}|", frame_key);
+                            self.glass_cache.retain(|k, _| k.starts_with(&prefix));
                             self.glass_cache.insert(job_key, tex.clone());
-                            self.glass_last.insert(frame_key, tex);
+                            self.glass_last.insert(blur_key, tex);
                             ctx.request_repaint();
                         }
                         Err(e) => {
@@ -450,7 +454,7 @@ impl App {
             let prefix = format!("{}|", thumb_key);
             self.glass_cache.retain(|k, _| k.starts_with(&prefix));
             self.glass_pending.clear();
-            self.glass_last.retain(|k, _| k == &thumb_key);
+            self.glass_last.clear();
         }
         if self.preview_cache.len() > p.layers.len() {
             self.preview_cache
@@ -502,22 +506,32 @@ impl App {
         let cp = painter.with_clip_rect(canvas.intersect(painter.clip_rect()));
         let mut pending_any = false;
 
+        // Blur source: the live video frame (changes while playing/scrubbing); thumbnail as fallback.
+        let (glass_key, glass_src): (String, Option<crate::preview::Frame>) =
+            match self.video.cpu_frame() {
+                Some(f) => (f.key.clone(), Some(f)),
+                None => (thumb_key.clone(), self.glass_frame.clone()),
+            };
+        let glass_fw = glass_src.as_ref().map(|f| f.w as f64).unwrap_or(480.0);
+
         for (l, text) in &items {
             if l.kind == "glass" {
                 if l.blur > 0.0 && p.canvas.width > 0.0 {
-                    let sigma = (l.blur * (480.0 / p.canvas.width)) as f32;
+                    let sigma = (l.blur * (glass_fw / p.canvas.width)) as f32;
                     if sigma > 0.01 {
                         let sigma_q = (sigma * 4.0).round() / 4.0;
                         let blur_key = format!("{:.2}", sigma_q);
-                        let job_key = format!("{}|{}", thumb_key, blur_key);
+                        let job_key = format!("{}|{}", glass_key, blur_key);
                         let mut tex = self.glass_cache.get(&job_key).cloned();
                         if tex.is_none() {
-                            if !self.glass_pending.contains(&job_key) {
-                                if let Some(frame) = self.glass_frame.clone() {
+                            if !self.glass_pending.contains(&job_key)
+                                && self.glass_pending.len() < 2
+                            {
+                                if let Some(frame) = glass_src.clone() {
                                     self.glass_pending.insert(job_key.clone());
                                     self.preview_engine.spawn_blur(
                                         job_key.clone(),
-                                        thumb_key.clone(),
+                                        glass_key.clone(),
                                         frame,
                                         sigma_q,
                                     );
@@ -525,7 +539,7 @@ impl App {
                             }
                             pending_any = true;
                             // Keep showing the previous blur (if any) until the new one lands.
-                            tex = self.glass_last.get(&thumb_key).cloned();
+                            tex = self.glass_last.get(&blur_key).cloned();
                         }
                         if let Some(tex) = tex {
                             self.paint_glass_blur(&cp, l, canvas, scale, &tex, frame_rect);
