@@ -131,6 +131,25 @@ impl DragHandle {
 
 /// Live direct-manipulation gesture on a preview layer (move or handle resize).
 /// One gesture becomes a single undo step via `undo_base` pushed on release.
+/// Kéo chọn vùng OCR trực tiếp trên preview.
+#[derive(Clone, Copy, PartialEq)]
+enum OcrDragMode {
+    /// Vẽ vùng mới.
+    New,
+    /// Di chuyển vùng hiện có.
+    Move,
+    /// Kéo cạnh/góc: bitmask 1=trái, 2=trên, 4=phải, 8=dưới.
+    Resize(u8),
+}
+
+#[derive(Clone)]
+struct OcrDrag {
+    mode: OcrDragMode,
+    orig: OcrRegion,
+    /// Điểm bấm, tỉ lệ 0..1 theo khung video.
+    anchor: (f64, f64),
+}
+
 #[derive(Clone)]
 struct LayerDrag {
     id: String,
@@ -212,6 +231,8 @@ pub struct App {
     add_music_id: String,
     toast: Option<(String, bool, Instant)>,
     preview_zoom: f32,
+    ocr_region_edit: bool,
+    ocr_drag: Option<OcrDrag>,
     preview_volume: f32,
     preview_muted: bool,
     right_tab: RightTab,
@@ -840,6 +861,8 @@ impl App {
             add_music_id: MUSIC_CATALOG[0].id.to_string(),
             toast: None,
             preview_zoom: 1.0,
+            ocr_region_edit: false,
+            ocr_drag: None,
             preview_volume: 0.85,
             preview_muted: false,
             right_tab: RightTab::Design,
@@ -2140,6 +2163,33 @@ impl App {
                     ui.label("Dưới");
                     ui.add(DragValue::new(&mut p.ocr.region.bottom).range(0.01..=1.0).speed(0.01));
                 });
+                if soft_button(
+                    ui,
+                    if self.ocr_region_edit {
+                        "Xong chọn vùng"
+                    } else {
+                        "Chọn vùng trên preview"
+                    },
+                ) {
+                    if p.media.is_none() {
+                        self.toast_err("Hãy nhập media trước khi chọn vùng OCR.");
+                    } else {
+                        self.ocr_region_edit = !self.ocr_region_edit;
+                        self.ocr_drag = None;
+                    }
+                }
+                note(
+                    ui,
+                    &format!(
+                        "Vùng hiện tại: ngang {:.0}%–{:.0}%, dọc {:.0}%–{:.0}%. Bấm nút trên rồi kéo chuột trên video để vẽ vùng; kéo cạnh/góc để chỉnh, kéo bên trong để dời. Tua timeline tới khung có phụ đề để canh cho chuẩn.",
+                        p.ocr.region.left * 100.0,
+                        p.ocr.region.right * 100.0,
+                        p.ocr.region.top * 100.0,
+                        p.ocr.region.bottom * 100.0
+                    ),
+                    theme::muted(),
+                    12.0,
+                );
                 if p.ocr.region.right <= p.ocr.region.left
                     || p.ocr.region.bottom <= p.ocr.region.top
                 {

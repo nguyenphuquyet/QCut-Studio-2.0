@@ -4,6 +4,7 @@ mod app;
 mod asr;
 mod audio_play;
 mod db;
+mod diag;
 mod icons;
 mod library;
 mod model;
@@ -151,7 +152,16 @@ fn app_icon() -> Option<Arc<egui::IconData>> {
 }
 
 fn main() -> eframe::Result {
+    // Whisper chạy trong tiến trình con để crash native của whisper.cpp không giết cả app.
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if args.get(1).map(|s| s.as_str()) == Some("--whisper-child") {
+            std::process::exit(asr::child_main(&args[2..]));
+        }
+    }
     let root = process::data_root();
+    let _ = std::fs::create_dir_all(&root);
+    diag::init(&root, "app");
     {
         let crash_root = root.clone();
         std::panic::set_hook(Box::new(move |info| {
@@ -162,7 +172,14 @@ fn main() -> eframe::Result {
                 .append(true)
                 .open(crash_root.join("crash.log"))
             {
-                let _ = writeln!(f, "---- panic ----\n{}\n{}", info, bt);
+                let thread = std::thread::current();
+                let _ = writeln!(
+                    f,
+                    "---- panic (thread {}) ----\n{}\n{}",
+                    thread.name().unwrap_or("?"),
+                    info,
+                    bt
+                );
             }
         }));
     }

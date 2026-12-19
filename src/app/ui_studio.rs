@@ -9,12 +9,115 @@ use eframe::egui::{
 
 use super::ui_shell as sh;
 use super::{
-    note, preview_subtitle_text, texture_from_bytes, App, DragHandle, LayerDrag, RightTab, Tab,
-    TlSel,
+    note, preview_subtitle_text, texture_from_bytes, App, DragHandle, LayerDrag, OcrDrag,
+    OcrDragMode, RightTab, Tab, TlSel,
 };
 use crate::icons::{self, Btn, Ic};
 use crate::model::*;
 use crate::theme;
+
+/// Vùng video thật (contain) bên trong canvas; OCR region tính theo khung video gốc.
+fn video_frame_rect(canvas: Rect, media: Option<&Media>) -> Rect {
+    match media {
+        Some(m) if m.width > 0.0 && m.height > 0.0 => {
+            let (w, h) = (m.width as f32, m.height as f32);
+            let s = (canvas.width() / w).min(canvas.height() / h);
+            Rect::from_center_size(canvas.center(), Vec2::new(w * s, h * s))
+        }
+        _ => canvas,
+    }
+}
+
+fn ocr_region_rect(f: Rect, r: &OcrRegion) -> Rect {
+    Rect::from_min_max(
+        Pos2::new(
+            f.left() + r.left as f32 * f.width(),
+            f.top() + r.top as f32 * f.height(),
+        ),
+        Pos2::new(
+            f.left() + r.right as f32 * f.width(),
+            f.top() + r.bottom as f32 * f.height(),
+        ),
+    )
+}
+
+/// (điểm, bitmask) 1=trái 2=trên 4=phải 8=dưới.
+fn ocr_handle_points(rr: Rect) -> [(Pos2, u8); 8] {
+    [
+        (rr.left_top(), 3),
+        (rr.center_top(), 2),
+        (rr.right_top(), 6),
+        (rr.right_center(), 4),
+        (rr.right_bottom(), 12),
+        (rr.center_bottom(), 8),
+        (rr.left_bottom(), 9),
+        (rr.left_center(), 1),
+    ]
+}
+
+fn ocr_mask_cursor(mask: u8) -> CursorIcon {
+    match mask {
+        3 | 12 => CursorIcon::ResizeNwSe,
+        6 | 9 => CursorIcon::ResizeNeSw,
+        1 | 4 => CursorIcon::ResizeHorizontal,
+        _ => CursorIcon::ResizeVertical,
+    }
+}
+
+fn apply_ocr_drag(d: &OcrDrag, cur: (f64, f64)) -> OcrRegion {
+    const MIN: f64 = 0.02;
+    let o = &d.orig;
+    let (mut l, mut t, mut r, mut b) = (o.left, o.top, o.right, o.bottom);
+    match d.mode {
+        OcrDragMode::New => {
+            l = d.anchor.0.min(cur.0);
+            r = d.anchor.0.max(cur.0);
+            t = d.anchor.1.min(cur.1);
+            b = d.anchor.1.max(cur.1);
+        }
+        OcrDragMode::Move => {
+            let w = (o.right - o.left).max(0.0);
+            let h = (o.bottom - o.top).max(0.0);
+            l = (o.left + cur.0 - d.anchor.0).clamp(0.0, (1.0 - w).max(0.0));
+            t = (o.top + cur.1 - d.anchor.1).clamp(0.0, (1.0 - h).max(0.0));
+            r = l + w;
+            b = t + h;
+        }
+        OcrDragMode::Resize(m) => {
+            if m & 1 != 0 {
+                l = cur.0.min(o.right - MIN);
+            }
+            if m & 4 != 0 {
+                r = cur.0.max(o.left + MIN);
+            }
+            if m & 2 != 0 {
+                t = cur.1.min(o.bottom - MIN);
+            }
+            if m & 8 != 0 {
+                b = cur.1.max(o.top + MIN);
+            }
+        }
+    }
+    l = l.clamp(0.0, 1.0);
+    t = t.clamp(0.0, 1.0);
+    r = r.clamp(0.0, 1.0);
+    b = b.clamp(0.0, 1.0);
+    if r - l < MIN {
+        r = (l + MIN).min(1.0);
+        l = r - MIN;
+    }
+    if b - t < MIN {
+        b = (t + MIN).min(1.0);
+        t = b - MIN;
+    }
+    let q = |v: f64| (v * 1000.0).round() / 1000.0;
+    OcrRegion {
+        left: q(l).min(0.99),
+        top: q(t).min(0.99),
+        right: q(r).max(0.01),
+        bottom: q(b).max(0.01),
+    }
+}
 
 const RULER_H: f32 = 26.0;
 const TRACK_H: f32 = 32.0;
@@ -1975,6 +2078,17 @@ impl App {
 
         let canvas_clip = canvas.intersect(host).intersect(rect);
         let has_media = p.media.is_some();
+        // Chọn vùng OCR bằng chuột ngay trên preview (chỉ khi engine = RapidOCR, đang ở tab Nhận dạng).
+        let ocr_show =
+            has_media && p.recognition_engine == "rapidocr" && self.tab == Tab::Recognition;
+        let ocr_edit = ocr_show && self.ocr_region_edit;
+        let frame_rect = video_frame_rect(canvas, p.media.as_ref());
+        let ocr_done_rect =
+            Rect::from_min_size(Pos2::new(host.left() + 10.0, host.top() + 10.0), Vec2::new(64.0, 24.0));
+        let ocr_reset_rect = Rect::from_min_size(
+            Pos2::new(ocr_done_rect.right() + 6.0, ocr_done_rect.top()),
+            Vec2::new(96.0, 24.0),
+        );
         // Layers drawn in the preview at the current playhead (bottom -> top), mirroring design_preview.
         let visible: Vec<usize> = if has_media {
             let t_now = self.playhead.clamp(0.0, dur.max(0.0));
@@ -1986,7 +2100,7 @@ impl App {
         let candidates: Vec<usize> = visible
             .iter()
             .copied()
-            .filter(|&i| !p.layers[i].locked && !p.layers[i].hidden)
+            .filter(|&i| !ocr_edit && !p.layers[i].locked && !p.layers[i].hidden)
             .collect();
         let selected_idx = self
             .selected_layer
@@ -2104,11 +2218,120 @@ impl App {
                 .galley(pos, g, theme::err());
         }
 
+        // ---- OCR region overlay ----
+        if ocr_show {
+            let rr = ocr_region_rect(frame_rect, &p.ocr.region);
+            let cp = painter.with_clip_rect(canvas_clip);
+            let dim = Color32::from_black_alpha(if ocr_edit { 140 } else { 80 });
+            cp.rect_filled(
+                Rect::from_min_max(frame_rect.min, Pos2::new(frame_rect.right(), rr.top())),
+                0,
+                dim,
+            );
+            cp.rect_filled(
+                Rect::from_min_max(Pos2::new(frame_rect.left(), rr.bottom()), frame_rect.max),
+                0,
+                dim,
+            );
+            cp.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(frame_rect.left(), rr.top()),
+                    Pos2::new(rr.left(), rr.bottom()),
+                ),
+                0,
+                dim,
+            );
+            cp.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(rr.right(), rr.top()),
+                    Pos2::new(frame_rect.right(), rr.bottom()),
+                ),
+                0,
+                dim,
+            );
+            cp.rect_stroke(rr, 0, Stroke::new(2.0, theme::accent()), StrokeKind::Inside);
+            cp.text(
+                Pos2::new(rr.left() + 6.0, rr.top() + 4.0),
+                Align2::LEFT_TOP,
+                format!(
+                    "Vùng OCR · {:.0}–{:.0}% ngang, {:.0}–{:.0}% dọc",
+                    p.ocr.region.left * 100.0,
+                    p.ocr.region.right * 100.0,
+                    p.ocr.region.top * 100.0,
+                    p.ocr.region.bottom * 100.0
+                ),
+                theme::font_medium(12.0),
+                Color32::WHITE,
+            );
+            if ocr_edit {
+                for (pt, _) in ocr_handle_points(rr) {
+                    cp.rect(
+                        Rect::from_center_size(pt, Vec2::splat(9.0)),
+                        CornerRadius::same(2),
+                        Color32::WHITE,
+                        Stroke::new(1.5, theme::accent()),
+                        StrokeKind::Inside,
+                    );
+                }
+                let hover = ctx.input(|i| i.pointer.hover_pos());
+                for (r, label) in [(ocr_done_rect, "Xong"), (ocr_reset_rect, "Mặc định")] {
+                    let hot = hover.map(|h| r.contains(h)).unwrap_or(false);
+                    painter.rect_filled(
+                        r,
+                        CornerRadius::same(12),
+                        if hot { theme::primary_hover() } else { theme::primary() },
+                    );
+                    painter.text(
+                        r.center(),
+                        Align2::CENTER_CENTER,
+                        label,
+                        theme::font_medium(12.0),
+                        Color32::WHITE,
+                    );
+                }
+                let hint = "Kéo trên video để chọn vùng chữ · kéo cạnh/góc để chỉnh · kéo bên trong để dời · Esc để thoát";
+                let g = painter.layout_no_wrap(hint.to_owned(), theme::font(12.0), Color32::WHITE);
+                let bw = (g.size().x + 20.0).min(host.width() - 20.0).max(40.0);
+                let br = Rect::from_center_size(
+                    Pos2::new(host.center().x, host.bottom() - 20.0),
+                    Vec2::new(bw, 24.0),
+                );
+                painter.rect_filled(br, CornerRadius::same(12), Color32::from_black_alpha(170));
+                painter
+                    .with_clip_rect(br)
+                    .galley(Pos2::new(br.left() + 10.0, br.center().y - g.size().y / 2.0), g, Color32::WHITE);
+            }
+        }
+
         // ---- interactions ----
         // Host (video preview) is registered FIRST so every layer / handle widget registered
         // afterwards sits above it and wins pointer hits. Layers are registered bottom -> top,
         // same order as they are painted; handles are registered last (highest priority).
         let host_resp = region.interact(host, Id::new("stage_host_v2"), Sense::click_and_drag());
+
+        // OCR region widgets: frame (vẽ mới) < region (dời) < handles (chỉnh cạnh) < nút Xong/Mặc định.
+        let mut ocr_frame_resp: Option<egui::Response> = None;
+        let mut ocr_move_resp: Option<egui::Response> = None;
+        let mut ocr_done_resp: Option<egui::Response> = None;
+        let mut ocr_reset_resp: Option<egui::Response> = None;
+        let mut ocr_handle_resps: Vec<(u8, egui::Response)> = Vec::new();
+        if ocr_edit {
+            let clip = frame_rect.intersect(canvas_clip);
+            let rr = ocr_region_rect(frame_rect, &p.ocr.region);
+            ocr_frame_resp = Some(region.interact(clip, Id::new("ocr_frame"), Sense::click_and_drag()));
+            ocr_move_resp = Some(region.interact(rr.intersect(clip), Id::new("ocr_move"), Sense::drag()));
+            for (i, (pt, mask)) in ocr_handle_points(rr).iter().enumerate() {
+                let hit = Rect::from_center_size(*pt, Vec2::splat(16.0)).intersect(clip);
+                if hit.width() < 2.0 || hit.height() < 2.0 {
+                    continue;
+                }
+                let resp = region.interact(hit, Id::new(("ocr_handle", i)), Sense::drag());
+                ocr_handle_resps.push((*mask, resp));
+            }
+            ocr_done_resp = Some(region.interact(ocr_done_rect, Id::new("ocr_done"), Sense::click()));
+            ocr_reset_resp =
+                Some(region.interact(ocr_reset_rect, Id::new("ocr_reset"), Sense::click()));
+        }
 
         let mut layer_resps: Vec<(usize, egui::Response)> = Vec::new();
         let mut handle_resps: Vec<(DragHandle, egui::Response)> = Vec::new();
@@ -2311,6 +2534,64 @@ impl App {
             }
         }
 
+        // OCR region editing: kéo chuột trên video để vẽ / dời / chỉnh vùng quét.
+        if ocr_edit {
+            consumed = true;
+            let esc = !ctx.text_edit_focused() && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            if esc || ocr_done_resp.as_ref().map(|r| r.clicked()).unwrap_or(false) {
+                self.ocr_region_edit = false;
+                self.ocr_drag = None;
+            } else if ocr_reset_resp.as_ref().map(|r| r.clicked()).unwrap_or(false) {
+                p.ocr.region = OcrRegion::default();
+            } else {
+                let to_norm = |pos: Pos2| -> (f64, f64) {
+                    (
+                        ((pos.x - frame_rect.left()) / frame_rect.width().max(1.0)).clamp(0.0, 1.0) as f64,
+                        ((pos.y - frame_rect.top()) / frame_rect.height().max(1.0)).clamp(0.0, 1.0) as f64,
+                    )
+                };
+                if self.ocr_drag.is_none() {
+                    let started = |r: &egui::Response| r.drag_started_by(PointerButton::Primary);
+                    let mode = ocr_handle_resps
+                        .iter()
+                        .find(|(_, r)| started(r))
+                        .map(|(m, _)| OcrDragMode::Resize(*m))
+                        .or_else(|| {
+                            ocr_move_resp
+                                .as_ref()
+                                .filter(|r| started(r))
+                                .map(|_| OcrDragMode::Move)
+                        })
+                        .or_else(|| {
+                            ocr_frame_resp
+                                .as_ref()
+                                .filter(|r| started(r))
+                                .map(|_| OcrDragMode::New)
+                        });
+                    if let Some(mode) = mode {
+                        let origin = press_origin.or(pointer_pos).unwrap_or(frame_rect.center());
+                        self.ocr_drag = Some(OcrDrag {
+                            mode,
+                            orig: p.ocr.region.clone(),
+                            anchor: to_norm(origin),
+                        });
+                        self.playing = false;
+                        self.last_tick = Instant::now();
+                    }
+                }
+                if let Some(d) = self.ocr_drag.clone() {
+                    if primary_down {
+                        if let Some(pos) = pointer_pos {
+                            p.ocr.region = apply_ocr_drag(&d, to_norm(pos));
+                            ctx.request_repaint();
+                        }
+                    } else {
+                        self.ocr_drag = None;
+                    }
+                }
+            }
+        }
+
         // Host events only when no layer/handle consumed the pointer.
         if !consumed {
             if host_resp.double_clicked() {
@@ -2419,7 +2700,28 @@ impl App {
 
         // ---- cursor feedback ----
         if has_media {
-            if let Some(drag) = &self.layer_drag {
+            if ocr_edit {
+                let hovered_mask = ocr_handle_resps
+                    .iter()
+                    .find(|(_, r)| r.hovered())
+                    .map(|(m, _)| *m);
+                let icon = match (&self.ocr_drag, hovered_mask) {
+                    (Some(d), _) => match d.mode {
+                        OcrDragMode::Resize(m) => ocr_mask_cursor(m),
+                        OcrDragMode::Move => CursorIcon::Grabbing,
+                        OcrDragMode::New => CursorIcon::Crosshair,
+                    },
+                    (None, Some(m)) => ocr_mask_cursor(m),
+                    (None, None) => {
+                        if ocr_move_resp.as_ref().map(|r| r.hovered()).unwrap_or(false) {
+                            CursorIcon::Grab
+                        } else {
+                            CursorIcon::Crosshair
+                        }
+                    }
+                };
+                ctx.set_cursor_icon(icon);
+            } else if let Some(drag) = &self.layer_drag {
                 ctx.set_cursor_icon(match drag.handle {
                     Some(h) => h.cursor(),
                     None => CursorIcon::Move,
