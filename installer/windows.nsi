@@ -85,7 +85,7 @@ VIAddVersionKey "LegalCopyright" "© 2026 ${APP_PUBLISHER}"
 !define MUI_LICENSEPAGE_CHECKBOX
 !define MUI_LICENSEPAGE_CHECKBOX_TEXT "Tôi đồng ý với các điều khoản trong giấy phép"
 
-!define MUI_DIRECTORYPAGE_TEXT_TOP "Chọn thư mục cài đặt ${APP_NAME} (mặc định %LOCALAPPDATA%\Programs\QCut Studio). Thư mục này sẽ chứa ${APP_EXE} cùng assets\ (font), public\ (logo, nhạc mẫu) và tools\ (Piper + giọng, RapidOCR + từ điển, VAD Silero, FFmpeg/FFprobe) cùng thư viện ONNX Runtime."
+!define MUI_DIRECTORYPAGE_TEXT_TOP "Chọn thư mục cài đặt ${APP_NAME} (mặc định %LOCALAPPDATA%\Programs\QCut Studio). Thư mục này sẽ chứa ${APP_EXE} cùng DirectML.dll, assets\ (font), public\ (logo, nhạc mẫu) và tools\ (Piper + giọng, RapidOCR + từ điển, VAD Silero, FFmpeg/FFprobe)."
 
 !define MUI_FINISHPAGE_TITLE "${APP_NAME} đã được cài đặt xong"
 !define MUI_FINISHPAGE_TEXT "${APP_NAME} ${VERSION} đã được cài đặt thành công vào %LOCALAPPDATA%\Programs\QCut Studio.$\r$\n$\r$\nThư viện và công cụ nằm cùng thư mục với ${APP_EXE}. Dữ liệu người dùng được lưu tại thư mục data\ cạnh ${APP_EXE} (hoặc %LOCALAPPDATA%\QCut Studio\data nếu cài vào thư mục chỉ đọc). Bạn có thể chạy ứng dụng ngay bây giờ hoặc mở lại từ lối tắt."
@@ -169,7 +169,7 @@ Section "Uninstall"
   Delete "$INSTDIR\${APP_EXE}"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\LICENSE"
-  Delete "$INSTDIR\onnxruntime*.dll"
+  Delete "$INSTDIR\DirectML.dll"
   RMDir /r "$INSTDIR\assets"
   RMDir /r "$INSTDIR\public"
   RMDir /r "$INSTDIR\tools"

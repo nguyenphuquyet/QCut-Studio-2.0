@@ -107,13 +107,14 @@ jobs:
             if (-not (Test-Path (Join-Path $toolsDir $need))) { throw "Thiếu $need trong thư mục tools" }
           }
 
-          # ONNX Runtime shared library (placed next to qcut-studio.exe).
+          # ONNX Runtime is statically linked on all platforms. The prebuilt
+          # Windows (DirectML) package still needs DirectML.dll next to the exe.
           $ortLibs = @(Get-ChildItem "target\release" -Filter "*.dll" -File -ErrorAction SilentlyContinue)
-          if (@($ortLibs | Where-Object { $_.Name -like "onnxruntime*.dll" }).Count -eq 0) {
-            throw "Thiếu thư viện ONNX Runtime (onnxruntime*.dll) trong target\release"
+          if (@($ortLibs | Where-Object { $_.Name -ieq "DirectML.dll" }).Count -eq 0) {
+            throw "Thiếu DirectML.dll trong target\release (ONNX Runtime static cần cho bản directml)"
           }
           foreach ($lib in $ortLibs) {
-            Copy-Item $lib.FullName "$folder\" -Force
+            [System.IO.File]::Copy($lib.FullName, (Join-Path $folder $lib.Name), $true)
           }
 
           # Bundle static FFmpeg + FFprobe so export/import works out of the box.
@@ -204,7 +205,7 @@ jobs:
             "- Bản portable: ``$zip`` ($mb MB)" >> $env:GITHUB_STEP_SUMMARY
           }
           "- Bộ cài NSIS cài theo người dùng vào ``%LOCALAPPDATA%\Programs\QCut Studio`` (không cần quyền admin)." >> $env:GITHUB_STEP_SUMMARY
-          "- Thư viện (``assets/``, ``public/``), công cụ (``tools/``: Piper + giọng, RapidOCR + từ điển, VAD Silero, FFmpeg/FFprobe) và thư viện ONNX Runtime được đặt cùng cấp với ``qcut-studio.exe``." >> $env:GITHUB_STEP_SUMMARY
+          "- Thư viện (``assets/``, ``public/``), công cụ (``tools/``: Piper + giọng, RapidOCR + từ điển, VAD Silero, FFmpeg/FFprobe) được đặt cùng cấp với ``qcut-studio.exe``. ONNX Runtime được liên kết tĩnh; ``DirectML.dll`` đặt cạnh exe." >> $env:GITHUB_STEP_SUMMARY
           "- Chỉ model Whisper (GGML) được tải trong ứng dụng." >> $env:GITHUB_STEP_SUMMARY
           "- Không có cửa sổ console/PowerShell; icon đã nhúng vào exe." >> $env:GITHUB_STEP_SUMMARY
 
@@ -269,8 +270,7 @@ jobs:
             "tools/models/vad/ggml-silero-v5.1.2.bin"; do
             test -f "dist/${NAME}/${need}" || { echo "Thiếu ${need}"; exit 1; }
           done
-          cp -L target/release/libonnxruntime*.so* "dist/${NAME}/"
-          ls "dist/${NAME}"/libonnxruntime*.so* >/dev/null
+          # ONNX Runtime is statically linked (libonnxruntime.a), no shared library to copy.
           # Bundle static FFmpeg + FFprobe so export/import works out of the box.
           mkdir -p "dist/${NAME}/tools/ffmpeg"
           curl -fsSL --retry 5 --retry-all-errors -o "dist/${NAME}/tools/ffmpeg/ffmpeg" "${FFMPEG_STATIC_BASE}/ffmpeg-linux-x64"
@@ -343,8 +343,7 @@ jobs:
             "tools/models/vad/ggml-silero-v5.1.2.bin"; do
             test -f "dist/${NAME}/${need}" || { echo "Thiếu ${need}"; exit 1; }
           done
-          cp -L target/release/libonnxruntime*.dylib "dist/${NAME}/"
-          ls "dist/${NAME}"/libonnxruntime*.dylib >/dev/null
+          # ONNX Runtime is statically linked (libonnxruntime.a), no shared library to copy.
           # Bundle static FFmpeg + FFprobe so export/import works out of the box.
           if [ "$ARCH" = "arm64" ]; then FF_ARCH="darwin-arm64"; else FF_ARCH="darwin-x64"; fi
           mkdir -p "dist/${NAME}/tools/ffmpeg"

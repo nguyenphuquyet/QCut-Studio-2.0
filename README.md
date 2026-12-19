@@ -29,7 +29,8 @@ File exe nằm tại `target\release\qcut-studio.exe`.
 - Bản Windows được build với subsystem `windows`: **không mở cửa sổ console/PowerShell** khi chạy.
 - Icon và thông tin phiên bản được nhúng vào exe qua `build.rs` (`public/logo.ico`).
 - Ứng dụng cũng đặt icon cửa sổ/taskbar từ `public/logo.png`.
-- Khi build, `ort` (feature `download-binaries` + `copy-dylibs`) tải sẵn ONNX Runtime và sao chép thư viện động (`onnxruntime*.dll`, `libonnxruntime*.so*`, `libonnxruntime*.dylib`) vào `target\release` (hoặc `target\debug`).
+- Khi build, `ort` (feature `download-binaries` + `copy-dylibs`) tải sẵn ONNX Runtime và **liên kết tĩnh** vào file thực thi (`libonnxruntime.a` trên Linux/macOS, `onnxruntime.lib` trên Windows). Trên Windows, gói prebuilt DirectML kèm `DirectML.dll` được sao chép vào `target\release` và phải đặt cạnh `qcut-studio.exe`; Linux/macOS không cần thư viện `.so`/`.dylib` riêng.
+- Trên macOS, `build.rs` liên kết thêm `libclang_rt.osx.a` của clang compiler-rt (các object CoreML gọi `___isPlatformVersionAtLeast`, bị thin LTO loại khỏi std).
 
 ## Chạy thử
 
@@ -41,7 +42,7 @@ cargo run --release
 
 ```
 qcut-studio.exe
-onnxruntime*.dll        # thư viện ONNX Runtime (Linux: libonnxruntime*.so*, macOS: libonnxruntime*.dylib)
+DirectML.dll            # chỉ Windows (ONNX Runtime directml; Linux/macOS đã liên kết tĩnh)
 assets/                 # font Be Vietnam Pro
 public/                 # logo, nhạc mẫu (public/music)
 tools/
@@ -59,7 +60,7 @@ Khi chạy từ repo (`cargo run`), các thư mục được tìm ở thư mục
 
 ## Dữ liệu & công cụ
 
-- **Đã tích hợp sẵn** trong bộ cài/bản portable: FFmpeg/FFprobe, Piper cùng giọng tiếng Việt, model RapidOCR + từ điển, model VAD Silero và thư viện ONNX Runtime.
+- **Đã tích hợp sẵn** trong bộ cài/bản portable: FFmpeg/FFprobe, Piper cùng giọng tiếng Việt, model RapidOCR + từ điển, model VAD Silero và ONNX Runtime (liên kết tĩnh trong file thực thi; Windows kèm `DirectML.dll`).
 - **Chỉ model Whisper (GGML)** được tải trong ứng dụng (mục Cài đặt → Quản lý model) và lưu ở `<dữ liệu>/models/whisper/ggml-<id>.bin`. Các model có sẵn: `tiny`, `small`, `large-v3-turbo`, `large-v3` (tải từ `ggerganov/whisper.cpp`).
 - **Nhận dạng lời thoại** dùng Whisper.cpp native trên CPU, tự lọc khoảng lặng bằng VAD Silero khi bật trong Cài đặt; audio được giải mã và chia cửa sổ 30 giây qua FFmpeg.
 - **Quét phụ đề cứng** dùng RapidOCR 0.3 + ONNX Runtime native trên CPU; hỗ trợ zh/ja (ch), en, ko, vi/fr/de/es (latin), lấy mẫu khung hình qua FFmpeg.
@@ -77,7 +78,7 @@ Khi chạy từ repo (`cargo run`), các thư mục được tìm ở thư mục
 Workflow dùng `installer/windows.nsi` để tạo bộ cài NSIS Unicode giao diện tiếng Việt. Bộ cài:
 
 - Cài **theo từng người dùng** (không cần quyền quản trị viên) vào `%LOCALAPPDATA%\Programs\QCut Studio`.
-- Đặt `qcut-studio.exe`, thư viện ONNX Runtime, `assets\`, `public\` và `tools\` (Piper + giọng, RapidOCR + từ điển, VAD Silero, FFmpeg/FFprobe) **cùng cấp** trong thư mục cài đặt.
+- Đặt `qcut-studio.exe`, `DirectML.dll`, `assets\`, `public\` và `tools\` (Piper + giọng, RapidOCR + từ điển, VAD Silero, FFmpeg/FFprobe) **cùng cấp** trong thư mục cài đặt.
 - Tạo lối tắt Desktop / Start Menu cho người dùng hiện tại (có thể bỏ chọn), mục Uninstall trong Windows và **giữ lại** dữ liệu người dùng trong `data\` khi gỡ cài đặt.
 - Bản portable `.zip` giữ nguyên cấu trúc thư mục trên và lưu dữ liệu trong `data\` cạnh exe.
 
@@ -87,7 +88,7 @@ Build thủ công trên Windows (sau khi đã `cargo build --release`):
 $stage = "dist\QCut-Studio"
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 Copy-Item "target\release\qcut-studio.exe" "$stage\qcut-studio.exe" -Force
-Get-ChildItem "target\release" -Filter "onnxruntime*.dll" | Copy-Item -Destination $stage -Force
+Get-ChildItem "target\release" -Filter "*.dll" | ForEach-Object { [System.IO.File]::Copy($_.FullName, (Join-Path $stage $_.Name), $true) }
 Copy-Item "assets", "public", "tools" $stage -Recurse -Force
 Copy-Item "README.md", "LICENSE" "$stage\" -Force
 & "C:\Program Files (x86)\NSIS\makensis.exe" `
@@ -98,7 +99,7 @@ Copy-Item "README.md", "LICENSE" "$stage\" -Force
   "installer\windows.nsi"
 ```
 
-Bộ runtime tools (`tools/piper/`, `tools/models/`) được lưu trực tiếp trong repo và CI sao chép vào gói build; FFmpeg/FFprobe static được CI tải từ `eugeneware/ffmpeg-static` release `b6.1.1` vào `tools/ffmpeg/`. Thư viện ONNX Runtime được sao chép từ `target/release` vào cùng cấp với file thực thi.
+Bộ runtime tools (`tools/piper/`, `tools/models/`) được lưu trực tiếp trong repo và CI sao chép vào gói build; FFmpeg/FFprobe static được CI tải từ `eugeneware/ffmpeg-static` release `b6.1.1` vào `tools/ffmpeg/`. ONNX Runtime được liên kết tĩnh vào file thực thi; riêng Windows cần sao chép `DirectML.dll` từ `target/release` vào cùng cấp với file thực thi.
 
 ## CI / GitHub Actions
 
@@ -106,9 +107,9 @@ Workflow `.github/workflows/build.yml` tự động build đa nền tảng:
 
 | Nền tảng | Runner | Đóng gói |
 | --- | --- | --- |
-| Windows x64 | `windows-latest` (MSVC) | Bộ cài NSIS tiếng Việt `QCut-Studio-<version>-win-x64-setup.exe` (cài theo người dùng vào `%LOCALAPPDATA%\Programs\QCut Studio`) + bản portable `.zip`, đầy đủ exe + `onnxruntime*.dll` + `assets/` + `public/` + `tools/` (Piper, RapidOCR, VAD, FFmpeg/FFprobe) |
-| Linux x64 | `ubuntu-latest` | Một file nén duy nhất `QCut-Studio-<version>-linux-x64.tar.gz` (nhị phân + `libonnxruntime*.so*` + `assets/` + `public/` + `tools/` gồm model Piper/RapidOCR/VAD và `tools/ffmpeg/`) |
-| macOS | `macos-latest` | Một file nén duy nhất `QCut-Studio-<version>-macos-<arch>.zip` (nhị phân + `libonnxruntime*.dylib` + `assets/` + `public/` + `tools/` gồm model Piper/RapidOCR/VAD và `tools/ffmpeg/`) |
+| Windows x64 | `windows-latest` (MSVC) | Bộ cài NSIS tiếng Việt `QCut-Studio-<version>-win-x64-setup.exe` (cài theo người dùng vào `%LOCALAPPDATA%\Programs\QCut Studio`) + bản portable `.zip`, đầy đủ exe + `DirectML.dll` + `assets/` + `public/` + `tools/` (Piper, RapidOCR, VAD, FFmpeg/FFprobe) |
+| Linux x64 | `ubuntu-latest` | Một file nén duy nhất `QCut-Studio-<version>-linux-x64.tar.gz` (nhị phân + `assets/` + `public/` + `tools/` gồm model Piper/RapidOCR/VAD và `tools/ffmpeg/`; ONNX Runtime liên kết tĩnh) |
+| macOS | `macos-latest` | Một file nén duy nhất `QCut-Studio-<version>-macos-<arch>.zip` (nhị phân + `assets/` + `public/` + `tools/` gồm model Piper/RapidOCR/VAD và `tools/ffmpeg/`; ONNX Runtime liên kết tĩnh) |
 
 - Mọi lần push/PR hoặc chạy tay đều upload artifact build.
 - Khi push tag dạng `v*`, job `release` tạo GitHub Release và đính kèm toàn bộ gói của các nền tảng.
