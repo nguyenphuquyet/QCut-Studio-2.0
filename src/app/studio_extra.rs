@@ -2447,7 +2447,9 @@ impl App {
                 }
                 self.settings_msg = "Đã lưu cài đặt.".into();
                 self.deps = None;
-                self.video.set_ffmpeg(resolve_tools(self.settings.clone(), &self.db.root).ffmpeg);
+                let ff = resolve_tools(self.settings.clone(), &self.db.root).ffmpeg;
+                self.video.set_ffmpeg(ff.clone());
+                self.audio.set_ffmpeg(ff);
                 self.refresh_voices();
                 self.toast("Đã lưu cài đặt");
             }

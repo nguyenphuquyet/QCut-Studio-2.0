@@ -165,7 +165,7 @@ pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
     }
 }
 
-fn duck_expr(start: f64, end: f64, fade_in: f64, fade_out: f64) -> String {
+pub(crate) fn duck_expr(start: f64, end: f64, fade_in: f64, fade_out: f64) -> String {
     format!(
         "if(lt(t,{}),0,if(lt(t,{}),(t-{})/{},if(lt(t,{}),1,if(lt(t,{}),({}-t)/{},0))))",
         start - fade_in,

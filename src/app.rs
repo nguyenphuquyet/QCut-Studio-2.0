@@ -168,6 +168,7 @@ pub struct App {
     playhead: f64,
     playing: bool,
     video: crate::video_frames::VideoFrames,
+    audio: crate::audio_play::AudioPlayer,
     last_tick: Instant,
     jobs: Vec<Job>,
     last_job_poll: Instant,
@@ -755,6 +756,7 @@ impl App {
         let settings = db.get_settings(true).unwrap_or_default();
         let api_key_input = settings.api_key.clone().unwrap_or_default();
         let video_ffmpeg = resolve_tools(settings.clone(), &db.root).ffmpeg;
+        let audio_ffmpeg = video_ffmpeg.clone();
         let mut app = Self {
             db,
             settings,
@@ -781,6 +783,7 @@ impl App {
             playhead: 0.0,
             playing: false,
             video: crate::video_frames::VideoFrames::new(video_ffmpeg),
+            audio: crate::audio_play::AudioPlayer::new(audio_ffmpeg),
             last_tick: Instant::now(),
             jobs: Vec::new(),
             last_job_poll: Instant::now(),
@@ -894,6 +897,7 @@ impl App {
                 self.thumb_key.clear();
                 self.thumb_tex = None;
                 self.video.reset();
+                self.audio.stop();
                 self.preview_error.clear();
                 self.tab = Tab::Recognition;
                 self.playhead = 0.0;
@@ -1055,6 +1059,18 @@ impl App {
             } else {
                 ctx.request_repaint_after(Duration::from_millis(16));
             }
+        }
+
+        // Audio preview follows the playback clock.
+        {
+            self.audio.update(
+                &self.db,
+                self.project.as_ref(),
+                self.playhead,
+                self.playing,
+                self.preview_volume,
+                self.preview_muted,
+            );
         }
 
         // Jobs polling

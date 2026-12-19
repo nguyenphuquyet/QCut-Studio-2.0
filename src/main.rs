@@ -2,6 +2,7 @@
 
 mod app;
 mod asr;
+mod audio_play;
 mod db;
 mod icons;
 mod library;
