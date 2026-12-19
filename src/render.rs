@@ -1,0 +1,1157 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use base64::Engine;
+use serde_json::{json, Value};
+
+use crate::db::Db;
+use crate::library::ensure_library_file;
+use crate::model::*;
+use crate::process::{self, filter_graph_option, resolve_tools, RunOptions};
+
+// ---------- SVG rasterization (resvg) ----------
+fn font_resolver() -> &'static resvg::usvg::FontdbResolver {
+    static FONTS: OnceLock<resvg::usvg::FontdbResolver> = OnceLock::new();
+    FONTS.get_or_init(|| {
+        resvg::usvg::FontdbResolver::new(|| {
+            let mut db = resvg::usvg::fontdb::Database::new();
+            db.load_system_fonts();
+            let mut dirs: Vec<PathBuf> = Vec::new();
+            if let Ok(cwd) = std::env::current_dir() {
+                dirs.push(cwd.join("assets").join("fonts"));
+            }
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(p) = exe.parent() {
+                    dirs.push(p.join("assets").join("fonts"));
+                    dirs.push(p.join("fonts"));
+                }
+            }
+            dirs.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets").join("fonts"));
+            for dir in dirs {
+                for name in [
+                    "BeVietnamPro-Regular.ttf",
+                    "BeVietnamPro-Medium.ttf",
+                    "BeVietnamPro-SemiBold.ttf",
+                    "BeVietnamPro-Bold.ttf",
+                ] {
+                    let p = dir.join(name);
+                    if let Ok(bytes) = fs::read(&p) {
+                        db.load_font_data(bytes);
+                    }
+                }
+            }
+            db
+        })
+    })
+}
+
+pub fn svg_to_png(svg: &str, out: &Path) -> Result<(), String> {
+    let resolver = font_resolver();
+    let resolvers = resvg::usvg::Resolvers {
+        font: resolver,
+        ..Default::default()
+    };
+    let tree = resvg::usvg::Tree::from_str(svg, &resvg::usvg::Options::default(), &resolvers)
+        .map_err(|e| format!("SVG không hợp lệ: {}", e))?;
+    let size = tree.size();
+    let tw = (size.width().round() as i64).clamp(1, 16384) as u32;
+    let th = (size.height().round() as i64).clamp(1, 16384) as u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(tw, th)
+        .ok_or_else(|| "Không tạo được pixmap".to_string())?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::identity(),
+        &mut pixmap.as_mut(),
+    );
+    let png = pixmap.encode_png().map_err(|e| e.to_string())?;
+    fs::write(out, png).map_err(|e| e.to_string())
+}
+
+/// Rasterized SVG pixels in premultiplied RGBA, for direct preview texture upload.
+pub struct Raster {
+    pub w: u32,
+    pub h: u32,
+    pub rgba_premul: Vec<u8>,
+}
+
+/// Rasterize an SVG straight to premultiplied RGBA at `out_w x out_h` (no PNG encode, no temp file).
+pub fn svg_to_raster(svg: &str, out_w: u32, out_h: u32) -> Result<Raster, String> {
+    let resolver = font_resolver();
+    let resolvers = resvg::usvg::Resolvers {
+        font: resolver,
+        ..Default::default()
+    };
+    let tree = resvg::usvg::Tree::from_str(svg, &resvg::usvg::Options::default(), &resolvers)
+        .map_err(|e| format!("SVG không hợp lệ: {}", e))?;
+    let size = tree.size();
+    let w = out_w.clamp(1, 16384);
+    let h = out_h.clamp(1, 16384);
+    let sx = w as f32 / size.width().max(0.001);
+    let sy = h as f32 / size.height().max(0.001);
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)
+        .ok_or_else(|| "Không tạo được pixmap".to_string())?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(sx, sy),
+        &mut pixmap.as_mut(),
+    );
+    Ok(Raster {
+        w,
+        h,
+        rgba_premul: pixmap.data().to_vec(),
+    })
+}
+
+/// Render an SVG layer to a PNG at the given output size (used by the UI preview).
+pub fn render_svg_file(svg: &str, out: &Path) -> Result<(), String> {
+    svg_to_png(svg, out)
+}
+
+// ---------- Helpers ----------
+pub fn even(n: f64) -> f64 {
+    ((n / 2.0).round() * 2.0).max(2.0)
+}
+
+pub fn balanced_max(items: &[String]) -> String {
+    match items.len() {
+        0 => "0".into(),
+        1 => items[0].clone(),
+        n => {
+            let mid = n >> 1;
+            format!(
+                "max({},{})",
+                balanced_max(&items[..mid]),
+                balanced_max(&items[mid..])
+            )
+        }
+    }
+}
+
+fn num(v: Option<&Value>) -> f64 {
+    match v {
+        Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
+        Some(Value::String(s)) => s.trim().parse::<f64>().unwrap_or(0.0),
+        _ => 0.0,
+    }
+}
+
+fn sanitize_base(name: &str) -> String {
+    let re = regex::Regex::new(r#"[\\/:*?"<>|\u0000-\u001f]+"#).unwrap();
+    let replaced = re.replace_all(name, "_").to_string();
+    let trimmed = replaced.trim().trim_end_matches(['.', ' ']).to_string();
+    if trimmed.is_empty() {
+        "video".into()
+    } else {
+        trimmed
+    }
+}
+
+pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
+    let base = sanitize_base(name);
+    let mut i = 1usize;
+    loop {
+        let file = if i == 1 {
+            format!("{}.mp4", base)
+        } else {
+            format!("{} ({}).mp4", base, i)
+        };
+        let p = dir.join(file);
+        if !p.exists() {
+            return p;
+        }
+        i += 1;
+    }
+}
+
+fn duck_expr(start: f64, end: f64, fade_in: f64, fade_out: f64) -> String {
+    format!(
+        "if(lt(t,{}),0,if(lt(t,{}),(t-{})/{},if(lt(t,{}),1,if(lt(t,{}),({}-t)/{},0))))",
+        start - fade_in,
+        start,
+        start - fade_in,
+        fade_in,
+        end,
+        end + fade_out,
+        end + fade_out,
+        fade_out
+    )
+}
+
+fn is_writable_dir(dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let probe = dir.join(format!(".qcut-probe-{}", new_id()));
+    match fs::OpenOptions::new().write(true).create(true).open(&probe) {
+        Ok(_) => {
+            let _ = fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+// ---------- Audio mix (bounded fan-in) ----------
+pub fn mix_dubbing(
+    db: &Db,
+    ffmpeg: &str,
+    ffprobe: &str,
+    timeline_in: &[AudioEntry],
+    gain: f64,
+    temp: &Path,
+    job_id: &str,
+) -> Result<String, String> {
+    let mut timeline: Vec<AudioEntry> = timeline_in.to_vec();
+    timeline.sort_by_key(|e| e.delay_samples);
+    let mut ids = std::collections::HashSet::new();
+    for entry in &timeline {
+        if !ids.insert(entry.segment.id.clone()) {
+            return Err(format!(
+                "Duplicate segment ID in final mix: {}",
+                entry.segment.id
+            ));
+        }
+        if entry.delay_samples < 0 {
+            return Err(format!(
+                "Invalid audio delay: {}",
+                entry.segment.id
+            ));
+        }
+    }
+    if timeline.is_empty() {
+        return Err("Không có audio lồng tiếng để trộn".into());
+    }
+    let work = temp.join(format!("dubbing-{}", new_id()));
+    fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let mut files: Vec<String> = Vec::new();
+    let mut serial = 0usize;
+    let mut mix = |inputs: &[String], mut filters: Vec<String>| -> Result<String, String> {
+        let out = work.join(format!("mix-{}.wav", serial));
+        serial += 1;
+        let graph = PathBuf::from(format!("{}.txt", out.to_string_lossy()));
+        let labels: String = (0..inputs.len()).map(|i| format!("[a{}]", i)).collect();
+        filters.push(format!(
+            "{}amix=inputs={}:normalize=0:duration=longest:dropout_transition=0[out]",
+            labels,
+            inputs.len()
+        ));
+        fs::write(&graph, filters.join(";\n")).map_err(|e| e.to_string())?;
+        let mut args: Vec<String> = vec!["-y".into()];
+        for file in inputs {
+            args.push("-i".into());
+            args.push(file.clone());
+        }
+        args.push(filter_graph_option(db, ffmpeg));
+        args.push(graph.to_string_lossy().to_string());
+        args.push("-map".into());
+        args.push("[out]".into());
+        args.push("-ar".into());
+        args.push(AUDIO_RATE.to_string());
+        args.push("-ac".into());
+        args.push("2".into());
+        args.push("-c:a".into());
+        args.push("pcm_f32le".into());
+        args.push(out.to_string_lossy().to_string());
+        process::run(
+            db,
+            ffmpeg,
+            &args,
+            RunOptions {
+                job_id: Some(job_id),
+                ..Default::default()
+            },
+        )?;
+        Ok(out.to_string_lossy().to_string())
+    };
+    let mut offset = 0usize;
+    while offset < timeline.len() {
+        let end = (offset + 48).min(timeline.len());
+        let batch = &timeline[offset..end];
+        for entry in batch {
+            let s = &entry.segment;
+            let info = process::probe(db, ffprobe, &db.asset(&s.audio)?)?;
+            let measured = num(info.get("format").and_then(|f| f.get("duration")));
+            if !measured.is_finite()
+                || measured <= 0.0
+                || (measured - s.audio_duration).abs() > 1.0 / AUDIO_RATE as f64
+            {
+                return Err(format!(
+                    "Segment {}: audio duration khác metadata; tạo lại TTS.",
+                    s.id
+                ));
+            }
+        }
+        let inputs: Vec<String> = batch
+            .iter()
+            .map(|e| db.asset(&e.segment.audio).map(|p| p.to_string_lossy().to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let filters: Vec<String> = batch
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                format!(
+                    "[{}:a:0]aresample={},asetpts=N/SR/TB,volume={},adelay={}S:all=1[a{}]",
+                    i,
+                    AUDIO_RATE,
+                    e.segment.volume * gain,
+                    e.delay_samples,
+                    i
+                )
+            })
+            .collect();
+        files.push(mix(&inputs, filters)?);
+        offset = end;
+    }
+    while files.len() > 1 {
+        let mut next: Vec<String> = Vec::new();
+        let mut i = 0usize;
+        while i < files.len() {
+            let end = (i + 48).min(files.len());
+            let batch = &files[i..end];
+            let filters: Vec<String> = (0..batch.len())
+                .map(|j| format!("[{}:a:0]asetpts=N/SR/TB[a{}]", j, j))
+                .collect();
+            next.push(mix(batch, filters)?);
+            i = end;
+        }
+        files = next;
+    }
+    Ok(files[0].clone())
+}
+
+// ---------- Render ----------
+struct RenderCtx<'a> {
+    db: &'a Db,
+    p: &'a Project,
+    o: &'a ExportOptions,
+    job_id: &'a str,
+    ffmpeg: &'a str,
+    ffprobe: &'a str,
+    temp: PathBuf,
+    args: Vec<String>,
+    filters: Vec<String>,
+    inputs: i64,
+    serial: i64,
+    w: f64,
+    h: f64,
+    fps: f64,
+    duration: f64,
+    rx: f64,
+    ry: f64,
+    current: String,
+    audio_path: String,
+}
+
+impl<'a> RenderCtx<'a> {
+    fn label(&mut self) -> String {
+        self.serial += 1;
+        format!("v{}", self.serial)
+    }
+
+    fn add_image(
+        &mut self,
+        l: &Layer,
+        text: &str,
+        start: f64,
+        end: f64,
+    ) -> Result<(), String> {
+        if end <= start {
+            return Ok(());
+        }
+        let mut image_url = String::new();
+        if l.kind == "image" && !l.asset.is_empty() {
+            let path = self.db.asset(&l.asset)?;
+            let raw = fs::read(&path).map_err(|e| e.to_string())?;
+            let ext = Path::new(&l.asset)
+                .extension()
+                .map(|e| e.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let b64 = base64::engine::general_purpose::STANDARD.encode(raw);
+            image_url = format!("data:image/{};base64,{}", ext, b64);
+        }
+        let svg = canvas_svg_sized(self.p, l, text, &image_url, self.w, self.h);
+        let file = self.temp.join(format!("{}.png", new_id()));
+        svg_to_png(&svg, &file)?;
+        self.args.push("-loop".into());
+        self.args.push("1".into());
+        self.args.push("-framerate".into());
+        self.args.push(self.fps.to_string());
+        self.args.push("-i".into());
+        self.args.push(file.to_string_lossy().to_string());
+        let idx = self.inputs;
+        self.inputs += 1;
+        let next = self.label();
+        let s0 = start.max(0.0);
+        let e0 = end.min(self.duration);
+        self.filters.push(format!(
+            "[{}][{}:v]overlay=0:0:enable='between(t,{},{})':shortest=1[{}]",
+            self.current, idx, s0, e0, next
+        ));
+        self.current = next;
+        Ok(())
+    }
+
+    fn subtitle_png(
+        &self,
+        l: &Layer,
+        text: &str,
+        name: &str,
+    ) -> Result<(), String> {
+        let svg = if text.is_empty() {
+            canvas_svg_empty(self.w, self.h)
+        } else {
+            canvas_svg_sized(self.p, l, text, "", self.w, self.h)
+        };
+        svg_to_png(&svg, &self.temp.join(name))
+    }
+
+    fn add_subtitle_track(&mut self, l: &Layer) -> Result<(), String> {
+        let duration = self.duration;
+        let mut times: Vec<f64> = vec![0.0, duration];
+        for s in &self.p.segments {
+            times.push(s.start.max(0.0).min(duration));
+            times.push(s.end.max(0.0).min(duration));
+        }
+        times.push(l.start.max(0.0).min(duration));
+        times.push(l.end.max(0.0).min(duration));
+        times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let rounded: Vec<f64> = times
+            .iter()
+            .map(|x| (x * 1e4).round() / 1e4)
+            .collect();
+        let mut uniq: Vec<f64> = Vec::new();
+        for x in rounded {
+            if uniq.last().map(|p| x > *p).unwrap_or(true) {
+                uniq.push(x);
+            }
+        }
+        let mut cache: HashMap<String, String> = HashMap::new();
+        let mut cache_png = |text: &str| -> Result<String, String> {
+            if let Some(f) = cache.get(text) {
+                return Ok(f.clone());
+            }
+            let file = format!("{}.png", new_id());
+            if text.is_empty() {
+                let svg = canvas_svg_empty(self.w, self.h);
+                svg_to_png(&svg, &self.temp.join(&file))?;
+            } else {
+                let svg = canvas_svg_sized(self.p, l, text, "", self.w, self.h);
+                svg_to_png(&svg, &self.temp.join(&file))?;
+            }
+            cache.insert(text.to_string(), file.clone());
+            Ok(file)
+        };
+        let mut lines: Vec<String> = vec!["ffconcat version 1.0".into()];
+        for i in 0..uniq.len().saturating_sub(1) {
+            let t = uniq[i];
+            let mid = (t + uniq[i + 1]) / 2.0;
+            let s = if mid >= l.start && mid < l.end {
+                self.p
+                    .segments
+                    .iter()
+                    .find(|s| mid >= s.start && mid < s.end)
+            } else {
+                None
+            };
+            let text = match s {
+                Some(s) if !s.subtitle.is_empty() => s.subtitle.clone(),
+                Some(s) if !s.translation.is_empty() => s.translation.clone(),
+                Some(s) => s.original.clone(),
+                None => String::new(),
+            };
+            let file = cache_png(&text)?;
+            lines.push(format!("file '{}'", file));
+            lines.push(format!("option framerate {}", self.fps));
+            lines.push(format!("duration {:.4}", uniq[i + 1] - t));
+        }
+        let empty = cache_png("")?;
+        lines.push(format!("file '{}'", empty));
+        lines.push(format!("option framerate {}", self.fps));
+        let concat = self.temp.join(format!("{}.ffconcat", new_id()));
+        fs::write(&concat, lines.join("\n")).map_err(|e| e.to_string())?;
+        let idx = self.inputs;
+        self.inputs += 1;
+        let next = self.label();
+        self.args.push("-f".into());
+        self.args.push("concat".into());
+        self.args.push("-safe".into());
+        self.args.push("0".into());
+        self.args.push("-i".into());
+        self.args.push(concat.to_string_lossy().to_string());
+        self.filters.push(format!(
+            "[{}][{}:v]overlay=0:0:eof_action=pass[{}]",
+            self.current, idx, next
+        ));
+        self.current = next;
+        Ok(())
+    }
+
+    fn add_overlay(&mut self, l: &Layer) -> Result<(), String> {
+        let start = l.start.max(0.0);
+        let end = l.end.min(self.duration);
+        if l.asset.is_empty() || end <= start {
+            return Ok(());
+        }
+        if is_library_file(&l.asset) {
+            ensure_library_file(self.db, &l.asset)?;
+        }
+        let path = self.db.asset(&l.asset)?;
+        self.args.push("-stream_loop".into());
+        self.args.push("-1".into());
+        self.args.push("-i".into());
+        self.args.push(path.to_string_lossy().to_string());
+        let idx = self.inputs;
+        self.inputs += 1;
+        let ov = self.label();
+        let c1 = self.label();
+        let c2 = self.label();
+        let bl = self.label();
+        let next = self.label();
+        self.filters.push(format!(
+            "[{}:v]scale={}:{}:force_original_aspect_ratio=increase,crop={}:{},setsar=1,format=gbrp[{}]",
+            idx, self.w, self.h, self.w, self.h, ov
+        ));
+        self.filters.push(format!(
+            "[{}]format=gbrp,split[{}][{}]",
+            self.current, c1, c2
+        ));
+        self.filters.push(format!(
+            "[{}][{}]blend=all_mode={}:all_opacity={}:shortest=1[{}]",
+            c1, ov, l.blend, l.opacity, bl
+        ));
+        self.filters.push(format!(
+            "[{}][{}]overlay=0:0:enable='between(t,{},{})':shortest=1[{}]",
+            c2, bl, start, end, next
+        ));
+        self.current = next;
+        Ok(())
+    }
+}
+
+pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<String, String> {
+    let Some(media) = p.media.as_ref() else {
+        return Err("Hãy import media trước khi export".into());
+    };
+    let timeline = if o.components.dubbing && p.features.dubbing && p.mix.mode != "original" {
+        audio_timeline(p, false)?
+    } else {
+        Vec::new()
+    };
+    let temp = db.root.join(format!("render-{}-{}", job_id, new_id()));
+    fs::create_dir_all(&temp).map_err(|e| e.to_string())?;
+    let settings = resolve_tools(db.get_settings(false)?, &db.root);
+    let ffmpeg = settings.ffmpeg.clone();
+    let ffprobe = settings.ffprobe.clone();
+    let duration = media.duration;
+    let w = even(o.width);
+    let h = even(o.height);
+    let fps = if o.fps == "original" {
+        if media.fps > 0.0 {
+            media.fps
+        } else {
+            30.0
+        }
+    } else {
+        o.fps.parse::<f64>().unwrap_or(30.0)
+    };
+
+    let visible_layers: Vec<&Layer> = p
+        .layers
+        .iter()
+        .filter(|l| {
+            let f = feature_for(l);
+            !l.hidden
+                && match f {
+                    Some(k) => {
+                        p.features.get(k)
+                            && o.components.get(k)
+                            && (k != "subtitle" || o.subtitle_mode == "hard")
+                    }
+                    None => o.components.video,
+                }
+        })
+        .collect();
+    let video_layer = visible_layers.first().copied();
+    let copy_video = visible_layers.len() == 1
+        && video_layer.map(|l| l.kind == "video").unwrap_or(false)
+        && video_layer.is_some()
+        && media.codec
+            == (if o.codec == "h264" {
+                "h264"
+            } else {
+                "hevc"
+            })
+        && w == media.width
+        && h == media.height
+        && o.fps == "original"
+        && p.canvas.width == w
+        && p.canvas.height == h
+        && video_layer.map(|l| {
+            l.x == 0.0
+                && l.y == 0.0
+                && l.width == w
+                && l.height == h
+                && l.scale == 1.0
+                && l.rotation == 0.0
+                && l.opacity == 1.0
+                && !l.flip_h
+                && !l.flip_v
+                && l.start == 0.0
+                && l.end >= duration
+        }) == Some(true);
+
+    let mut ctx = RenderCtx {
+        db,
+        p,
+        o,
+        job_id,
+        ffmpeg: &ffmpeg,
+        ffprobe: &ffprobe,
+        temp: temp.clone(),
+        args: vec![
+            "-hide_banner".into(),
+            "-y".into(),
+            "-i".into(),
+            db.asset(&media.file)?.to_string_lossy().to_string(),
+        ],
+        filters: Vec::new(),
+        inputs: 1,
+        serial: 0,
+        w,
+        h,
+        fps,
+        duration,
+        rx: w / p.canvas.width,
+        ry: h / p.canvas.height,
+        current: "base".into(),
+        audio_path: String::new(),
+    };
+    if !copy_video {
+        ctx.filters.push(format!(
+            "color=c=black:s={}x{}:r={}:d={}[base]",
+            w, h, fps, duration
+        ));
+    }
+    let rx = ctx.rx;
+    let ry = ctx.ry;
+    let mut partial: Option<PathBuf> = None;
+
+    let result: Result<String, String> = (|| {
+        for l in &p.layers {
+            if copy_video {
+                break;
+            }
+            let feature = feature_for(l);
+            if l.hidden
+                || feature
+                    .map(|f| !p.features.get(f) || !o.components.get(f))
+                    .unwrap_or(false)
+                || (l.kind == "video" && !o.components.video)
+            {
+                continue;
+            }
+            if l.kind == "video" && media.width > 0.0 {
+                let lw = even(l.width * l.scale * rx);
+                let lh = even(l.height * l.scale * ry);
+                let scaled = ctx.label();
+                let mut transform = match l.fit.as_str() {
+                    "cover" => format!(
+                        "scale={}:{}:force_original_aspect_ratio=increase,crop={}:{}",
+                        lw, lh, lw, lh
+                    ),
+                    "fill" => format!("scale={}:{}", lw, lh),
+                    "none" => format!(
+                        "scale={}:{},pad=max(iw\\,{}):max(ih\\,{}):(ow-iw)/2:(oh-ih)/2:color=black@0,crop={}:{}",
+                        even(media.width * rx * l.scale),
+                        even(media.height * ry * l.scale),
+                        lw,
+                        lh,
+                        lw,
+                        lh
+                    ),
+                    _ => format!(
+                        "scale={}:{}:force_original_aspect_ratio=decrease,pad={}:{}:(ow-iw)/2:(oh-ih)/2:color=black@0",
+                        lw, lh, lw, lh
+                    ),
+                };
+                transform.push_str(",format=rgba");
+                if l.flip_h {
+                    transform.push_str(",hflip");
+                }
+                if l.flip_v {
+                    transform.push_str(",vflip");
+                }
+                transform.push_str(&format!(",colorchannelmixer=aa={}", l.opacity));
+                if l.rotation != 0.0 {
+                    transform.push_str(&format!(
+                        ",rotate={}*PI/180:ow=rotw({}*PI/180):oh=roth({}*PI/180):c=none",
+                        l.rotation, l.rotation, l.rotation
+                    ));
+                }
+                ctx.filters.push(format!("[0:v]{}[{}]", transform, scaled));
+                let next = ctx.label();
+                ctx.filters.push(format!(
+                    "[{}][{}]overlay=x={}-overlay_w/2:y={}-overlay_h/2:enable='between(t,{},{})'[{}]",
+                    ctx.current,
+                    scaled,
+                    (l.x + l.width / 2.0) * rx,
+                    (l.y + l.height / 2.0) * ry,
+                    l.start,
+                    l.end,
+                    next
+                ));
+                ctx.current = next;
+            } else if l.kind == "subtitle" {
+                if o.subtitle_mode == "hard" && !p.segments.is_empty() {
+                    ctx.add_subtitle_track(l)?;
+                }
+            } else if l.kind == "glass" {
+                if l.blur > 0.0 {
+                    let mask_file = ctx.temp.join(format!("{}.png", new_id()));
+                    let mut mask_layer = l.clone();
+                    mask_layer.background = "#ffffff".into();
+                    mask_layer.background_opacity = 1.0;
+                    mask_layer.opacity = 1.0;
+                    mask_layer.border = 0.0;
+                    mask_layer.shadow = 0.0;
+                    let svg = canvas_svg_sized(p, &mask_layer, "", "", w, h);
+                    svg_to_png(&svg, &mask_file)?;
+                    let mask_index = ctx.inputs;
+                    ctx.inputs += 1;
+                    ctx.args.push("-loop".into());
+                    ctx.args.push("1".into());
+                    ctx.args.push("-framerate".into());
+                    ctx.args.push(fps.to_string());
+                    ctx.args.push("-i".into());
+                    ctx.args.push(mask_file.to_string_lossy().to_string());
+                    let a = ctx.label();
+                    let b = ctx.label();
+                    let blur = ctx.label();
+                    let mask = ctx.label();
+                    let masked = ctx.label();
+                    let next = ctx.label();
+                    ctx.filters.push(format!("[{}]split[{}][{}]", ctx.current, a, b));
+                    ctx.filters
+                        .push(format!("[{}]gblur=sigma={}[{}]", b, l.blur * rx, blur));
+                    ctx.filters
+                        .push(format!("[{}:v]alphaextract[{}]", mask_index, mask));
+                    ctx.filters
+                        .push(format!("[{}][{}]alphamerge[{}]", blur, mask, masked));
+                    ctx.filters.push(format!(
+                        "[{}][{}]overlay=0:0:enable='between(t,{},{})'[{}]",
+                        a, masked, l.start, l.end, next
+                    ));
+                    ctx.current = next;
+                }
+                // Tint, border and shadow must be drawn over the blurred layer too.
+                if l.background_opacity > 0.0 || l.border > 0.0 || l.shadow > 0.0 {
+                    ctx.add_image(l, "", l.start, l.end)?;
+                }
+            } else if l.kind == "overlay" {
+                ctx.add_overlay(l)?;
+            } else {
+                ctx.add_image(l, &l.content, l.start, l.end)?;
+            }
+        }
+
+        // Dubbing mix
+        if !timeline.is_empty() {
+            let file = mix_dubbing(db, &ffmpeg, &ffprobe, &timeline, p.mix.dub, &temp, job_id)?;
+            let index = ctx.inputs;
+            ctx.inputs += 1;
+            ctx.args.push("-i".into());
+            ctx.args.push(file);
+            ctx.filters
+                .push(format!("[{}:a:0]asetpts=N/SR/TB[dubmix]", index));
+            ctx.audio_path = "dubmix".into();
+        }
+        let original = o.components.original
+            && p.features.original
+            && media.has_audio
+            && p.mix.mode != "dub";
+        if original {
+            ctx.filters.push(format!(
+                "[0:a:0]aresample=48000,asetpts=N/SR/TB,volume={}[original]",
+                p.mix.original
+            ));
+            if !ctx.audio_path.is_empty() {
+                if p.mix.mode == "voiceover" {
+                    let active: Vec<String> = timeline
+                        .iter()
+                        .map(|e| duck_expr(e.start, e.end, p.mix.fade_in, p.mix.fade_out))
+                        .collect();
+                    let amount = balanced_max(&active);
+                    ctx.filters.push(format!(
+                        "[original]volume='1-(1-{})*({})':eval=frame[ducked]",
+                        p.mix.duck, amount
+                    ));
+                    ctx.filters.push(
+                        "[ducked][dubmix]amix=inputs=2:normalize=0:duration=longest[aout]".into(),
+                    );
+                } else {
+                    ctx.filters.push(
+                        "[original][dubmix]amix=inputs=2:normalize=0:duration=longest[aout]".into(),
+                    );
+                }
+                ctx.audio_path = "aout".into();
+            } else {
+                ctx.audio_path = "original".into();
+            }
+        }
+
+        // Music tracks
+        let music_tracks: Vec<&Music> = if p.features.music && o.components.music {
+            p.music
+                .iter()
+                .filter(|m| {
+                    !m.muted
+                        && !m.asset.is_empty()
+                        && m.volume > 0.0
+                        && (duration.min(m.end) - m.start.max(0.0)) > 0.05
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !music_tracks.is_empty() {
+            let speech = if !timeline.is_empty() {
+                let exprs: Vec<String> = timeline
+                    .iter()
+                    .map(|e| duck_expr(e.start, e.end, p.mix.fade_in, p.mix.fade_out))
+                    .collect();
+                balanced_max(&exprs)
+            } else {
+                String::new()
+            };
+            let mut bus: Vec<String> = Vec::new();
+            for m in &music_tracks {
+                if is_library_file(&m.asset) {
+                    ensure_library_file(db, &m.asset)?;
+                }
+                let at = m.start.max(0.0);
+                let len = duration.min(m.end) - at;
+                let fin = m.fade_in.min(len / 2.0);
+                let fout = m.fade_out.min(len / 2.0);
+                let tag = format!("music{}", bus.len());
+                if m.r#loop {
+                    ctx.args.push("-stream_loop".into());
+                    ctx.args.push("-1".into());
+                }
+                ctx.args.push("-i".into());
+                ctx.args
+                    .push(db.asset(&m.asset)?.to_string_lossy().to_string());
+                let index = ctx.inputs;
+                ctx.inputs += 1;
+                let mut chain: Vec<String> = vec![
+                    "aresample=48000".into(),
+                    "aformat=channel_layouts=stereo".into(),
+                    format!("atrim=duration={}", len),
+                    "asetpts=N/SR/TB".into(),
+                    format!("volume={}", m.volume),
+                ];
+                if fin > 0.0 {
+                    chain.push(format!("afade=t=in:st=0:d={}", fin));
+                }
+                if fout > 0.0 {
+                    chain.push(format!("afade=t=out:st={}:d={}", len - fout, fout));
+                }
+                if at > 0.0 {
+                    let ms = (at * 1000.0).round() as i64;
+                    chain.push(format!("adelay={}|{}", ms, ms));
+                }
+                if m.duck && !speech.is_empty() {
+                    chain.push(format!(
+                        "volume='1-(1-{})*({})':eval=frame",
+                        m.duck_to, speech
+                    ));
+                }
+                ctx.filters.push(format!(
+                    "[{}:a:0]{}[{}]",
+                    index,
+                    chain.join(","),
+                    tag
+                ));
+                bus.push(tag);
+            }
+            let mut music_out = bus[0].clone();
+            if bus.len() > 1 {
+                let labels: String = bus.iter().map(|x| format!("[{}]", x)).collect();
+                ctx.filters.push(format!(
+                    "{}amix=inputs={}:normalize=0:duration=longest[musicbus]",
+                    labels,
+                    bus.len()
+                ));
+                music_out = "musicbus".into();
+            }
+            if !ctx.audio_path.is_empty() {
+                ctx.filters.push(format!(
+                    "[{}][{}]amix=inputs=2:normalize=0:duration=longest[withmusic]",
+                    ctx.audio_path, music_out
+                ));
+                ctx.audio_path = "withmusic".into();
+            } else {
+                ctx.audio_path = music_out;
+            }
+        }
+        if !ctx.audio_path.is_empty() {
+            ctx.filters.push(format!(
+                "[{}]apad,atrim=duration={},asetpts=N/SR/TB[final_audio]",
+                ctx.audio_path, duration
+            ));
+            ctx.audio_path = "final_audio".into();
+        }
+        let _ = fs::create_dir_all(db.root.join("audio-diagnostics"));
+        let diag = json!({
+            "stage": "FFmpeg export",
+            "duration": duration,
+            "timeline": timeline.iter().map(|e| json!({
+                "segment": e.segment,
+                "start": e.start,
+                "end": e.end,
+                "delaySamples": e.delay_samples,
+                "delayMs": e.delay_ms,
+            })).collect::<Vec<_>>(),
+        });
+        let _ = fs::write(
+            db.root
+                .join("audio-diagnostics")
+                .join(format!("{}.json", temp.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())),
+            serde_json::to_string_pretty(&diag).unwrap_or_default(),
+        );
+
+        let mut sub_index: Option<i64> = None;
+        if o.components.subtitle && p.features.subtitle && o.subtitle_mode == "soft" {
+            let file = temp.join("subtitle.srt");
+            fs::write(&file, srt(p, "translated")).map_err(|e| e.to_string())?;
+            let idx = ctx.inputs;
+            ctx.inputs += 1;
+            sub_index = Some(idx);
+            ctx.args.push("-i".into());
+            ctx.args.push(file.to_string_lossy().to_string());
+        }
+        let graph = temp.join("filter.txt");
+        if !copy_video {
+            ctx.filters
+                .push(format!("[{}]format=yuv420p[outvideo]", ctx.current));
+        }
+        fs::write(&graph, ctx.filters.join(";\n")).map_err(|e| e.to_string())?;
+
+        let output = format!("{}.mp4", new_id());
+        let mut out_dir: Option<PathBuf> = None;
+        let mut save_error = String::new();
+        let wanted = settings.export_dir.trim().to_string();
+        if !wanted.is_empty() {
+            let dir = PathBuf::from(&wanted);
+            match is_writable_dir(&dir) {
+                Ok(()) => out_dir = Some(dir),
+                Err(e) => save_error = e,
+            }
+        }
+        let dest = if let Some(dir) = &out_dir {
+            let d = dir.join(format!(".qcut-{}.part.mp4", job_id));
+            partial = Some(d.clone());
+            d
+        } else {
+            db.asset(&output)?
+        };
+
+        let mut common: Vec<String> = ctx.args.clone();
+        if !ctx.filters.is_empty() {
+            common.push("-filter_complex_threads".into());
+            common.push("2".into());
+            common.push(filter_graph_option(db, &ffmpeg));
+            common.push(graph.to_string_lossy().to_string());
+        }
+        common.push("-map".into());
+        common.push(if copy_video {
+            "0:v:0".into()
+        } else {
+            "[outvideo]".into()
+        });
+        if !ctx.audio_path.is_empty() {
+            common.push("-map".into());
+            common.push(format!("[{}]", ctx.audio_path));
+        }
+        if let Some(si) = sub_index {
+            common.push("-map".into());
+            common.push(format!("{}:s:0", si));
+            common.push("-c:s".into());
+            common.push("mov_text".into());
+        }
+        common.push("-t".into());
+        common.push(duration.to_string());
+        if !copy_video {
+            common.push("-r".into());
+            common.push(fps.to_string());
+        }
+        common.extend(
+            [
+                "-threads",
+                "2",
+                "-c:a",
+                "aac",
+                "-b:a",
+                &format!("{}k", o.audio_bitrate),
+                "-movflags",
+                "+faststart",
+                "-progress",
+                "pipe:1",
+                "-nostats",
+            ]
+            .iter()
+            .map(|s| s.to_string()),
+        );
+
+        let mut encoder = if copy_video {
+            "copy".to_string()
+        } else if o.codec == "h264" {
+            "libx264".to_string()
+        } else {
+            "libx265".to_string()
+        };
+        let cpu = encoder.clone();
+        if o.hardware && !copy_video {
+            if let Ok(help) = process::run(
+                db,
+                &ffmpeg,
+                &["-hide_banner".into(), "-encoders".into()],
+                RunOptions::default(),
+            ) {
+                let prefix = if o.codec == "h264" { "h264" } else { "hevc" };
+                for suffix in ["nvenc", "qsv", "amf"] {
+                    if help.contains(&format!("{}_{}", prefix, suffix)) {
+                        encoder = format!("{}_{}", prefix, suffix);
+                        break;
+                    }
+                }
+            }
+        }
+        let encode = |codec: &str| -> Result<(), String> {
+            db.job_update(
+                job_id,
+                crate::db::JobPatch {
+                    step: Some(format!("Encoding {}×{} · {}", w, h, codec)),
+                    ..Default::default()
+                },
+            )?;
+            let mut args = common.clone();
+            args.push("-c:v".into());
+            args.push(codec.to_string());
+            if !copy_video {
+                if codec == cpu {
+                    args.push("-preset".into());
+                    args.push("medium".into());
+                    args.push("-crf".into());
+                    args.push(o.quality.to_string());
+                } else {
+                    let rate = if o.bitrate != 0.0 {
+                        o.bitrate
+                    } else {
+                        (w * h * fps * 0.08 / 1000.0).round()
+                    };
+                    args.push("-b:v".into());
+                    args.push(format!("{}k", rate));
+                }
+                if o.bitrate != 0.0 && codec == cpu {
+                    args.push("-b:v".into());
+                    args.push(format!("{}k", o.bitrate));
+                }
+            }
+            args.push(dest.to_string_lossy().to_string());
+            let mut pending = String::new();
+            let mut cb = |chunk: &str| {
+                pending.push_str(chunk);
+                let mut lines: Vec<String> = pending.split('\n').map(|s| s.to_string()).collect();
+                pending = lines.pop().unwrap_or_default();
+                for line in lines {
+                    if let Some(rest) = line.strip_prefix("out_time_us=") {
+                        if let Ok(us) = rest.trim().parse::<f64>() {
+                            let progress = ((us / 1_000_000.0 / duration) * 100.0).min(99.0);
+                            let _ = db.job_update(
+                                job_id,
+                                crate::db::JobPatch {
+                                    progress: Some(progress),
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                    }
+                }
+            };
+            process::run(
+                db,
+                &ffmpeg,
+                &args,
+                RunOptions {
+                    job_id: Some(job_id),
+                    on_data: Some(&mut cb),
+                    ..Default::default()
+                },
+            )?;
+            Ok(())
+        };
+        if let Err(e) = encode(&encoder) {
+            if encoder == cpu || e.contains("hủy") {
+                return Err(e);
+            }
+            db.job_update(
+                job_id,
+                crate::db::JobPatch {
+                    step: Some("Hardware không khả dụng; chuyển CPU".into()),
+                    progress: Some(0.0),
+                    ..Default::default()
+                },
+            )?;
+            encode(&cpu)?;
+            encoder = cpu;
+        }
+        let info = process::probe(db, &ffprobe, &dest)?;
+        let audio_streams = info
+            .get("streams")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter(|s| s.get("codec_type").and_then(Value::as_str) == Some("audio"))
+                    .count()
+            })
+            .unwrap_or(0);
+        let actual_duration = num(info.get("format").and_then(|f| f.get("duration")));
+        if audio_streams != usize::from(!ctx.audio_path.is_empty())
+            || !actual_duration.is_finite()
+            || (actual_duration - duration).abs() > 1.0 / fps + 1024.0 / 48000.0
+        {
+            return Err("FFmpeg export: sai số duration hoặc audio stream không hợp lệ; xem audio-diagnostics.".into());
+        }
+        let mut saved_to = String::new();
+        if let Some(dir) = &out_dir {
+            db.job_update(
+                job_id,
+                crate::db::JobPatch {
+                    step: Some("Đang lưu vào thư mục xuất".into()),
+                    ..Default::default()
+                },
+            )?;
+            let target = unique_path(dir, &p.name);
+            fs::rename(&dest, &target).map_err(|e| e.to_string())?;
+            saved_to = target.to_string_lossy().to_string();
+            partial = None;
+        }
+        let size = num(info.get("format").and_then(|f| f.get("size")));
+        Ok(serde_json::to_string(&json!({
+            "file": if saved_to.is_empty() { output.clone() } else { String::new() },
+            "width": w.round() as i64,
+            "height": h.round() as i64,
+            "duration": actual_duration,
+            "size": size,
+            "codec": encoder,
+            "savedTo": saved_to,
+            "saveError": save_error,
+        })).unwrap_or_else(|_| "{}".into()))
+    })();
+
+    if let Some(pfile) = &partial {
+        let _ = fs::remove_file(pfile);
+    }
+    let _ = fs::remove_dir_all(&temp);
+    result
+}

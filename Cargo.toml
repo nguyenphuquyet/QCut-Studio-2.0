@@ -1,0 +1,48 @@
+﻿[package]
+name = "qcut-studio"
+version = "2.3.1"
+edition = "2021"
+default-run = "qcut-studio"
+
+[[bin]]
+name = "qcut-studio"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
+egui = "0.38.1"
+egui_extras = { version = "0.38.1", features = ["svg"] }
+egui-lucide = "0.2.10"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+aes-gcm = "0.10"
+base64 = "0.22"
+rand = "0.8"
+regex = "1"
+resvg = "0.51.0"
+tiny-skia = "0.12"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
+rfd = "0.15"
+ureq = { version = "2.12", features = ["json"] }
+rodio = { version = "0.20", features = ["symphonia-all"] }
+dirs = "6"
+anyhow = "1"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[profile.dev]
+opt-level = 1
+debug = 0
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = 0
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+

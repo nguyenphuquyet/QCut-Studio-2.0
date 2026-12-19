@@ -1,0 +1,179 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+mod app;
+mod db;
+mod icons;
+mod library;
+mod model;
+mod preview;
+mod process;
+mod render;
+mod theme;
+mod translation;
+mod tts;
+mod whisper_download;
+mod worker;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use eframe::egui;
+
+pub(crate) const WINDOW_TITLE: &str = "QCut Studio";
+
+fn find_font(file: &str) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("assets").join("fonts").join(file));
+        // Running the exe from target/<triple>/debug: walk up to repo root.
+        let mut dir = cwd;
+        for _ in 0..6 {
+            candidates.push(dir.join("assets").join("fonts").join(file));
+            if !dir.pop() {
+                break;
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("assets").join("fonts").join(file));
+            candidates.push(dir.join("resources").join("assets").join("fonts").join(file));
+        }
+    }
+    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets").join("fonts").join(file));
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn setup_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let bundled = [
+        ("BeVietnamPro-Regular.ttf", "bv-regular"),
+        ("BeVietnamPro-Medium.ttf", "bv-medium"),
+        ("BeVietnamPro-SemiBold.ttf", "bv-semibold"),
+        ("BeVietnamPro-Bold.ttf", "bv-bold"),
+    ];
+    let mut loaded = Vec::new();
+    let mut cjk_key: Option<String> = None;
+    for (file, key) in bundled {
+        if let Some(path) = find_font(file) {
+            if let Ok(bytes) = std::fs::read(&path) {
+                fonts
+                    .font_data
+                    .insert(key.to_string(), Arc::new(egui::FontData::from_owned(bytes)));
+                loaded.push(key.to_string());
+            }
+        }
+    }
+    // CJK fallback for Chinese/Japanese/Korean source text.
+    let sys_fonts = [
+        "C:/Windows/Fonts/msyh.ttc",
+        "C:/Windows/Fonts/msyh.ttf",
+        "C:/Windows/Fonts/msyhbd.ttc",
+        "C:/Windows/Fonts/simsun.ttc",
+        "C:/Windows/Fonts/simhei.ttf",
+        "C:/Windows/Fonts/msgothic.ttc",
+        "C:/Windows/Fonts/malgun.ttf",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+    ];
+    for (i, path) in sys_fonts.iter().enumerate() {
+        let p = PathBuf::from(path);
+        if p.is_file() {
+            if let Ok(bytes) = std::fs::read(&p) {
+                let key = format!("sys-cjk-{}", i);
+                fonts
+                    .font_data
+                    .insert(key.clone(), Arc::new(egui::FontData::from_owned(bytes)));
+                cjk_key = Some(key);
+                break;
+            }
+        }
+    }
+    if !loaded.is_empty() {
+        if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+            for (i, key) in loaded.iter().enumerate() {
+                list.insert(i.min(list.len()), key.clone());
+            }
+            if let Some(cjk) = &cjk_key {
+                list.push(cjk.clone());
+            }
+        }
+        if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+            list.push(loaded[0].clone());
+            if let Some(cjk) = &cjk_key {
+                list.push(cjk.clone());
+            }
+        }
+        for (file_key, family) in [
+            ("bv-medium", "bv-medium"),
+            ("bv-semibold", "bv-semibold"),
+            ("bv-bold", "bv-bold"),
+        ] {
+            if loaded.iter().any(|k| k == file_key) {
+                let mut list = vec![file_key.to_string()];
+                if let Some(cjk) = &cjk_key {
+                    list.push(cjk.clone());
+                }
+                list.push("bv-regular".to_string());
+                fonts
+                    .families
+                    .insert(egui::FontFamily::Name(family.into()), list);
+            }
+        }
+    } else if let Some(cjk) = cjk_key {
+        if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+            list.insert(0, cjk.clone());
+        }
+        if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+            list.push(cjk);
+        }
+    }
+    ctx.set_fonts(fonts);
+}
+
+fn app_icon() -> Option<Arc<egui::IconData>> {
+    let img = image::load_from_memory(include_bytes!("../public/logo.png"))
+        .ok()?
+        .to_rgba8();
+    let (width, height) = img.dimensions();
+    Some(Arc::new(egui::IconData {
+        rgba: img.into_raw(),
+        width,
+        height,
+    }))
+}
+
+fn main() -> eframe::Result {
+    let root = process::data_root();
+    theme::init(&root);
+    let db = db::Db::open(root).expect("Không thể mở dữ liệu QCut Studio");
+    worker::start_worker(db.clone());
+
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1440.0, 920.0])
+        .with_min_inner_size([1100.0, 700.0])
+        .with_decorations(false)
+        .with_resizable(true)
+        .with_transparent(false)
+        .with_title(WINDOW_TITLE);
+    if let Some(icon) = app_icon() {
+        viewport = viewport.with_icon(icon);
+    }
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        WINDOW_TITLE,
+        options,
+        Box::new(move |cc| {
+            setup_fonts(&cc.egui_ctx);
+            egui_extras::install_image_loaders(&cc.egui_ctx);
+            Ok(Box::new(app::App::new(cc, db)))
+        }),
+    )
+}

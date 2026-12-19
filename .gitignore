@@ -1,0 +1,16 @@
+# Rust build output
+/target/
+/dist/
+
+# Runtime data (studio.sqlite, assets, models, previews...)
+/data/
+/.tmp/
+
+# Bundled external tools (Python/Whisper/RapidOCR/Piper/FFmpeg) are optional,
+# large and installed locally; they are not part of this repository.
+/tools/
+
+# Local env / editor files
+.env*
+*.log
+node_modules/

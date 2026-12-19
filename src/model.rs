@@ -1,0 +1,1511 @@
+use chrono::{SecondsFormat, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+pub const MAX_BORROW_SECONDS: f64 = 1.5;
+pub const MAX_TTS_SPEED: f64 = 1.6;
+pub const ABSOLUTE_TTS_SPEED: f64 = 5.0;
+pub const AUDIO_RATE: u32 = 48000;
+
+pub fn new_id() -> String {
+    Uuid::new_v4().to_string()
+}
+pub fn now_iso() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+fn d_true() -> bool {
+    true
+}
+fn d_one() -> f64 {
+    1.0
+}
+fn default_language() -> String {
+    "zh".into()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Features {
+    pub recognition: bool,
+    pub translation: bool,
+    pub subtitle: bool,
+    pub glass: bool,
+    pub dubbing: bool,
+    pub original: bool,
+    pub text: bool,
+    pub image: bool,
+    pub music: bool,
+    pub overlay: bool,
+}
+impl Default for Features {
+    fn default() -> Self {
+        Self {
+            recognition: true,
+            translation: true,
+            subtitle: true,
+            glass: true,
+            dubbing: true,
+            original: true,
+            text: true,
+            image: true,
+            music: true,
+            overlay: true,
+        }
+    }
+}
+impl Features {
+    pub fn get(&self, k: &str) -> bool {
+        match k {
+            "recognition" => self.recognition,
+            "translation" => self.translation,
+            "subtitle" => self.subtitle,
+            "glass" => self.glass,
+            "dubbing" => self.dubbing,
+            "original" => self.original,
+            "text" => self.text,
+            "image" => self.image,
+            "music" => self.music,
+            "overlay" => self.overlay,
+            _ => false,
+        }
+    }
+    pub fn get_mut(&mut self, k: &str) -> Option<&mut bool> {
+        Some(match k {
+            "recognition" => &mut self.recognition,
+            "translation" => &mut self.translation,
+            "subtitle" => &mut self.subtitle,
+            "glass" => &mut self.glass,
+            "dubbing" => &mut self.dubbing,
+            "original" => &mut self.original,
+            "text" => &mut self.text,
+            "image" => &mut self.image,
+            "music" => &mut self.music,
+            "overlay" => &mut self.overlay,
+            _ => return None,
+        })
+    }
+}
+
+pub const FEATURE_LIST: [(&str, &str); 10] = [
+    ("recognition", "Nhận dạng"),
+    ("translation", "Dịch"),
+    ("subtitle", "Phụ đề"),
+    ("glass", "Kính mờ"),
+    ("dubbing", "Lồng tiếng"),
+    ("original", "Âm thanh gốc"),
+    ("text", "Chữ"),
+    ("image", "Ảnh"),
+    ("music", "Nhạc nền"),
+    ("overlay", "Hiệu ứng"),
+];
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AudioTiming {
+    pub raw_file: String,
+    pub raw_tts_duration: f64,
+    pub required_speed: f64,
+    pub applied_speed: f64,
+    pub retry_count: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Segment {
+    pub id: String,
+    pub start: f64,
+    pub end: f64,
+    pub original: String,
+    pub translation: String,
+    pub subtitle: String,
+    pub tts_text: String,
+    pub language: String,
+    pub verified: bool,
+    pub translation_verified: bool,
+    pub locked: bool,
+    pub voice: String,
+    pub speed: f64,
+    pub volume: f64,
+    pub delay: f64,
+    pub audio: String,
+    pub audio_duration: f64,
+    pub audio_fingerprint: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_timing: Option<AudioTiming>,
+    pub overflow: String,
+}
+impl Default for Segment {
+    fn default() -> Self {
+        Self {
+            id: new_id(),
+            start: 0.0,
+            end: 3.0,
+            original: String::new(),
+            translation: String::new(),
+            subtitle: String::new(),
+            tts_text: String::new(),
+            language: "zh".into(),
+            verified: false,
+            translation_verified: false,
+            locked: false,
+            voice: String::new(),
+            speed: 1.0,
+            volume: 1.0,
+            delay: 0.0,
+            audio: String::new(),
+            audio_duration: 0.0,
+            audio_fingerprint: String::new(),
+            audio_timing: None,
+            overflow: "warn".into(),
+        }
+    }
+}
+impl Segment {
+    pub fn new(start: f64, end: f64, original: String, language: String) -> Self {
+        Self {
+            start,
+            end,
+            original,
+            language,
+            ..Default::default()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Layer {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub name: String,
+    pub content: String,
+    pub asset: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub rotation: f64,
+    pub scale: f64,
+    pub opacity: f64,
+    pub locked: bool,
+    pub hidden: bool,
+    pub start: f64,
+    pub end: f64,
+    pub font: String,
+    pub font_size: f64,
+    pub font_weight: f64,
+    pub color: String,
+    pub background: String,
+    pub background_opacity: f64,
+    pub border: f64,
+    pub radius: f64,
+    pub padding: f64,
+    pub blur: f64,
+    pub shadow: f64,
+    pub align: String,
+    pub line_height: f64,
+    pub letter_spacing: f64,
+    pub max_lines: f64,
+    pub circle: bool,
+    pub flip_h: bool,
+    pub flip_v: bool,
+    pub fit: String,
+    pub blend: String,
+}
+impl Default for Layer {
+    fn default() -> Self {
+        Self {
+            id: new_id(),
+            kind: "text".into(),
+            name: "Layer".into(),
+            content: String::new(),
+            asset: String::new(),
+            x: 0.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1080.0,
+            rotation: 0.0,
+            scale: 1.0,
+            opacity: 1.0,
+            locked: false,
+            hidden: false,
+            start: 0.0,
+            end: 86400.0,
+            font: "Be Vietnam Pro".into(),
+            font_size: 52.0,
+            font_weight: 600.0,
+            color: "#ffffff".into(),
+            background: "#101827".into(),
+            background_opacity: 0.0,
+            border: 0.0,
+            radius: 0.0,
+            padding: 16.0,
+            blur: 16.0,
+            shadow: 0.0,
+            align: "center".into(),
+            line_height: 1.3,
+            letter_spacing: 0.0,
+            max_lines: 2.0,
+            circle: false,
+            flip_h: false,
+            flip_v: false,
+            fit: "contain".into(),
+            blend: "screen".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Music {
+    pub id: String,
+    pub name: String,
+    pub asset: String,
+    pub source: String,
+    pub file_duration: f64,
+    pub start: f64,
+    pub end: f64,
+    pub volume: f64,
+    pub fade_in: f64,
+    pub fade_out: f64,
+    pub r#loop: bool,
+    pub duck: bool,
+    pub duck_to: f64,
+    pub muted: bool,
+}
+impl Default for Music {
+    fn default() -> Self {
+        Self {
+            id: new_id(),
+            name: "Nhạc nền".into(),
+            asset: String::new(),
+            source: String::new(),
+            file_duration: 0.0,
+            start: 0.0,
+            end: 86400.0,
+            volume: 0.4,
+            fade_in: 1.5,
+            fade_out: 2.0,
+            r#loop: true,
+            duck: true,
+            duck_to: 0.3,
+            muted: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Media {
+    pub file: String,
+    pub name: String,
+    pub duration: f64,
+    pub width: f64,
+    pub height: f64,
+    pub fps: f64,
+    pub codec: String,
+    pub has_audio: bool,
+    pub thumbnail: String,
+    pub waveform: Vec<f64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Mix {
+    pub mode: String,
+    pub original: f64,
+    pub dub: f64,
+    pub duck: f64,
+    pub fade_in: f64,
+    pub fade_out: f64,
+}
+impl Default for Mix {
+    fn default() -> Self {
+        Self {
+            mode: "voiceover".into(),
+            original: 0.7,
+            dub: 1.0,
+            duck: 0.2,
+            fade_in: 0.15,
+            fade_out: 0.4,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Canvas {
+    pub width: f64,
+    pub height: f64,
+}
+impl Default for Canvas {
+    fn default() -> Self {
+        Self {
+            width: 1920.0,
+            height: 1080.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OcrRegion {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+impl Default for OcrRegion {
+    fn default() -> Self {
+        Self {
+            left: 0.0,
+            top: 0.7,
+            right: 1.0,
+            bottom: 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OcrSettings {
+    pub device: String,
+    pub language: String,
+    pub sample_fps: f64,
+    pub confidence: f64,
+    pub region: OcrRegion,
+}
+impl Default for OcrSettings {
+    fn default() -> Self {
+        Self {
+            device: "cpu".into(),
+            language: "zh".into(),
+            sample_fps: 4.0,
+            confidence: 0.65,
+            region: OcrRegion::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub revision: i64,
+    pub updated: String,
+    pub created: String,
+    pub source: String,
+    pub target: String,
+    pub features: Features,
+    pub media: Option<Media>,
+    pub segments: Vec<Segment>,
+    pub dubbing_voice: String,
+    pub layers: Vec<Layer>,
+    pub music: Vec<Music>,
+    pub mix: Mix,
+    pub canvas: Canvas,
+    pub recognition_engine: String,
+    pub ocr: OcrSettings,
+    pub translation_prompt_preset: String,
+    pub translation_custom_prompt: String,
+    pub translation_context_notes: String,
+}
+impl Default for Project {
+    fn default() -> Self {
+        let now = now_iso();
+        Self {
+            id: new_id(),
+            name: String::new(),
+            revision: 0,
+            updated: now.clone(),
+            created: now,
+            source: "zh".into(),
+            target: "vi".into(),
+            features: Features::default(),
+            media: None,
+            segments: Vec::new(),
+            dubbing_voice: String::new(),
+            layers: Vec::new(),
+            music: Vec::new(),
+            mix: Mix::default(),
+            canvas: Canvas::default(),
+            recognition_engine: "whisper".into(),
+            ocr: OcrSettings::default(),
+            translation_prompt_preset: "school".into(),
+            translation_custom_prompt: String::new(),
+            translation_context_notes: String::new(),
+        }
+    }
+}
+
+impl Project {
+    /// Old projects defaulted subtitle layers to a dark pill background. Move them to the
+    /// text-only style (transparent background, square corners).
+    pub fn migrate_subtitle_backgrounds(&mut self) {
+        for l in &mut self.layers {
+            let old_dark_bg = l.background.trim().trim_start_matches('#').eq_ignore_ascii_case("101827");
+            if l.kind == "subtitle" && old_dark_bg && l.background_opacity >= 0.8 {
+                l.background_opacity = 0.0;
+                l.radius = 0.0;
+            }
+            // Old glass layers used the subtitle pill's dark tint; frosted glass should stay bright.
+            if l.kind == "glass" && old_dark_bg && l.background_opacity <= 0.7 {
+                l.background = "#ffffff".into();
+                l.background_opacity = 0.16;
+            }
+        }
+    }
+}
+
+pub fn create_project(name: &str) -> Project {
+    let now = now_iso();
+    let video = Layer {
+        kind: "video".into(),
+        name: "Video nguồn".into(),
+        ..Default::default()
+    };
+    let glass = Layer {
+        kind: "glass".into(),
+        name: "Subtitle Glass".into(),
+        x: 120.0,
+        y: 918.0,
+        width: 1680.0,
+        height: 120.0,
+        background_opacity: 0.55,
+        radius: 0.0,
+        blur: 30.0,
+        ..Default::default()
+    };
+    let subtitle = Layer {
+        kind: "subtitle".into(),
+        name: "Phụ đề".into(),
+        x: 120.0,
+        y: 918.0,
+        width: 1680.0,
+        height: 120.0,
+        max_lines: 1.0,
+        ..Default::default()
+    };
+    Project {
+        name: name.to_string(),
+        created: now.clone(),
+        updated: now,
+        layers: vec![video, glass, subtitle],
+        ..Default::default()
+    }
+}
+
+pub fn feature_for(l: &Layer) -> Option<&'static str> {
+    match l.kind.as_str() {
+        "video" => None,
+        "subtitle" => Some("subtitle"),
+        "glass" => Some("glass"),
+        "text" => Some("text"),
+        "image" => Some("image"),
+        "overlay" => Some("overlay"),
+        _ => None,
+    }
+}
+pub fn active_layer(p: &Project, l: &Layer, t: f64) -> bool {
+    !l.hidden
+        && feature_for(l).map(|f| p.features.get(f)).unwrap_or(true)
+        && t >= l.start
+        && t < l.end
+}
+pub fn format_time(n: f64) -> String {
+    let m = (n / 60.0).floor() as i64;
+    let s = n % 60.0;
+    format!("{:02}:{:05.2}", m.max(0), s.max(0.0))
+}
+pub fn format_bytes(bytes: f64) -> String {
+    if !bytes.is_finite() || bytes <= 0.0 {
+        return "0 MB".into();
+    }
+    if bytes >= 1024.0 * 1024.0 * 1024.0 {
+        format!("{:.2} GB", bytes / 1024.0 / 1024.0 / 1024.0)
+    } else {
+        format!("{:.0} MB", bytes / 1024.0 / 1024.0)
+    }
+}
+pub fn speech_text(s: &Segment) -> String {
+    if !s.tts_text.is_empty() {
+        s.tts_text.clone()
+    } else if !s.subtitle.is_empty() {
+        s.subtitle.clone()
+    } else if !s.translation.is_empty() {
+        s.translation.clone()
+    } else {
+        s.original.clone()
+    }
+}
+pub fn tts_fingerprint(s: &Segment) -> String {
+    let v = json!([
+        "segment-atempo-v2",
+        s.original,
+        s.translation,
+        s.subtitle,
+        s.tts_text,
+        speech_text(s),
+        s.voice,
+        s.speed,
+        s.start,
+        s.end,
+        s.delay
+    ]);
+    serde_json::to_string(&v).unwrap_or_default()
+}
+/// Returns true when any field changed.
+pub fn edit_segment_text(s: &mut Segment, changes: SegmentChanges) -> bool {
+    let mut changed = false;
+    if let Some(ref translation) = changes.translation {
+        if *translation != s.translation {
+            if changes.subtitle.is_none() && !s.subtitle.is_empty() && s.subtitle == s.translation {
+                s.subtitle = translation.clone();
+            }
+            if changes.tts_text.is_none()
+                && !s.tts_text.is_empty()
+                && s.tts_text == s.translation
+            {
+                s.tts_text = translation.clone();
+            }
+            s.translation = translation.clone();
+            changed = true;
+        }
+    }
+    if let Some(ref subtitle) = changes.subtitle {
+        if *subtitle != s.subtitle {
+            if changes.tts_text.is_none()
+                && !s.tts_text.is_empty()
+                && s.tts_text == s.subtitle
+            {
+                s.tts_text = subtitle.clone();
+            }
+            s.subtitle = subtitle.clone();
+            changed = true;
+        }
+    }
+    if let Some(ref t) = changes.tts_text {
+        if *t != s.tts_text {
+            s.tts_text = t.clone();
+            changed = true;
+        }
+    }
+    changed
+}
+#[derive(Default, Clone)]
+pub struct SegmentChanges {
+    pub translation: Option<String>,
+    pub subtitle: Option<String>,
+    pub tts_text: Option<String>,
+}
+
+pub fn srt(p: &Project, kind: &str) -> String {
+    let stamp = |t: f64| {
+        let ms = (t * 1000.0).round() as i64;
+        format!(
+            "{:02}:{:02}:{:02},{:03}",
+            ms / 3_600_000,
+            (ms / 60_000) % 60,
+            (ms / 1000) % 60,
+            ms % 1000
+        )
+    };
+    let mut segs: Vec<&Segment> = p.segments.iter().collect();
+    segs.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap_or(std::cmp::Ordering::Equal));
+    segs.iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let text = match kind {
+                "original" => s.original.clone(),
+                "bilingual" => format!(
+                    "{}\n{}",
+                    s.original,
+                    if !s.translation.is_empty() {
+                        &s.translation
+                    } else {
+                        &s.subtitle
+                    }
+                ),
+                _ => {
+                    if !s.subtitle.is_empty() {
+                        s.subtitle.clone()
+                    } else {
+                        s.translation.clone()
+                    }
+                }
+            };
+            format!("{}\n{} --> {}\n{}\n", i + 1, stamp(s.start), stamp(s.end), text)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[derive(Clone, Debug)]
+pub struct WarningItem {
+    pub text: String,
+    pub id: Option<String>,
+    pub step: String,
+    pub time: Option<f64>,
+}
+pub fn warnings(p: &Project) -> Vec<WarningItem> {
+    let mut out = Vec::new();
+    if p.media.is_none() {
+        out.push(WarningItem {
+            text: "Chưa có media nguồn".into(),
+            id: None,
+            step: "recognition".into(),
+            time: None,
+        });
+    }
+    let mut sorted: Vec<&Segment> = p.segments.iter().collect();
+    sorted.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap_or(std::cmp::Ordering::Equal));
+    for (i, s) in sorted.iter().enumerate() {
+        let mut add = |text: &str, step: &str| {
+            out.push(WarningItem {
+                text: text.into(),
+                id: Some(s.id.clone()),
+                step: step.into(),
+                time: Some(s.start),
+            });
+        };
+        if p.features.recognition && !s.verified {
+            add("Transcript chưa kiểm tra", "recognition");
+        }
+        if p.features.translation && s.translation.is_empty() {
+            add("Chưa có bản dịch", "translation");
+        }
+        if p.features.subtitle {
+            if i > 0 && sorted[i - 1].end > s.start {
+                add("Phụ đề chồng thời gian", "subtitle");
+            }
+            let txt = if !s.subtitle.is_empty() { &s.subtitle } else { &s.translation };
+            let len = txt.chars().count() as f64;
+            if s.end > s.start && len / (s.end - s.start) > 25.0 {
+                add("Phụ đề đọc quá nhanh", "subtitle");
+            }
+        }
+        if p.features.dubbing {
+            if s.audio.is_empty() {
+                add("Chưa tạo giọng đọc", "dubbing");
+            } else if s.audio_fingerprint != tts_fingerprint(s) {
+                add("Giọng đọc cần tạo lại sau khi sửa", "dubbing");
+            }
+            let next_start = sorted
+                .get(i + 1)
+                .map(|n| n.start.min(n.start + n.delay))
+                .unwrap_or(f64::INFINITY);
+            let slot_end = (s.end + MAX_BORROW_SECONDS)
+                .min(p.media.as_ref().map(|m| m.duration).unwrap_or(f64::INFINITY))
+                .min(next_start);
+            if s.audio_duration > 0.0
+                && s.start + s.delay + s.audio_duration > slot_end + 0.001
+                && s.overflow == "warn"
+            {
+                add("Giọng đọc dài hơn slot; không tự cắt lời", "dubbing");
+            }
+        }
+    }
+    for l in &p.layers {
+        if l.hidden || feature_for(l).map(|f| !p.features.get(f)).unwrap_or(false) {
+            continue;
+        }
+        if l.kind == "text" || l.kind == "image" {
+            let margin = if l.kind == "text" { p.canvas.width * 0.05 } else { 0.0 };
+            if l.x < margin
+                || l.y < margin
+                || l.x + l.width * l.scale > p.canvas.width - margin
+                || l.y + l.height * l.scale > p.canvas.height - margin
+            {
+                out.push(WarningItem {
+                    text: format!(
+                        "{}: ngoài {}",
+                        l.name,
+                        if margin > 0.0 { "Safe Area" } else { "canvas" }
+                    ),
+                    id: Some(l.id.clone()),
+                    step: "design".into(),
+                    time: Some(l.start),
+                });
+            }
+        }
+    }
+    out
+}
+
+// ---------- Audio timeline ----------
+#[derive(Clone)]
+pub struct SpeechWindow {
+    pub start: f64,
+    pub end: f64,
+    pub duration: f64,
+}
+pub fn ordered_segments(p: &Project) -> Result<Vec<&Segment>, String> {
+    let mut list: Vec<&Segment> = p.segments.iter().collect();
+    list.sort_by(|a, b| {
+        a.start
+            .partial_cmp(&b.start)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let mut ids = std::collections::HashSet::new();
+    for s in &list {
+        if !ids.insert(s.id.as_str()) {
+            return Err(format!("Duplicate segment ID: {}", s.id));
+        }
+    }
+    Ok(list)
+}
+pub fn speech_window_for(
+    p: &Project,
+    s: &Segment,
+    sorted: &[&Segment],
+    index: usize,
+    borrow: f64,
+) -> SpeechWindow {
+    let start = s.start + s.delay;
+    let next = sorted.get(index + 1);
+    let end = (s.end + borrow)
+        .min(p.media.as_ref().map(|m| m.duration).unwrap_or(f64::INFINITY))
+        .min(
+            next.map(|n| n.start.min(n.start + n.delay))
+                .unwrap_or(f64::INFINITY),
+        );
+    let delay_samples = (start * AUDIO_RATE as f64).round();
+    let available_samples = (end * AUDIO_RATE as f64).floor() - delay_samples;
+    let start_q = delay_samples / AUDIO_RATE as f64;
+    let duration = available_samples / AUDIO_RATE as f64;
+    SpeechWindow {
+        start: start_q,
+        end,
+        duration,
+    }
+}
+pub fn speech_window(p: &Project, s: &Segment) -> SpeechWindow {
+    let sorted = ordered_segments(p).unwrap_or_default();
+    let index = sorted.iter().position(|x| x.id == s.id).unwrap_or(0);
+    speech_window_for(p, s, &sorted, index, MAX_BORROW_SECONDS)
+}
+pub fn speech_window_preferred(p: &Project, s: &Segment) -> SpeechWindow {
+    let sorted = ordered_segments(p).unwrap_or_default();
+    let index = sorted.iter().position(|x| x.id == s.id).unwrap_or(0);
+    speech_window_for(p, s, &sorted, index, 0.0)
+}
+
+#[derive(Clone)]
+pub struct AudioEntry {
+    pub segment: Segment,
+    pub start: f64,
+    pub end: f64,
+    pub delay_samples: i64,
+    pub delay_ms: f64,
+}
+pub fn audio_timeline(p: &Project, strict: bool) -> Result<Vec<AudioEntry>, String> {
+    let sorted = ordered_segments(p)?;
+    let mut entries = Vec::new();
+    for (index, s) in sorted.iter().enumerate() {
+        if speech_text(s).trim().is_empty() && s.audio.is_empty() {
+            continue;
+        }
+        let window = speech_window_for(p, s, &sorted, index, MAX_BORROW_SECONDS);
+        let valid = !s.audio.is_empty()
+            && s.audio_fingerprint == tts_fingerprint(s)
+            && s.audio_duration.is_finite()
+            && s.audio_duration > 0.0
+            && window.start >= 0.0
+            && s.audio_duration <= window.duration + 1.0 / AUDIO_RATE as f64;
+        if !valid {
+            if strict {
+                return Err(format!(
+                    "Segment {}: TTS thiếu, đã cũ hoặc tràn timestamp; hãy tạo lại giọng đọc.",
+                    s.id
+                ));
+            }
+            continue;
+        }
+        let delay_samples = (window.start * AUDIO_RATE as f64).round() as i64;
+        entries.push(AudioEntry {
+            segment: (*s).clone(),
+            start: delay_samples as f64 / AUDIO_RATE as f64,
+            end: delay_samples as f64 / AUDIO_RATE as f64 + s.audio_duration,
+            delay_samples,
+            delay_ms: window.start * 1000.0,
+        });
+    }
+    let mut previous_end = 0.0;
+    let mut out = Vec::new();
+    for e in entries {
+        if e.start + 1.0 / (AUDIO_RATE as f64) < previous_end {
+            if strict {
+                return Err(format!(
+                    "Segment {}: delay gây chồng tiếng; hãy kiểm tra timestamp.",
+                    e.segment.id
+                ));
+            }
+            continue;
+        }
+        previous_end = e.end;
+        out.push(e);
+    }
+    Ok(out)
+}
+
+// ---------- composition ----------
+pub fn xml_escape(v: &str) -> String {
+    v.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+pub fn wrap_text(text: &str, l: &Layer) -> Vec<String> {
+    let denom = l.font_size * 0.57 + l.letter_spacing;
+    let max = if denom > 0.0 {
+        ((l.width - l.padding * 2.0) / denom).floor().max(1.0) as usize
+    } else {
+        1
+    };
+    let mut result = Vec::new();
+    for line in text.split('\n') {
+        let mut chars: Vec<char> = line.chars().collect();
+        if chars.is_empty() {
+            result.push(String::new());
+            continue;
+        }
+        while !chars.is_empty() {
+            let mut end = max.min(chars.len());
+            if end < chars.len() {
+                if let Some(space) = chars[..end].iter().rposition(|c| *c == ' ') {
+                    if (space as f64) > max as f64 * 0.45 {
+                        end = space + 1;
+                    }
+                }
+            }
+            let part: String = chars.drain(..end).collect();
+            result.push(part.trim().to_string());
+        }
+    }
+    if result.is_empty() {
+        result.push(String::new());
+    }
+    result
+}
+pub fn layer_svg_inner(l: &Layer, text: &str, image_url: &str) -> String {
+    let w = l.width;
+    let h = l.height;
+    let clip = format!("c{}", l.id.replace('-', ""));
+    let lines = wrap_text(text, l);
+    let line_h = l.font_size * l.line_height;
+    let x = if l.align == "left" {
+        l.padding
+    } else if l.align == "right" {
+        w - l.padding
+    } else {
+        w / 2.0
+    };
+    let anchor = if l.align == "left" {
+        "start"
+    } else if l.align == "right" {
+        "end"
+    } else {
+        "middle"
+    };
+    let y = (h - lines.len() as f64 * line_h) / 2.0 + l.font_size;
+    let shape = if l.circle {
+        format!(
+            "<ellipse cx=\"{}\" cy=\"{}\" rx=\"{}\" ry=\"{}\"/>",
+            w / 2.0,
+            h / 2.0,
+            w / 2.0,
+            h / 2.0
+        )
+    } else {
+        format!("<rect width=\"{}\" height=\"{}\" rx=\"{}\"/>", w, h, l.radius)
+    };
+    let tspans: String = lines
+        .iter()
+        .enumerate()
+        .map(|(i, line)| {
+            format!(
+                "<tspan x=\"{}\" dy=\"{}\">{}</tspan>",
+                x,
+                if i > 0 { line_h } else { 0.0 },
+                xml_escape(line)
+            )
+        })
+        .collect();
+    let outline = if l.kind == "subtitle" && l.background_opacity < 0.3 {
+        format!(
+            " stroke=\"#000\" stroke-opacity=\"0.9\" stroke-width=\"{}\" stroke-linejoin=\"round\" paint-order=\"stroke\"",
+            (l.font_size * 0.09).max(1.5)
+        )
+    } else {
+        String::new()
+    };
+    let inner_content = if l.kind == "image" {
+        format!(
+            "<image href=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"xMidYMid slice\"/>",
+            xml_escape(image_url),
+            w,
+            h
+        )
+    } else if l.kind == "glass" {
+        String::new()
+    } else {
+        format!(
+            "<text x=\"{}\" y=\"{}\" text-anchor=\"{}\" font-family=\"{}\" font-size=\"{}\" font-weight=\"{}\" letter-spacing=\"{}\"{} fill=\"{}\">{}</text>",
+            x,
+            y,
+            anchor,
+            xml_escape(&l.font),
+            l.font_size,
+            l.font_weight,
+            l.letter_spacing,
+            outline,
+            xml_escape(&l.color),
+            tspans
+        )
+    };
+    let border = if l.border > 0.0 {
+        format!(
+            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\"/>",
+            l.border / 2.0,
+            l.border / 2.0,
+            w - l.border,
+            h - l.border,
+            if l.circle { w.min(h) / 2.0 } else { l.radius },
+            xml_escape(&l.color),
+            l.border
+        )
+    } else {
+        String::new()
+    };
+    // Subtitle backgrounds must stay readable (alpha >= 200/255 ≈ 0.784).
+    // Subtitle background opacity is honoured as-is; text-only subtitles get an outline.
+    let bg_opacity = l.background_opacity;
+    format!(
+        "<defs><clipPath id=\"{clip}\">{shape}</clipPath><filter id=\"shadow\" x=\"-50%\" y=\"-50%\" width=\"200%\" height=\"200%\"><feDropShadow dx=\"0\" dy=\"{}\" stdDeviation=\"{}\" flood-opacity=\"0.6\"/></filter></defs><g opacity=\"{}\"{}><g clip-path=\"url(#{clip})\"><rect width=\"{}\" height=\"{}\" fill=\"{}\" fill-opacity=\"{}\"/>{}</g>{}</g>",
+        l.shadow / 4.0,
+        l.shadow / 3.0,
+        l.opacity,
+        if l.shadow > 0.0 { " filter=\"url(#shadow)\"" } else { "" },
+        w,
+        h,
+        xml_escape(&l.background),
+        bg_opacity,
+        inner_content,
+        border
+    )
+}
+pub fn layer_svg(l: &Layer, text: &str, image_url: &str) -> String {
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\">{}</svg>",
+        l.width,
+        l.height,
+        l.width,
+        l.height,
+        layer_svg_inner(l, text, image_url)
+    )
+}
+/// Standalone layer SVG with a transparent margin so shadows are not clipped.
+pub fn layer_svg_margin(l: &Layer, text: &str, image_url: &str, margin: f64) -> String {
+    let m = margin.max(0.0);
+    let w = l.width + 2.0 * m;
+    let h = l.height + 2.0 * m;
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"{} {} {} {}\">{}</svg>",
+        w,
+        h,
+        -m,
+        -m,
+        w,
+        h,
+        layer_svg_inner(l, text, image_url)
+    )
+}
+pub fn canvas_svg_sized(
+    p: &Project,
+    l: &Layer,
+    text: &str,
+    image_url: &str,
+    out_w: f64,
+    out_h: f64,
+) -> String {
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{out_w}\" height=\"{out_h}\" viewBox=\"0 0 {} {}\"><g transform=\"translate({} {}) rotate({}) scale({}) translate({} {})\">{}</g></svg>",
+        p.canvas.width,
+        p.canvas.height,
+        l.x + l.width / 2.0,
+        l.y + l.height / 2.0,
+        l.rotation,
+        l.scale,
+        -l.width / 2.0,
+        -l.height / 2.0,
+        layer_svg_inner(l, text, image_url)
+    )
+}
+pub fn canvas_svg_empty(out_w: f64, out_h: f64) -> String {
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{out_w}\" height=\"{out_h}\" viewBox=\"0 0 {out_w} {out_h}\"/>"
+    )
+}
+
+// ---------- bộ prompt dịch SRT ----------
+pub const CUSTOM_PROMPT_ID: &str = "custom";
+pub const DEFAULT_CUSTOM_PROMPT: &str =
+    "Dịch file sau sang tiếng Việt. Bản dịch cần đầy đủ {SO_DOAN} đoạn theo tệp đính kèm và giữ nguyên mốc thời gian của file srt.";
+
+/// (id, tên thể loại, mô tả ngắn, prompt). `{SO_DOAN}` được thay bằng số đoạn của dự án.
+pub const TRANSLATION_PROMPTS: [(&str, &str, &str, &str); 10] = [
+    (
+        "school",
+        "Thanh xuân vườn trường",
+        "Học đường, ngôn tình tuổi trẻ.",
+        "Dịch file sau sang tiếng Việt. Chú ý quan trọng: nội dung tệp đính kèm thuộc thể loại thanh xuân vườn trường Trung Quốc. Vì vậy, hãy sử dụng từ ngữ hiện đại, tự nhiên, mang đậm phong cách học đường, ngôn tình tuổi trẻ. Các đại từ nhân xưng và cách xưng hô giữa các nhân vật phải phù hợp với lứa tuổi học sinh, sinh viên, thầy cô giáo (phân chia ngôi thứ, bạn bè, thanh mai trúc mã rõ ràng, gần gũi). Bản dịch cần đầy đủ {SO_DOAN} đoạn theo tệp đính kèm và giữ nguyên mốc thời gian của file srt.",
+    ),
+    (
+        "historical",
+        "Cổ trang võ hiệp",
+        "Giang hồ cổ trang, từ Hán Việt, xưng hô theo lối cổ.",
+        "Dịch file sau sang tiếng Việt. Chú ý quan trọng: nội dung tệp đính kèm thuộc thể loại cổ trang võ hiệp Trung Quốc. Vì vậy, hãy sử dụng từ ngữ Hán Việt theo phong cách cổ trang võ hiệp. Các đại từ nhân xưng phải theo lối cổ (ta, ngươi, huynh, đệ, tại hạ, các hạ, tiền bối, vãn bối...), phân chia ngôi thứ và vai vế giữa các nhân vật phải rõ ràng, nhất quán từ đầu đến cuối. Bản dịch cần đầy đủ {SO_DOAN} đoạn theo tệp đính kèm, không bỏ sót, không gộp đoạn, và giữ nguyên mốc thời gian của file srt.",
+    ),
+    (
+        "kim_dung",
+        "Kiếm hiệp kiểu Kim Dung",
+        "Hào sảng, môn phái, ân oán giang hồ.",
+        "Dịch file sau sang tiếng Việt. Chú ý quan trọng: nội dung tệp đính kèm thuộc thể loại kiếm hiệp kinh điển kiểu Kim Dung. Vì vậy, hãy sử dụng từ Hán Việt giang hồ (môn phái, chưởng môn, nội công, bí kíp, ân oán giang hồ...) với giọng văn hào sảng, dứt khoát. Các đại từ nhân xưng theo lối cổ: tại hạ, các hạ, lão phu, tiểu muội, sư huynh, sư đệ, sư phụ, tiền bối, vãn bối; phân định rõ thứ bậc sư môn và vai vế giữa các nhân vật, giữ nhất quán toàn bản dịch. Bản dịch cần đầy đủ {SO_DOAN} đoạn theo tệp đính kèm và giữ nguyên mốc thời gian của file srt.",
+    ),
+    (
+        "tien_hiep",
+        "Tiên hiệp, huyền huyễn tu chân",
+        "Tu tiên, tông môn, sư đồ, cấp bậc tu vi.",
+        "Dịch file sau sang tiếng Việt. Chú ý quan trọng: nội dung tệp đính kèm thuộc thể loại tiên hiệp, huyền huyễn tu chân. Vì vậy, hãy sử dụng nhiều từ Hán Việt đúng chất tu tiên (tu vi, linh khí, đạo hữu, tiên môn, sư tôn, đồ nhi, bổn tọa, lão phu, tại hạ...) với văn phong thanh thoát, trang trọng. Các đại từ nhân xưng theo lối cổ, thể hiện rõ cấp bậc tu vi và vai vế sư đồ, tông môn giữa các nhân vật; xưng hô phải nhất quán từ đầu đến cuối. Bản dịch cần đầy đủ {SO_DOAN} đoạn theo tệp đính kèm, không bỏ sót hay gộp đoạn, và giữ nguyên mốc thời gian của file srt.",
+    ),
+    (
+        "cung_dau",
+        "Cung đấu, cổ trang cung đình",
+        "Hậu cung, triều đình, lễ nghi, địa vị.",
+        "Dịch file sau sang tiếng Việt. Chú ý quan trọng: nội dung tệp đính kèm thuộc thể loại cổ trang cung đình, cung đấu Trung Quốc. Vì vậy, hãy sử dụng từ Hán Việt trang nghiêm, đúng lễ nghi triều đình (bệ hạ, hoàng thượng, hoàng hậu, quý phi, nương nương, thần thiếp, thần, nô tì, bổn cung, ai gia...). Các đại từ nhân xưng và lối xưng hô phải thể hiện đúng địa vị, thứ bậc giữa vua, phi tần, quan lại và cung nhân, rõ ràng và nhất quán toàn bản; lời thoại tinh tế, hàm súc. Bản dịch cần đầy đủ {SO_DOAN} đoạn theo tệp đính kèm và giữ nguyên mốc thời gian của file srt.",
+    ),
+    (
+        "ngon_tinh_co_dai",
+        "Ngôn tình cổ đại",
+        "Lãng mạn, mềm mại, nhã nhặn.",
+        "Dịch file sau sang tiếng Việt. Chú ý quan trọng: nội dung tệp đính kèm thuộc thể loại ngôn tình cổ đại Trung Quốc. Vì vậy, hãy sử dụng từ Hán Việt giàu hình ảnh, nhã nhặn, giữ cảm xúc tinh tế, không quá sống sượng. Các đại từ nhân xưng theo lối cổ (chàng, nàng, thiếp, ta, tiểu thư, công tử, phu quân, nương tử...), phân chia ngôi thứ và quan hệ giữa các nhân vật phải rõ ràng, nhất quán, đặc biệt trong các cảnh tình cảm. Bản dịch cần đầy đủ {SO_DOAN} đoạn theo tệp đính kèm và giữ nguyên mốc thời gian của file srt.",
+    ),
+    (
+        "lich_su",
+        "Lịch sử chính kịch",
+        "Triều chính, quân sự, quân thần, trang trọng.",
+        "Dịch file sau sang tiếng Việt. Chú ý quan trọng: nội dung tệp đính kèm thuộc thể loại lịch sử chính kịch Trung Hoa. Vì vậy, hãy sử dụng từ Hán Việt chuẩn mực về quan chế, quân sự, triều chính (tướng quân, thừa tướng, chủ công, mạt tướng, bổn vương, thần...) với câu văn gãy gọn, mạnh mẽ, uy nghiêm. Các đại từ nhân xưng theo lối cổ, thể hiện rõ chức tước, quân thần và vai vế giữa các nhân vật, nhất quán từ đầu đến cuối. Bản dịch cần đầy đủ {SO_DOAN} đoạn theo tệp đính kèm và giữ nguyên mốc thời gian của file srt.",
+    ),
+    (
+        "hai_co_trang",
+        "Hài hước cổ trang",
+        "Dí dỏm, tinh nghịch nhưng vẫn giữ chất Hán Việt.",
+        "Dịch file sau sang tiếng Việt. Chú ý quan trọng: nội dung tệp đính kèm thuộc thể loại cổ trang hài hước Trung Quốc. Vì vậy, hãy sử dụng từ Hán Việt và đại từ nhân xưng theo lối cổ (ta, ngươi, huynh đài, tiểu đệ, lão huynh, các hạ...), giọng văn dí dỏm, có thể thêm chút tinh nghịch trong lời thoại nhưng không lạc khỏi bối cảnh cổ đại. Phân chia ngôi thứ và vai vế giữa các nhân vật phải rõ ràng, nhất quán. Bản dịch cần đầy đủ {SO_DOAN} đoạn theo tệp đính kèm, không bỏ sót hay gộp đoạn, và giữ nguyên mốc thời gian của file srt.",
+    ),
+    (
+        "modern",
+        "Đô thị ngôn tình, tổng tài",
+        "Hiện đại, công sở, tình cảm đô thị.",
+        "Dịch file sau sang tiếng Việt. Chú ý quan trọng: nội dung tệp đính kèm thuộc thể loại ngôn tình đô thị, tổng tài Trung Quốc. Vì vậy, hãy sử dụng từ ngữ hiện đại, tự nhiên, mượt mà, mang phong cách công sở và tình cảm đô thị, hạn chế từ Hán Việt cổ. Các đại từ nhân xưng và cách xưng hô (anh, em, cô, tôi, cậu, tổng giám đốc, thư ký...) phải phù hợp với địa vị, tuổi tác và mức độ thân thiết giữa các nhân vật, rõ ràng và nhất quán. Bản dịch cần đầy đủ {SO_DOAN} đoạn theo tệp đính kèm và giữ nguyên mốc thời gian của file srt.",
+    ),
+    (
+        "trinh_tham",
+        "Trinh thám, hình sự",
+        "Phá án, điều tra, căng thẳng.",
+        "Dịch file sau sang tiếng Việt. Chú ý quan trọng: nội dung tệp đính kèm thuộc thể loại trinh thám, hình sự Trung Quốc. Vì vậy, hãy sử dụng từ ngữ hiện đại, chính xác, súc tích, đúng thuật ngữ điều tra và pháp y (hiện trường, nghi phạm, nhân chứng, giám định, vụ án...), giữ không khí căng thẳng, logic. Các đại từ nhân xưng và cách xưng hô giữa cảnh sát, nghi phạm, nhân chứng phải đúng vai vế và nhất quán từ đầu đến cuối. Bản dịch cần đầy đủ {SO_DOAN} đoạn theo tệp đính kèm và giữ nguyên mốc thời gian của file srt.",
+    ),
+];
+
+pub fn translation_prompt_template(p: &Project) -> String {
+    if p.translation_prompt_preset == CUSTOM_PROMPT_ID {
+        if p.translation_custom_prompt.trim().is_empty() {
+            DEFAULT_CUSTOM_PROMPT.to_string()
+        } else {
+            p.translation_custom_prompt.clone()
+        }
+    } else {
+        TRANSLATION_PROMPTS
+            .iter()
+            .find(|(id, ..)| *id == p.translation_prompt_preset)
+            .map(|(_, _, _, text)| (*text).to_string())
+            .unwrap_or_else(|| TRANSLATION_PROMPTS[0].3.to_string())
+    }
+}
+pub fn fill_translation_prompt(template: &str, segment_count: usize) -> String {
+    template.replace("{SO_DOAN}", &segment_count.to_string())
+}
+pub fn project_translation_prompt_for(p: &Project, segment_count: usize) -> String {
+    let mut prompt = fill_translation_prompt(&translation_prompt_template(p), segment_count);
+    let notes = p.translation_context_notes.trim();
+    if !notes.is_empty() {
+        prompt.push_str("\n\nNgữ cảnh bổ sung (bảng tên, quan hệ nhân vật, cách xưng hô, thuật ngữ...):\n");
+        prompt.push_str(notes);
+    }
+    prompt
+}
+pub fn project_translation_prompt(p: &Project) -> String {
+    project_translation_prompt_for(p, p.segments.len())
+}
+
+pub const SOURCE_LANGS: [(&str, &str); 24] = [
+    ("auto", "Tự động"),
+    ("zh", "中文 · Tiếng Trung"),
+    ("vi", "Tiếng Việt"),
+    ("en", "English"),
+    ("ja", "日本語 · Tiếng Nhật"),
+    ("ko", "한국어 · Tiếng Hàn"),
+    ("fr", "Français"),
+    ("de", "Deutsch"),
+    ("es", "Español"),
+    ("it", "Italiano"),
+    ("pt", "Português"),
+    ("ru", "Русский"),
+    ("uk", "Українська"),
+    ("pl", "Polski"),
+    ("nl", "Nederlands"),
+    ("sv", "Svenska"),
+    ("tr", "Türkçe"),
+    ("th", "ไทย"),
+    ("id", "Bahasa Indonesia"),
+    ("ms", "Bahasa Melayu"),
+    ("tl", "Filipino"),
+    ("ar", "العربية"),
+    ("hi", "हिन्दी"),
+    ("bn", "বাংলা"),
+];
+pub const OCR_LANGS: [(&str, &str); 8] = [
+    ("zh", "中文 · Tiếng Trung (ưu tiên)"),
+    ("vi", "Tiếng Việt"),
+    ("en", "English"),
+    ("ja", "日本語 · Tiếng Nhật"),
+    ("ko", "한국어 · Tiếng Hàn"),
+    ("fr", "Français"),
+    ("de", "Deutsch"),
+    ("es", "Español"),
+];
+
+// ---------- settings ----------
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProviderConfig {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    pub base_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    pub model: String,
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_api_key: bool,
+}
+impl Default for ProviderConfig {
+    fn default() -> Self {
+        Self {
+            id: new_id(),
+            name: "Provider".into(),
+            provider: "openai".into(),
+            base_url: String::new(),
+            api_key: None,
+            model: String::new(),
+            enabled: true,
+            has_api_key: false,
+        }
+    }
+}
+pub const PROVIDER_PRESETS: [(&str, &str, &str); 4] = [
+    ("openai", "https://api.openai.com/v1", "gpt-4o-mini"),
+    ("anthropic", "https://api.anthropic.com", "claude-haiku-4-5"),
+    ("gemini", "https://generativelanguage.googleapis.com", "gemini-2.5-flash"),
+    ("ollama", "http://127.0.0.1:11434", "qwen3:8b"),
+];
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Settings {
+    pub provider: String,
+    pub base_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    pub model: String,
+    pub providers: Vec<ProviderConfig>,
+    pub batch_size: f64,
+    pub temperature: f64,
+    pub python: String,
+    pub whisper_model: String,
+    pub whisper_device: String,
+    pub rapid_ocr_device: String,
+    pub whisper_compute: String,
+    pub whisper_vad: bool,
+    pub piper: String,
+    pub piper_model: String,
+    pub ffmpeg: String,
+    pub ffprobe: String,
+    pub export_dir: String,
+    pub has_api_key: bool,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            provider: "openai".into(),
+            base_url: "http://127.0.0.1:11434/v1".into(),
+            api_key: None,
+            model: "qwen3:8b".into(),
+            providers: Vec::new(),
+            batch_size: 12.0,
+            temperature: 0.2,
+            python: "./tools/python312/python.exe".into(),
+            whisper_model: String::new(),
+            whisper_device: "cpu".into(),
+            rapid_ocr_device: "cpu".into(),
+            whisper_compute: "int8".into(),
+            whisper_vad: true,
+            piper: String::new(),
+            piper_model: String::new(),
+            ffmpeg: String::new(),
+            ffprobe: String::new(),
+            export_dir: String::new(),
+            has_api_key: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ExportComponents {
+    pub video: bool,
+    pub original: bool,
+    pub subtitle: bool,
+    pub glass: bool,
+    pub dubbing: bool,
+    pub text: bool,
+    pub image: bool,
+    pub music: bool,
+    pub overlay: bool,
+}
+impl Default for ExportComponents {
+    fn default() -> Self {
+        Self {
+            video: true,
+            original: true,
+            subtitle: true,
+            glass: true,
+            dubbing: true,
+            text: true,
+            image: true,
+            music: true,
+            overlay: true,
+        }
+    }
+}
+impl ExportComponents {
+    pub fn get(&self, k: &str) -> bool {
+        match k {
+            "subtitle" => self.subtitle,
+            "glass" => self.glass,
+            "text" => self.text,
+            "image" => self.image,
+            "overlay" => self.overlay,
+            _ => true,
+        }
+    }
+    pub fn get_mut(&mut self, k: &str) -> Option<&mut bool> {
+        Some(match k {
+            "subtitle" => &mut self.subtitle,
+            "glass" => &mut self.glass,
+            "text" => &mut self.text,
+            "image" => &mut self.image,
+            "overlay" => &mut self.overlay,
+            "video" => &mut self.video,
+            "original" => &mut self.original,
+            "dubbing" => &mut self.dubbing,
+            "music" => &mut self.music,
+            _ => return None,
+        })
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ExportOptions {
+    pub resolution: String,
+    pub width: f64,
+    pub height: f64,
+    pub fps: String,
+    pub codec: String,
+    pub quality: f64,
+    pub bitrate: f64,
+    pub audio_bitrate: f64,
+    pub hardware: bool,
+    pub subtitle_mode: String,
+    pub components: ExportComponents,
+}
+impl Default for ExportOptions {
+    fn default() -> Self {
+        Self {
+            resolution: "1080".into(),
+            width: 1920.0,
+            height: 1080.0,
+            fps: "original".into(),
+            codec: "h264".into(),
+            quality: 23.0,
+            bitrate: 0.0,
+            audio_bitrate: 192.0,
+            hardware: true,
+            subtitle_mode: "hard".into(),
+            components: ExportComponents::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Job {
+    pub id: String,
+    pub project_id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub status: String,
+    pub progress: f64,
+    pub step: String,
+    pub error: String,
+    pub created: String,
+    pub updated: String,
+    pub result: String,
+    pub payload: Value,
+}
+
+// ---------- Whisper catalog ----------
+pub struct WhisperModelDef {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub repo: &'static str,
+    pub bytes: u64,
+    pub files: &'static [&'static str],
+    pub recommended: bool,
+}
+pub const WHISPER_MODELS: [WhisperModelDef; 4] = [
+    WhisperModelDef {
+        id: "tiny",
+        label: "Tiny",
+        description: "Nhẹ nhất, tải nhanh, độ chính xác thấp. Phù hợp máy yếu.",
+        repo: "Systran/faster-whisper-tiny",
+        bytes: 78_203_619,
+        files: &["config.json", "model.bin", "tokenizer.json", "vocabulary.txt"],
+        recommended: false,
+    },
+    WhisperModelDef {
+        id: "small",
+        label: "Small",
+        description: "Cân bằng tốc độ và độ chính xác. Chạy tốt trên CPU.",
+        repo: "Systran/faster-whisper-small",
+        bytes: 486_212_372,
+        files: &["config.json", "model.bin", "tokenizer.json", "vocabulary.txt"],
+        recommended: false,
+    },
+    WhisperModelDef {
+        id: "large-v3-turbo",
+        label: "Large-v3 Turbo",
+        description: "Gần bằng large-v3 nhưng nhanh hơn nhiều. Khuyến nghị cho đa số video.",
+        repo: "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+        bytes: 1_621_665_983,
+        files: &["config.json", "model.bin", "preprocessor_config.json", "tokenizer.json", "vocabulary.json"],
+        recommended: true,
+    },
+    WhisperModelDef {
+        id: "large-v3",
+        label: "Large-v3",
+        description: "Chính xác nhất, nặng và chậm. Nên dùng GPU/CUDA.",
+        repo: "Systran/faster-whisper-large-v3",
+        bytes: 3_090_835_702,
+        files: &["config.json", "model.bin", "preprocessor_config.json", "tokenizer.json", "vocabulary.json"],
+        recommended: false,
+    },
+];
+pub fn whisper_model_id(value: &str) -> String {
+    let normalized = value.trim().replace('\\', "/");
+    let normalized = normalized.trim_end_matches('/');
+    if normalized.is_empty() {
+        return String::new();
+    }
+    let tail = normalized.rsplit('/').next().unwrap_or("");
+    WHISPER_MODELS
+        .iter()
+        .find(|m| tail == m.id || tail == format!("faster-whisper-{}", m.id))
+        .map(|m| m.id.to_string())
+        .unwrap_or_default()
+}
+
+// Library catalogs
+pub struct LibraryItem {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub desc: &'static str,
+    pub file: &'static str,
+}
+pub const OVERLAY_CATALOG: [LibraryItem; 6] = [
+    LibraryItem { id: "snow", name: "Tuyết rơi", desc: "Bông tuyết nhẹ, rơi chậm", file: "lib-overlay-snow.mp4" },
+    LibraryItem { id: "blizzard", name: "Bão tuyết", desc: "Tuyết dày, gió xiên", file: "lib-overlay-blizzard.mp4" },
+    LibraryItem { id: "rain", name: "Mưa", desc: "Mưa rào, hạt mảnh", file: "lib-overlay-rain.mp4" },
+    LibraryItem { id: "sparkle", name: "Bụi vàng", desc: "Hạt sáng lấp lánh bay lên", file: "lib-overlay-sparkle.mp4" },
+    LibraryItem { id: "bokeh", name: "Bokeh", desc: "Đốm sáng mờ trôi chậm", file: "lib-overlay-bokeh.mp4" },
+    LibraryItem { id: "embers", name: "Tàn lửa", desc: "Đốm lửa cam bay lên", file: "lib-overlay-embers.mp4" },
+];
+pub const MUSIC_CATALOG: [LibraryItem; 4] = [
+    LibraryItem { id: "calm", name: "Buông bỏ sự phụ thuộc nơi anh", desc: "", file: "lib-music-1.mp3" },
+    LibraryItem { id: "warm", name: "Là em tự đa tình", desc: "", file: "lib-music-2.mp3" },
+    LibraryItem { id: "dream", name: "Trang giấy cuối cùng", desc: "", file: "lib-music-3.mp3" },
+    LibraryItem { id: "pulse", name: "Đào hoa nặc", desc: "Arpeggio đều, vui tươi vừa phải", file: "lib-music-4.mp3" },
+];
+pub fn is_library_file(f: &str) -> bool {
+    f.starts_with("lib-")
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionInfo {
+    pub id: String,
+    pub label: String,
+    pub created: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresetData {
+    pub layers: Vec<Layer>,
+    pub canvas: Canvas,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresetRecord {
+    pub id: String,
+    pub name: String,
+    pub data: PresetData,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSummary {
+    pub id: String,
+    pub name: String,
+    pub updated: String,
+    pub created: String,
+    pub media: Option<Media>,
+    pub segments: usize,
+    pub status: String,
+}
+
+pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:11434/v1";
+pub fn export_dir_default() -> String {
+    dirs::home_dir()
+        .map(|h| h.join(if cfg!(target_os = "macos") { "Movies" } else { "Videos" }).join("QCut"))
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+pub fn json_pretty(v: &impl Serialize) -> String {
+    serde_json::to_string_pretty(v).unwrap_or_default()
+}

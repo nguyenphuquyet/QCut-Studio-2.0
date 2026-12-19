@@ -1,0 +1,268 @@
+name: Build QCut Studio
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: qcut-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows x64 (NSIS + portable)
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Read version
+        id: version
+        shell: pwsh
+        run: |
+          $line = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          if (-not $line) { throw "Không đọc được version từ Cargo.toml" }
+          $version = $line.Matches[0].Groups[1].Value
+          $segments = @($version -split '\.' | ForEach-Object { if ($_ -match '^\d+$') { $_ } else { '0' } })
+          while ($segments.Count -lt 4) { $segments += '0' }
+          $version4 = ($segments[0..3] -join '.')
+          "value=$version" >> $env:GITHUB_OUTPUT
+          "value4=$version4" >> $env:GITHUB_OUTPUT
+          Write-Host "QCut Studio version: $version ($version4)"
+
+      - name: Build release
+        run: cargo build --release --locked
+
+      - name: Stage app and create portable zip
+        id: package
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.value }}"
+          $name = "QCut-Studio-$version-win-x64"
+          $folder = "dist\QCut-Studio"
+          if (Test-Path $folder) { Remove-Item $folder -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $folder | Out-Null
+          Copy-Item "target\release\qcut-studio.exe" "$folder\qcut-studio.exe" -Force
+          Copy-Item "assets" "$folder\assets" -Recurse -Force
+          Copy-Item "public" "$folder\public" -Recurse -Force
+          Copy-Item "README.md", "LICENSE" "$folder\" -Force
+
+          $zip = "dist\$name-portable.zip"
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Push-Location "dist"
+          try {
+            7z a -tzip -mx=5 "..\$zip" "QCut-Studio" | Out-Null
+          } finally {
+            Pop-Location
+          }
+          if (-not (Test-Path $zip)) { throw "Không tạo được $zip" }
+          "zip=dist/$name-portable.zip" >> $env:GITHUB_OUTPUT
+
+      - name: Build Vietnamese NSIS installer
+        shell: pwsh
+        run: |
+          $nsisDir = "${env:ProgramFiles(x86)}\NSIS"
+          $makensis = Join-Path $nsisDir "makensis.exe"
+          if (-not (Test-Path $makensis)) {
+            choco install nsis -y --no-progress
+            $makensis = Join-Path $nsisDir "makensis.exe"
+          }
+          if (-not (Test-Path $makensis)) { throw "Không tìm thấy NSIS (makensis.exe)" }
+          & $makensis /VERSION
+
+          $root = (Get-Location).Path
+          $version = "${{ steps.version.outputs.value }}"
+          $version4 = "${{ steps.version.outputs.value4 }}"
+          $outfile = Join-Path $root "dist\QCut-Studio-$version-win-x64-setup.exe"
+          if (Test-Path $outfile) { Remove-Item $outfile -Force }
+
+          & $makensis `
+            "/DVERSION=$version" `
+            "/DVERSION4=$version4" `
+            "/DSTAGE_DIR=$root\dist\QCut-Studio" `
+            "/DICON_FILE=$root\public\logo.ico" `
+            "/DLICENSE_FILE=$root\LICENSE" `
+            "/DOUTFILE=$outfile" `
+            "$root\installer\windows.nsi"
+          if ($LASTEXITCODE -ne 0) { throw "NSIS thất bại (mã $LASTEXITCODE)" }
+          if (-not (Test-Path $outfile)) { throw "Không tạo được installer: $outfile" }
+          Get-Item $outfile | Select-Object Name, Length
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QCut-Studio-${{ steps.version.outputs.value }}-win-x64
+          path: |
+            dist/QCut-Studio-${{ steps.version.outputs.value }}-win-x64-setup.exe
+            ${{ steps.package.outputs.zip }}
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Summary
+        if: always()
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.value }}"
+          $setup = "dist/QCut-Studio-$version-win-x64-setup.exe"
+          $zip = "dist/QCut-Studio-$version-win-x64-portable.zip"
+          "### Windows x64" >> $env:GITHUB_STEP_SUMMARY
+          if (Test-Path $setup) {
+            $mb = [math]::Round((Get-Item $setup).Length / 1MB, 1)
+            "- Bộ cài NSIS tiếng Việt: ``$setup`` ($mb MB)" >> $env:GITHUB_STEP_SUMMARY
+          }
+          if (Test-Path $zip) {
+            $mb = [math]::Round((Get-Item $zip).Length / 1MB, 1)
+            "- Bản portable: ``$zip`` ($mb MB)" >> $env:GITHUB_STEP_SUMMARY
+          }
+          "- Thư viện ``assets/`` và ``public/`` được đặt cùng cấp với ``qcut-studio.exe``." >> $env:GITHUB_STEP_SUMMARY
+          "- Không có cửa sổ console/PowerShell; icon đã nhúng vào exe." >> $env:GITHUB_STEP_SUMMARY
+
+  linux:
+    name: Linux x64 (single archive)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libasound2-dev \
+            libgl1-mesa-dev libegl1-mesa-dev \
+            libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libfontconfig1-dev libfreetype6-dev
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Build release
+        run: cargo build --release --locked
+
+      - name: Package single archive
+        id: package
+        run: |
+          VERSION=$(awk -F'"' '/^version[[:space:]]*=[[:space:]]*"/ {print $2; exit}' Cargo.toml)
+          if [ -z "$VERSION" ]; then echo "Không đọc được version từ Cargo.toml"; exit 1; fi
+          NAME="QCut-Studio-${VERSION}-linux-x64"
+          mkdir -p "dist/${NAME}"
+          cp "target/release/qcut-studio" "dist/${NAME}/qcut-studio"
+          chmod +x "dist/${NAME}/qcut-studio"
+          cp -R assets public "dist/${NAME}/"
+          cp README.md LICENSE "dist/${NAME}/"
+          tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "archive=dist/${NAME}.tar.gz" >> "$GITHUB_OUTPUT"
+          ls -lh "dist/${NAME}.tar.gz"
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QCut-Studio-${{ steps.package.outputs.version }}-linux-x64
+          path: ${{ steps.package.outputs.archive }}
+          if-no-files-found: error
+          retention-days: 14
+
+  macos:
+    name: macOS (single archive)
+    runs-on: macos-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Build release
+        run: cargo build --release --locked
+
+      - name: Package single archive
+        id: package
+        run: |
+          VERSION=$(awk -F'"' '/^version[[:space:]]*=[[:space:]]*"/ {print $2; exit}' Cargo.toml)
+          if [ -z "$VERSION" ]; then echo "Không đọc được version từ Cargo.toml"; exit 1; fi
+          ARCH=$(uname -m)
+          NAME="QCut-Studio-${VERSION}-macos-${ARCH}"
+          mkdir -p "dist/${NAME}"
+          cp "target/release/qcut-studio" "dist/${NAME}/qcut-studio"
+          chmod +x "dist/${NAME}/qcut-studio"
+          cp -R assets public "dist/${NAME}/"
+          cp README.md LICENSE "dist/${NAME}/"
+          ditto -c -k --keepParent "dist/${NAME}" "dist/${NAME}.zip"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "archive=dist/${NAME}.zip" >> "$GITHUB_OUTPUT"
+          ls -lh "dist/${NAME}.zip"
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QCut-Studio-${{ steps.package.outputs.version }}-macos
+          path: ${{ steps.package.outputs.archive }}
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create or update release and upload files
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -lh release-assets
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "QCut Studio $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" release-assets/* --clobber
