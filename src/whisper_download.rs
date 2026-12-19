@@ -76,11 +76,21 @@ fn download_agent() -> &'static ureq::Agent {
     })
 }
 
-fn download_file(repo: &str, name: &str, directory: &Path, id: &str) -> Result<(), String> {
+fn download_file(
+    repo: &str,
+    name: &str,
+    directory: &Path,
+    id: &str,
+    min_bytes: u64,
+) -> Result<(), String> {
     let target = directory.join(name);
     let part = PathBuf::from(format!("{}.part", target.to_string_lossy()));
-    if file_size(&target) > 0 {
+    if file_size(&target) >= min_bytes {
         return Ok(());
+    }
+    if file_size(&target) > 0 {
+        // Leftover truncated file from an older version: drop it and download again.
+        let _ = fs::remove_file(&target);
     }
     let mut start = file_size(&part);
     let url = format!("https://huggingface.co/{}/resolve/main/{}", repo, name);
@@ -100,8 +110,14 @@ fn download_file(repo: &str, name: &str, directory: &Path, id: &str) -> Result<(
         let resp = match req.call() {
             Ok(r) => r,
             Err(ureq::Error::Status(416, _)) if start > 0 => {
-                fs::rename(&part, &target).map_err(|e| e.to_string())?;
-                return Ok(());
+                if file_size(&part) >= min_bytes {
+                    fs::rename(&part, &target).map_err(|e| e.to_string())?;
+                    return Ok(());
+                }
+                // Part file is bigger than / unrelated to the remote file: start over.
+                let _ = fs::remove_file(&part);
+                start = 0;
+                continue;
             }
             Err(ureq::Error::Status(403, _)) if !token.is_empty() && !signed_in => {
                 // Some CDN redirects drop auth headers; retry without auth once.
@@ -120,6 +136,10 @@ fn download_file(repo: &str, name: &str, directory: &Path, id: &str) -> Result<(
             update_state(id, (cur - start as f64).max(0.0), None);
             start = 0;
         }
+        let content_len: Option<u64> = resp
+            .header("Content-Length")
+            .and_then(|v| v.trim().parse::<u64>().ok());
+        let expected_total: Option<u64> = content_len.map(|c| c + start);
         let mut reader = resp.into_reader();
         let mut file = if start > 0 {
             fs::OpenOptions::new().append(true).open(&part)
@@ -144,6 +164,21 @@ fn download_file(repo: &str, name: &str, directory: &Path, id: &str) -> Result<(
             }
         }
         drop(file);
+        let got = file_size(&part);
+        if let Some(exp) = expected_total {
+            if got < exp {
+                return Err(format!(
+                    "Tải {} chưa đủ ({} / {} byte). Bấm tải lại để tiếp tục.",
+                    name, got, exp
+                ));
+            }
+        }
+        if got < min_bytes {
+            return Err(format!(
+                "Tải {} chưa đủ ({} / {} byte). Bấm tải lại để tiếp tục.",
+                name, got, min_bytes
+            ));
+        }
         fs::rename(&part, &target).map_err(|e| e.to_string())?;
         return Ok(());
     }
@@ -161,8 +196,9 @@ fn run_download(root: PathBuf, id: String, repo: &'static str, bytes: u64) {
         let existing = file_size(&target) + file_size(&part);
         update_state(&id, existing as f64, None);
         let name = format!("ggml-{}.bin", id);
-        download_file(repo, &name, &directory, &id)?;
-        if file_size(&target) == 0 {
+        let min_bytes = (bytes as f64 * 0.97) as u64;
+        download_file(repo, &name, &directory, &id, min_bytes)?;
+        if file_size(&target) < min_bytes {
             return Err(format!("Model thiếu file sau khi tải: {}", name));
         }
         let cur = state_downloaded(&id);

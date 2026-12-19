@@ -152,6 +152,20 @@ fn app_icon() -> Option<Arc<egui::IconData>> {
 
 fn main() -> eframe::Result {
     let root = process::data_root();
+    {
+        let crash_root = root.clone();
+        std::panic::set_hook(Box::new(move |info| {
+            use std::io::Write;
+            let bt = std::backtrace::Backtrace::force_capture();
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(crash_root.join("crash.log"))
+            {
+                let _ = writeln!(f, "---- panic ----\n{}\n{}", info, bt);
+            }
+        }));
+    }
     theme::init(&root);
     let db = db::Db::open(root).expect("Không thể mở dữ liệu QCut Studio");
     worker::start_worker(db.clone());

@@ -1050,12 +1050,26 @@ fn redact(db: &Db, message: &str) -> String {
 
 pub fn start_worker(db: Arc<Db>) {
     let _ = db.fail_interrupted_jobs();
+    // Big stack: whisper.cpp / ggml use deep native frames; the 2 MiB default can overflow and kill the app.
     let _ = std::thread::Builder::new()
         .name("qcut-worker".into())
+        .stack_size(128 * 1024 * 1024)
         .spawn(move || loop {
             match db.claim_next_job() {
                 Ok(Some(job)) => {
-                    let result = execute(&db, &job);
+                    let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        execute(&db, &job)
+                    })) {
+                        Ok(r) => r,
+                        Err(p) => {
+                            let msg = p
+                                .downcast_ref::<&str>()
+                                .map(|s| s.to_string())
+                                .or_else(|| p.downcast_ref::<String>().cloned())
+                                .unwrap_or_else(|| "panic".into());
+                            Err(format!("Lỗi nội bộ: {}", msg))
+                        }
+                    };
                     match result {
                         Ok(()) => {
                             if !db.is_cancelled(&job.id) {

@@ -260,7 +260,8 @@ pub fn installed_whisper_models(data_root: &Path) -> Vec<InstalledWhisperModel> 
     for m in &WHISPER_MODELS {
         let file = whisper_model_file(data_root, m.id);
         if let Ok(meta) = std::fs::metadata(&file) {
-            if meta.is_file() && meta.len() > 0 {
+            // Partial / truncated downloads are not "installed" (they crash whisper.cpp when loaded).
+            if meta.is_file() && meta.len() >= (m.bytes as f64 * 0.97) as u64 {
                 out.push(InstalledWhisperModel {
                     id: m.id.to_string(),
                     label: m.label.to_string(),

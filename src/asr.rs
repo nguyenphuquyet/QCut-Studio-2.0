@@ -1,4 +1,6 @@
 use std::ffi::{c_void, CStr};
+use std::fs::File;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -14,6 +16,56 @@ use crate::process::PipeProcess;
 
 const SAMPLE_RATE: usize = 16_000;
 const WINDOW_SAMPLES: usize = SAMPLE_RATE * 30;
+
+/// Breadcrumb log: if whisper.cpp aborts natively (no Rust panic), the last line shows where.
+fn trace(db: &Db, msg: &str) {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(db.root.join("asr-trace.log"))
+    {
+        let _ = writeln!(f, "{} {}", secs, msg);
+    }
+}
+
+/// Refuse to hand a truncated / wrong file to whisper.cpp (it aborts the process on bad models).
+fn validate_model(path: &Path) -> Result<(), String> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("Không đọc được model Whisper {}: {}", path.display(), e))?;
+    let mut magic = [0u8; 4];
+    File::open(path)
+        .and_then(|mut f| f.read_exact(&mut magic))
+        .map_err(|e| format!("Không đọc được model Whisper {}: {}", path.display(), e))?;
+    if &magic != b"lmgg" && &magic != b"GGUF" {
+        return Err(format!(
+            "File model Whisper hỏng hoặc không phải ggml: {}. Xóa rồi tải lại model.",
+            path.display()
+        ));
+    }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if let Some(def) = crate::model::WHISPER_MODELS
+        .iter()
+        .find(|m| name == format!("ggml-{}.bin", m.id))
+    {
+        let min = (def.bytes as f64 * 0.97) as u64;
+        if meta.len() < min {
+            return Err(format!(
+                "Model Whisper {} tải chưa đủ ({} / {} byte). Xóa rồi tải lại model.",
+                def.label,
+                meta.len(),
+                def.bytes
+            ));
+        }
+    }
+    Ok(())
+}
 
 pub enum AsrEvent {
     Language(String),
@@ -186,14 +238,21 @@ pub fn transcribe(
         Some(raw_language.to_string())
     };
 
+    let _ = std::fs::remove_file(db.root.join("asr-trace.log"));
+    trace(db, &format!("start input={} model={}", input.display(), model_path.display()));
     let samples = decode_audio(input, ffmpeg, db, job_id)?;
+    trace(db, &format!("decoded samples={}", samples.len()));
     if samples.is_empty() {
         on_event(AsrEvent::Language(raw_event));
         return Ok(());
     }
 
+    // Silero VAD needs at least a second of audio to be meaningful; skip it for tiny clips.
+    let use_vad = use_vad && samples.len() >= SAMPLE_RATE;
     let windows: Vec<usize> = if use_vad {
+        trace(db, "vad begin");
         let merged = speech_window_clips(vad_model_path, &samples)?;
+        trace(db, &format!("vad done windows={}", merged.len()));
         if merged.is_empty() {
             on_event(AsrEvent::Language(raw_event));
             return Ok(());
@@ -221,9 +280,12 @@ pub fn transcribe(
             model_path.display()
         ));
     }
+    validate_model(model_path)?;
+    trace(db, "load whisper model");
     let ctx = WhisperContext::new_with_params(model_path, WhisperContextParameters::default())
         .map_err(|e| format!("Không tải được model Whisper ({}): {}", model_path.display(), e))?;
 
+    trace(db, "model loaded");
     let mut current_language: Option<String> = explicit.clone();
     let mut language_emitted = false;
     if let Some(lang) = &current_language {
@@ -263,6 +325,7 @@ pub fn transcribe(
         };
 
         let result: Result<(), String> = (|| {
+            trace(db, &format!("window {}/{} create_state", win_idx + 1, windows.len()));
             let mut state = ctx
                 .create_state()
                 .map_err(|e| format!("Không tạo được trạng thái Whisper: {}", e))?;
@@ -290,9 +353,11 @@ pub fn transcribe(
                 params.set_abort_callback(Some(abort_callback));
                 params.set_abort_callback_user_data(abort_ptr);
             }
+            trace(db, &format!("window {}/{} full", win_idx + 1, windows.len()));
             state
                 .full(params, &window)
                 .map_err(|e| format!("Whisper nhận dạng thất bại: {}", e))?;
+            trace(db, &format!("window {}/{} full done", win_idx + 1, windows.len()));
 
             if win_idx == 0 && explicit.is_none() {
                 let lang_id = state.full_lang_id_from_state();
