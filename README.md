@@ -50,7 +50,7 @@ tools/
 
 Khi chạy từ repo (`cargo run`), các thư mục được tìm ở thư mục gốc dự án. Với bản cài đặt/portable, ứng dụng tự tìm cạnh file exe nên chạy được từ lối tắt hoặc thư mục làm việc bất kỳ.
 
-> Thư mục `tools/` không được đưa lên git do dung lượng lớn. Workflow CI tự tải bộ runtime tools cho Windows và FFmpeg/FFprobe static khi đóng gói.
+> Toàn bộ `scripts/` và `tools/` (`python312/`, `piper/`, `models/piper/`, `models/rapidocr/`) được lưu trực tiếp trong git; chỉ model Whisper được tải trong ứng dụng.
 
 ## Dữ liệu & công cụ
 
@@ -90,7 +90,7 @@ Copy-Item "README.md", "LICENSE" "$stage\" -Force
   "installer\windows.nsi"
 ```
 
-Bộ runtime tools Windows (`python312/`, `piper/`, `models/`) được đóng gói sẵn trong GitHub Release prerelease `runtime-tools-v1` (asset `QCut-Studio-tools-win-x64.zip`) và CI tải về khi build; FFmpeg/FFprobe static lấy từ `eugeneware/ffmpeg-static` release `b6.1.1`.
+Bộ runtime tools Windows (`tools/python312/`, `tools/piper/`, `tools/models/`) và `scripts/` được lưu trực tiếp trong repo và CI sao chép vào gói build; FFmpeg/FFprobe static được CI tải từ `eugeneware/ffmpeg-static` release `b6.1.1` vào `tools/ffmpeg/`.
 
 ## CI / GitHub Actions
 

@@ -6,9 +6,8 @@
 /data/
 /.tmp/
 
-# Bundled external tools (Python/Whisper/RapidOCR/Piper/FFmpeg) are optional,
-# large and installed locally; they are not part of this repository.
-/tools/
+# Whisper models are downloaded in-app and never stored in the repository
+/tools/models/whisper/
 
 # Local env / editor files
 .env*

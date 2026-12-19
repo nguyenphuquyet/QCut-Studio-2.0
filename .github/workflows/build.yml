@@ -20,9 +20,6 @@ env:
   # Static FFmpeg/FFprobe builds (win32-x64, linux-x64, darwin-arm64, darwin-x64)
   # bundled in every release package under tools/ffmpeg/.
   FFMPEG_STATIC_BASE: https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1
-  # Windows runtime bundle: Python 3.12 + faster-whisper/RapidOCR/OpenCV/av libs,
-  # Piper + Vietnamese voices and RapidOCR models (everything except Whisper models).
-  RUNTIME_TOOLS_WIN_URL: https://github.com/nguyenphuquyet/QCut-Studio-2.0/releases/download/runtime-tools-v1/QCut-Studio-tools-win-x64.zip
 
 jobs:
   windows:
@@ -76,16 +73,12 @@ jobs:
           Copy-Item "scripts" "$folder\scripts" -Recurse -Force
           Copy-Item "README.md", "LICENSE" "$folder\" -Force
 
-          # Bundle runtime tools (Python + libraries, Piper + voices, RapidOCR models).
+          # Bundle runtime tools tracked in git (Python + libraries, Piper + voices,
+          # RapidOCR models). Only Whisper models are downloaded in-app.
           $toolsDir = "$folder\tools"
-          $toolsZip = "dist\tools-win-x64.zip"
-          curl.exe -L --fail --retry 5 --retry-all-errors --silent --show-error -o $toolsZip $env:RUNTIME_TOOLS_WIN_URL
-          if ($LASTEXITCODE -ne 0) { throw "Không tải được bộ runtime tools cho Windows" }
-          7z x $toolsZip "-o$toolsDir" -y | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "Không giải nén được bộ runtime tools" }
-          Remove-Item $toolsZip -Force
+          Copy-Item "tools" $toolsDir -Recurse -Force
           foreach ($need in @("python312\python.exe", "piper\piper.exe", "models\piper", "models\rapidocr")) {
-            if (-not (Test-Path (Join-Path $toolsDir $need))) { throw "Thiếu $need trong bộ runtime tools" }
+            if (-not (Test-Path (Join-Path $toolsDir $need))) { throw "Thiếu $need trong thư mục tools" }
           }
 
           # Bundle static FFmpeg + FFprobe so export/import works out of the box.
