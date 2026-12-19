@@ -17,6 +17,12 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Static FFmpeg/FFprobe builds (win32-x64, linux-x64, darwin-arm64, darwin-x64)
+  # bundled in every release package under tools/ffmpeg/.
+  FFMPEG_STATIC_BASE: https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1
+  # Windows runtime bundle: Python 3.12 + faster-whisper/RapidOCR/OpenCV/av libs,
+  # Piper + Vietnamese voices and RapidOCR models (everything except Whisper models).
+  RUNTIME_TOOLS_WIN_URL: https://github.com/nguyenphuquyet/QCut-Studio-2.0/releases/download/runtime-tools-v1/QCut-Studio-tools-win-x64.zip
 
 jobs:
   windows:
@@ -67,7 +73,40 @@ jobs:
           Copy-Item "target\release\qcut-studio.exe" "$folder\qcut-studio.exe" -Force
           Copy-Item "assets" "$folder\assets" -Recurse -Force
           Copy-Item "public" "$folder\public" -Recurse -Force
+          Copy-Item "scripts" "$folder\scripts" -Recurse -Force
           Copy-Item "README.md", "LICENSE" "$folder\" -Force
+
+          # Bundle runtime tools (Python + libraries, Piper + voices, RapidOCR models).
+          $toolsDir = "$folder\tools"
+          $toolsZip = "dist\tools-win-x64.zip"
+          curl.exe -L --fail --retry 5 --retry-all-errors --silent --show-error -o $toolsZip $env:RUNTIME_TOOLS_WIN_URL
+          if ($LASTEXITCODE -ne 0) { throw "Không tải được bộ runtime tools cho Windows" }
+          7z x $toolsZip "-o$toolsDir" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Không giải nén được bộ runtime tools" }
+          Remove-Item $toolsZip -Force
+          foreach ($need in @("python312\python.exe", "piper\piper.exe", "models\piper", "models\rapidocr")) {
+            if (-not (Test-Path (Join-Path $toolsDir $need))) { throw "Thiếu $need trong bộ runtime tools" }
+          }
+
+          # Bundle static FFmpeg + FFprobe so export/import works out of the box.
+          $ffDir = "$toolsDir\ffmpeg"
+          New-Item -ItemType Directory -Force -Path $ffDir | Out-Null
+          $ffBase = $env:FFMPEG_STATIC_BASE
+          $ffAssets = @{
+            "ffmpeg-win32-x64"  = "ffmpeg.exe"
+            "ffprobe-win32-x64" = "ffprobe.exe"
+            "win32-x64.LICENSE" = "FFMPEG_LICENSE.txt"
+            "win32-x64.README"  = "FFMPEG_README.txt"
+          }
+          foreach ($asset in $ffAssets.Keys) {
+            $dest = Join-Path $ffDir $ffAssets[$asset]
+            curl.exe -L --fail --retry 5 --retry-all-errors --silent --show-error -o $dest "$ffBase/$asset"
+            if ($LASTEXITCODE -ne 0) { throw "Không tải được FFmpeg asset $asset" }
+          }
+          if ((Get-Item "$ffDir\ffmpeg.exe").Length -lt 10MB -or (Get-Item "$ffDir\ffprobe.exe").Length -lt 10MB) {
+            throw "FFmpeg/FFprobe tải về không hợp lệ"
+          }
+          & "$ffDir\ffmpeg.exe" -hide_banner -version | Select-Object -First 1
 
           $zip = "dist\$name-portable.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
@@ -136,7 +175,9 @@ jobs:
             $mb = [math]::Round((Get-Item $zip).Length / 1MB, 1)
             "- Bản portable: ``$zip`` ($mb MB)" >> $env:GITHUB_STEP_SUMMARY
           }
-          "- Thư viện ``assets/`` và ``public/`` được đặt cùng cấp với ``qcut-studio.exe``." >> $env:GITHUB_STEP_SUMMARY
+          "- Bộ cài NSIS cài theo người dùng vào ``%LOCALAPPDATA%\Programs\QCut Studio`` (không cần quyền admin)." >> $env:GITHUB_STEP_SUMMARY
+          "- Thư viện (``assets/``, ``public/``, ``scripts/``) và công cụ (``tools/``: Python, Piper, RapidOCR, FFmpeg/FFprobe) được đặt cùng cấp với ``qcut-studio.exe``." >> $env:GITHUB_STEP_SUMMARY
+          "- Chỉ model Whisper được tải trong ứng dụng." >> $env:GITHUB_STEP_SUMMARY
           "- Không có cửa sổ console/PowerShell; icon đã nhúng vào exe." >> $env:GITHUB_STEP_SUMMARY
 
   linux:
@@ -181,8 +222,16 @@ jobs:
           mkdir -p "dist/${NAME}"
           cp "target/release/qcut-studio" "dist/${NAME}/qcut-studio"
           chmod +x "dist/${NAME}/qcut-studio"
-          cp -R assets public "dist/${NAME}/"
+          cp -R assets public scripts "dist/${NAME}/"
           cp README.md LICENSE "dist/${NAME}/"
+          # Bundle static FFmpeg + FFprobe so export/import works out of the box.
+          mkdir -p "dist/${NAME}/tools/ffmpeg"
+          curl -fsSL --retry 5 --retry-all-errors -o "dist/${NAME}/tools/ffmpeg/ffmpeg" "${FFMPEG_STATIC_BASE}/ffmpeg-linux-x64"
+          curl -fsSL --retry 5 --retry-all-errors -o "dist/${NAME}/tools/ffmpeg/ffprobe" "${FFMPEG_STATIC_BASE}/ffprobe-linux-x64"
+          curl -fsSL --retry 5 --retry-all-errors -o "dist/${NAME}/tools/ffmpeg/FFMPEG_LICENSE.txt" "${FFMPEG_STATIC_BASE}/linux-x64.LICENSE"
+          curl -fsSL --retry 5 --retry-all-errors -o "dist/${NAME}/tools/ffmpeg/FFMPEG_README.txt" "${FFMPEG_STATIC_BASE}/linux-x64.README"
+          chmod +x "dist/${NAME}/tools/ffmpeg/ffmpeg" "dist/${NAME}/tools/ffmpeg/ffprobe"
+          "dist/${NAME}/tools/ffmpeg/ffmpeg" -hide_banner -version | head -n 1
           tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "archive=dist/${NAME}.tar.gz" >> "$GITHUB_OUTPUT"
@@ -226,8 +275,17 @@ jobs:
           mkdir -p "dist/${NAME}"
           cp "target/release/qcut-studio" "dist/${NAME}/qcut-studio"
           chmod +x "dist/${NAME}/qcut-studio"
-          cp -R assets public "dist/${NAME}/"
+          cp -R assets public scripts "dist/${NAME}/"
           cp README.md LICENSE "dist/${NAME}/"
+          # Bundle static FFmpeg + FFprobe so export/import works out of the box.
+          if [ "$ARCH" = "arm64" ]; then FF_ARCH="darwin-arm64"; else FF_ARCH="darwin-x64"; fi
+          mkdir -p "dist/${NAME}/tools/ffmpeg"
+          curl -fsSL --retry 5 --retry-all-errors -o "dist/${NAME}/tools/ffmpeg/ffmpeg" "${FFMPEG_STATIC_BASE}/ffmpeg-${FF_ARCH}"
+          curl -fsSL --retry 5 --retry-all-errors -o "dist/${NAME}/tools/ffmpeg/ffprobe" "${FFMPEG_STATIC_BASE}/ffprobe-${FF_ARCH}"
+          curl -fsSL --retry 5 --retry-all-errors -o "dist/${NAME}/tools/ffmpeg/FFMPEG_LICENSE.txt" "${FFMPEG_STATIC_BASE}/${FF_ARCH}.LICENSE"
+          curl -fsSL --retry 5 --retry-all-errors -o "dist/${NAME}/tools/ffmpeg/FFMPEG_README.txt" "${FFMPEG_STATIC_BASE}/${FF_ARCH}.README"
+          chmod +x "dist/${NAME}/tools/ffmpeg/ffmpeg" "dist/${NAME}/tools/ffmpeg/ffprobe"
+          "dist/${NAME}/tools/ffmpeg/ffmpeg" -hide_banner -version | head -n 1
           ditto -c -k --keepParent "dist/${NAME}" "dist/${NAME}.zip"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "archive=dist/${NAME}.zip" >> "$GITHUB_OUTPUT"

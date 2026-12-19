@@ -15,7 +15,7 @@ use crate::model::{Settings, WHISPER_MODELS};
 /// Installed and portable builds resolve everything next to the executable so
 /// they work from shortcuts or any working directory. `cargo run` builds in
 /// `target/debug` or `target/release` keep using the repository root (cwd).
-fn base_root() -> PathBuf {
+pub fn base_root() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let p = dir.to_string_lossy().replace('\\', "/").to_lowercase();
@@ -27,6 +27,11 @@ fn base_root() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
+/// Directory holding the bundled Python helper scripts (`scripts/`).
+pub fn scripts_root() -> PathBuf {
+    base_root().join("scripts")
+}
+
 pub fn tools_root() -> PathBuf {
     if let Ok(v) = std::env::var("TOOLS_DIR") {
         if !v.trim().is_empty() {
@@ -36,10 +41,76 @@ pub fn tools_root() -> PathBuf {
     base_root().join("tools")
 }
 
+/// Per-user writable data directory used when the app lives in a read-only
+/// location such as `C:\Program Files\QCut Studio`.
+fn user_data_dir() -> Option<PathBuf> {
+    for key in ["LOCALAPPDATA", "APPDATA"] {
+        if let Ok(v) = std::env::var(key) {
+            if !v.trim().is_empty() {
+                return Some(PathBuf::from(v).join("QCut Studio").join("data"));
+            }
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.trim().is_empty() {
+            return Some(
+                PathBuf::from(home)
+                    .join(".local")
+                    .join("share")
+                    .join("QCut Studio")
+                    .join("data"),
+            );
+        }
+    }
+    None
+}
+
+fn in_program_files(base: &Path) -> bool {
+    let norm = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
+    let base_s = norm(base);
+    for key in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
+        if let Ok(pf) = std::env::var(key) {
+            let pf_s = norm(Path::new(&pf));
+            if !pf_s.is_empty() && (base_s == pf_s || base_s.starts_with(&format!("{pf_s}\\"))) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn dir_writable(dir: &Path) -> bool {
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(".write-test");
+    match std::fs::write(&probe, b"ok") {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn default_data_root() -> PathBuf {
+    let base = base_root();
+    // Installed under Program Files (or any read-only folder): keep user data
+    // in %LOCALAPPDATA%\QCut Studio\data. Portable/dev builds keep data next
+    // to the executable when that folder is writable.
+    if !in_program_files(&base) {
+        let local = base.join("data");
+        if dir_writable(&local) {
+            return local;
+        }
+    }
+    user_data_dir().unwrap_or_else(|| base.join("data"))
+}
+
 pub fn data_root() -> PathBuf {
     match std::env::var("STUDIO_DATA_DIR") {
         Ok(v) if !v.trim().is_empty() => PathBuf::from(v),
-        _ => base_root().join("data"),
+        _ => default_data_root(),
     }
 }
 
@@ -152,6 +223,26 @@ pub fn resolve_tools(mut s: Settings, data_root: &Path) -> Settings {
             let candidate = root.join("models").join("piper").join(&piper_model);
             if candidate.exists() {
                 piper_model = candidate.to_string_lossy().to_string();
+            }
+        }
+    }
+    if piper_model.is_empty() {
+        // No voice configured yet: use the first bundled Piper voice so TTS works out of the box.
+        if let Ok(entries) = std::fs::read_dir(root.join("models").join("piper")) {
+            let mut names: Vec<PathBuf> = entries
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| {
+                    p.is_file()
+                        && p.extension()
+                            .and_then(|x| x.to_str())
+                            .map(|x| x.eq_ignore_ascii_case("onnx"))
+                            .unwrap_or(false)
+                        && PathBuf::from(format!("{}.json", p.to_string_lossy())).is_file()
+                })
+                .collect();
+            names.sort();
+            if let Some(first) = names.into_iter().next() {
+                piper_model = first.to_string_lossy().to_string();
             }
         }
     }

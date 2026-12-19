@@ -511,10 +511,7 @@ fn recognize(db: &Db, job: &Job, p: &Project) -> Result<(), String> {
                 }
             }
 
-            let script = std::env::current_dir()
-                .unwrap_or_else(|_| PathBuf::from("."))
-                .join("scripts")
-                .join("transcribe.py");
+            let script = process::scripts_root().join("transcribe.py");
             let mut args: Vec<String> = vec![
                 script.to_string_lossy().to_string(),
                 "--input".into(),
@@ -770,10 +767,7 @@ fn recognize_ocr(db: &Db, job: &Job, p: &Project, ocr: &OcrSettings) -> Result<(
 
     let outcome: Result<(), String> = (|| {
         if !finished {
-            let script = std::env::current_dir()
-                .unwrap_or_else(|_| PathBuf::from("."))
-                .join("scripts")
-                .join("ocr-subtitles.py");
+            let script = process::scripts_root().join("ocr-subtitles.py");
             let region = serde_json::to_string(&ocr.region).map_err(|e| e.to_string())?;
             let models = tools_root().join("models").join("rapidocr");
             let args: Vec<String> = vec![
