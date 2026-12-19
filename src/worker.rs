@@ -417,7 +417,7 @@ fn rec_options(job: &Job, p: &Project) -> RecOptions {
     }
 }
 
-fn recognize(db: &Db, job: &Job, p: &Project) -> Result<(), String> {
+fn recognize(db: &Arc<Db>, job: &Job, p: &Project) -> Result<(), String> {
     let media = p.media.clone().ok_or_else(|| "Chưa có media".to_string())?;
     let rec = rec_options(job, p);
     if rec.engine == "rapidocr" {
@@ -511,128 +511,104 @@ fn recognize(db: &Db, job: &Job, p: &Project) -> Result<(), String> {
                 }
             }
 
-            let script = process::scripts_root().join("transcribe.py");
-            let mut args: Vec<String> = vec![
-                script.to_string_lossy().to_string(),
-                "--input".into(),
-                input.to_string_lossy().to_string(),
-                "--model".into(),
-                settings.whisper_model.clone(),
-                "--language".into(),
-                rec.source.clone(),
-                "--device".into(),
-                settings.whisper_device.clone(),
-                "--compute".into(),
-                settings.whisper_compute.clone(),
-            ];
-            if !settings.whisper_vad {
-                args.push("--no-vad".into());
-            }
-            let mut pending = String::new();
-
-            let mut save_asr = |job: &mut Job,
-                                segments: &[Segment],
-                                language: &str,
-                                force: bool|
-             -> Result<(), String> {
-                if segments.is_empty() {
-                    return Ok(());
-                }
-                let now = Instant::now();
-                if !force {
-                    if let Some(t) = saved_at {
-                        if now.duration_since(t) < Duration::from_millis(1500) {
-                            return Ok(());
+            let model_path = Path::new(&settings.whisper_model).to_path_buf();
+            let vad_path = process::vad_model_file();
+            let mut checkpoint_job = job.clone();
+            let run_result = {
+                let mut on_event = |event: crate::asr::AsrEvent| match event {
+                    crate::asr::AsrEvent::Language(l) => {
+                        if !l.is_empty() {
+                            language = l;
                         }
                     }
-                }
-                saved_at = Some(now);
+                    crate::asr::AsrEvent::Segment {
+                        start: st,
+                        end: en,
+                        text,
+                        language: seg_language,
+                    } => {
+                        if !st.is_finite()
+                            || !en.is_finite()
+                            || !(en > st)
+                            || st < 0.0
+                            || en > 86400.0
+                        {
+                            return;
+                        }
+                        if text.chars().count() > 20000 {
+                            return;
+                        }
+                        let last_end = segments.last().map(|s| s.end).unwrap_or(done_until);
+                        let start = st + start_at;
+                        let end = en + start_at;
+                        if end <= last_end + 1e-3 {
+                            return;
+                        }
+                        let seg = Segment {
+                            id: new_id(),
+                            start: last_end.max(start),
+                            end,
+                            original: text,
+                            language: if seg_language.is_empty() {
+                                language.clone()
+                            } else {
+                                seg_language
+                            },
+                            ..Default::default()
+                        };
+                        segments.push(seg);
+                        update(
+                            db,
+                            &job.id,
+                            Some((((start_at + en) / media.duration) * 100.0).min(99.0)),
+                            format!("Nhận dạng {}: {} câu", language, segments.len()),
+                        );
+                        if !segments.is_empty() {
+                            let now = Instant::now();
+                            let should_save = saved_at
+                                .map(|t| now.duration_since(t) >= Duration::from_millis(1500))
+                                .unwrap_or(true);
+                            if should_save {
+                                saved_at = Some(now);
+                                let end = segments.last().map(|s| s.end).unwrap_or(0.0);
+                                let value = json!({
+                                    "end": end,
+                                    "language": language,
+                                    "segments": &segments,
+                                });
+                                let _ = save_checkpoint(
+                                    db,
+                                    &mut checkpoint_job,
+                                    "asr",
+                                    Some(value),
+                                );
+                            }
+                        }
+                    }
+                };
+                let result = crate::asr::transcribe(
+                    &input,
+                    &settings.ffmpeg,
+                    &model_path,
+                    &vad_path,
+                    settings.whisper_vad,
+                    &rec.source,
+                    db,
+                    &job.id,
+                    &mut on_event,
+                );
+                drop(on_event);
+                result
+            };
+            if !segments.is_empty() {
                 let end = segments.last().map(|s| s.end).unwrap_or(0.0);
                 let value = json!({
                     "end": end,
                     "language": language,
-                    "segments": segments,
+                    "segments": &segments,
                 });
-                save_checkpoint(db, job, "asr", Some(value))
-            };
-
-            let mut checkpoint_job = job.clone();
-            let run_result = {
-                let mut on_data = |chunk: &str| {
-                    pending.push_str(chunk);
-                let mut lines: Vec<String> = Vec::new();
-                while let Some(pos) = pending.find('\n') {
-                    lines.push(pending[..pos].to_string());
-                    pending.drain(..pos + 1);
-                }
-                for line in lines {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    let event: Value = match serde_json::from_str(trimmed) {
-                        Ok(v) => v,
-                        Err(_) => continue,
-                    };
-                    if let Some(l) = event.get("language").and_then(Value::as_str) {
-                        if !l.is_empty() {
-                            language = l.to_string();
-                        }
-                    }
-                    let (Some(st), Some(en)) = (
-                        event.get("start").and_then(Value::as_f64),
-                        event.get("end").and_then(Value::as_f64),
-                    ) else {
-                        continue;
-                    };
-                    if !st.is_finite() || !en.is_finite() || !(en > st) || st < 0.0 || en > 86400.0
-                    {
-                        continue;
-                    }
-                    let Some(text) = event.get("text").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    if text.chars().count() > 20000 {
-                        continue;
-                    }
-                    let last_end = segments.last().map(|s| s.end).unwrap_or(done_until);
-                    let start = st + start_at;
-                    let end = en + start_at;
-                    if end <= last_end + 1e-3 {
-                        continue;
-                    }
-                    let seg = Segment {
-                        id: new_id(),
-                        start: last_end.max(start),
-                        end,
-                        original: text.to_string(),
-                        language: language.clone(),
-                        ..Default::default()
-                    };
-                    segments.push(seg);
-                    update(
-                        db,
-                        &job.id,
-                        Some((((start_at + en) / media.duration) * 100.0).min(99.0)),
-                        format!("Nhận dạng {}: {} câu", language, segments.len()),
-                    );
-                    let _ = save_asr(&mut checkpoint_job, &segments, &language, false);
-                }
-            };
-            let result = process::run(
-                db,
-                &settings.python,
-                &args,
-                RunOptions {
-                    job_id: Some(&job.id),
-                    on_data: Some(&mut on_data),
-                    ..Default::default()
-                },
-            );
-                drop(on_data);
-                result
-            };
-            let _ = save_asr(&mut job, &segments, &language, true);
+                save_checkpoint(db, &mut job, "asr", Some(value))?;
+            }
             run_result?;
         }
         Ok(())
@@ -662,7 +638,7 @@ fn recognize(db: &Db, job: &Job, p: &Project) -> Result<(), String> {
 }
 
 // ---------- Recognition: RapidOCR ----------
-fn recognize_ocr(db: &Db, job: &Job, p: &Project, ocr: &OcrSettings) -> Result<(), String> {
+fn recognize_ocr(db: &Arc<Db>, job: &Job, p: &Project, ocr: &OcrSettings) -> Result<(), String> {
     let media = p.media.clone().ok_or_else(|| "Chưa có media".to_string())?;
     if media.width <= 0.0 || media.height <= 0.0 {
         return Err("RapidOCR cần video có hình.".into());
@@ -674,7 +650,7 @@ fn recognize_ocr(db: &Db, job: &Job, p: &Project, ocr: &OcrSettings) -> Result<(
     let done_until = cp.as_ref().map(|c| c.end).unwrap_or(0.0);
     let finished = done_until > 0.0 && done_until >= media.duration - 0.1;
     let mut parse_error: Option<String> = None;
-    let saved_at: std::cell::Cell<Option<Instant>> = std::cell::Cell::new(None);
+    let mut saved_at: Option<Instant> = None;
     let duration = media.duration;
 
     update(
@@ -690,147 +666,91 @@ fn recognize_ocr(db: &Db, job: &Job, p: &Project, ocr: &OcrSettings) -> Result<(
         },
     );
 
-    let mut consume = |line: &str,
-                       job: &mut Job,
-                       segments: &mut Vec<Segment>,
-                       parse_error: &mut Option<String>| {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        let event: Value = match serde_json::from_str(trimmed) {
-            Ok(v) => v,
-            Err(_) => return,
-        };
-        if let Some(progress) = event.get("progress").and_then(Value::as_f64) {
-            if progress.is_finite() {
-                update(
-                    db,
-                    &job.id,
-                    Some(progress.clamp(0.0, 99.0)),
-                    format!("RapidOCR: {} câu", segments.len()),
-                );
-            }
-        }
-        if event.get("type").and_then(Value::as_str) == Some("segment") {
-            let st = event.get("start").and_then(Value::as_f64);
-            let en = event.get("end").and_then(Value::as_f64);
-            let text = event.get("text").and_then(Value::as_str);
-            let valid = match (st, en, text) {
-                (Some(st), Some(en), Some(text)) => {
-                    st.is_finite()
-                        && st >= 0.0
-                        && en.is_finite()
-                        && en > 0.0
-                        && text.trim().chars().count() >= 1
-                        && text.trim().chars().count() <= 20000
-                }
-                _ => false,
-            };
-            if !valid || en.unwrap() <= st.unwrap() || en.unwrap() > duration + 0.1 {
-                *parse_error = Some("RapidOCR trả về nội dung hoặc timestamp không hợp lệ.".into());
-                return;
-            }
-            let st = st.unwrap();
-            let en = en.unwrap();
-            let text = text.unwrap().trim().to_string();
-            let last_end = segments.last().map(|s| s.end).unwrap_or(done_until);
-            let start = last_end.max(st);
-            let end = en.min(duration);
-            if end <= start + 1e-3 {
-                return;
-            }
-            segments.push(Segment {
-                id: new_id(),
-                start,
-                end,
-                original: text,
-                language: ocr.language.clone(),
-                voice: p.dubbing_voice.clone(),
-                ..Default::default()
-            });
-            let now = Instant::now();
-            let should_save = saved_at
-                .get()
-                .map(|t| now.duration_since(t) >= Duration::from_millis(1500))
-                .unwrap_or(true);
-            if should_save {
-                saved_at.set(Some(now));
-                let value = json!({
-                    "end": segments.last().map(|s| s.end).unwrap_or(0.0),
-                    "segments": segments,
-                });
-                let _ = save_checkpoint(db, job, "ocr", Some(value));
-            }
-        }
-    };
-
     let outcome: Result<(), String> = (|| {
         if !finished {
-            let script = process::scripts_root().join("ocr-subtitles.py");
-            let region = serde_json::to_string(&ocr.region).map_err(|e| e.to_string())?;
             let models = tools_root().join("models").join("rapidocr");
-            let args: Vec<String> = vec![
-                script.to_string_lossy().to_string(),
-                "--input".into(),
-                db.asset(&media.file)?.to_string_lossy().to_string(),
-                "--language".into(),
-                ocr.language.clone(),
-                "--fps".into(),
-                format!("{}", ocr.sample_fps),
-                "--confidence".into(),
-                format!("{}", ocr.confidence),
-                "--duration".into(),
-                format!("{}", duration),
-                "--device".into(),
-                ocr.device.clone(),
-                "--region".into(),
-                region,
-                "--models".into(),
-                models.to_string_lossy().to_string(),
-                "--start".into(),
-                format!("{}", done_until),
-            ];
-            let mut pending = String::new();
-            let mut on_data_job = job.clone();
+            let mut on_event_job = job.clone();
             let run_result = {
-                let mut on_data = |chunk: &str| {
-                    pending.push_str(chunk);
-                    let mut lines: Vec<String> = Vec::new();
-                    while let Some(pos) = pending.find('\n') {
-                        lines.push(pending[..pos].to_string());
-                        pending.drain(..pos + 1);
+                let mut on_event = |event: crate::ocr::OcrEvent| match event {
+                    crate::ocr::OcrEvent::Progress(progress) => {
+                        if progress.is_finite() {
+                            update(
+                                db,
+                                &job.id,
+                                Some(progress.clamp(0.0, 99.0)),
+                                format!("RapidOCR: {} câu", segments.len()),
+                            );
+                        }
                     }
-                    for line in lines {
-                        consume(
-                            &line,
-                            &mut on_data_job,
-                            &mut segments,
-                            &mut parse_error,
-                        );
+                    crate::ocr::OcrEvent::Segment { start: st, end: en, text } => {
+                        let trimmed_len = text.trim().chars().count();
+                        let valid = st.is_finite()
+                            && st >= 0.0
+                            && en.is_finite()
+                            && en > 0.0
+                            && trimmed_len >= 1
+                            && trimmed_len <= 20000;
+                        if !valid || en <= st || en > duration + 0.1 {
+                            parse_error = Some(
+                                "RapidOCR trả về nội dung hoặc timestamp không hợp lệ.".into(),
+                            );
+                            return;
+                        }
+                        let last_end = segments.last().map(|s| s.end).unwrap_or(done_until);
+                        let start = last_end.max(st);
+                        let end = en.min(duration);
+                        if end <= start + 1e-3 {
+                            return;
+                        }
+                        segments.push(Segment {
+                            id: new_id(),
+                            start,
+                            end,
+                            original: text.trim().to_string(),
+                            language: ocr.language.clone(),
+                            voice: p.dubbing_voice.clone(),
+                            ..Default::default()
+                        });
+                        let now = Instant::now();
+                        let should_save = saved_at
+                            .map(|t| now.duration_since(t) >= Duration::from_millis(1500))
+                            .unwrap_or(true);
+                        if should_save {
+                            saved_at = Some(now);
+                            let value = json!({
+                                "end": segments.last().map(|s| s.end).unwrap_or(0.0),
+                                "segments": &segments,
+                            });
+                            let _ = save_checkpoint(db, &mut on_event_job, "ocr", Some(value));
+                        }
                     }
                 };
-                let result = process::run(
+                let result = crate::ocr::recognize(
+                    &db.asset(&media.file)?,
+                    &settings.ffmpeg,
+                    &models,
+                    &ocr.language,
+                    ocr.sample_fps,
+                    ocr.confidence,
+                    duration,
+                    &ocr.region,
+                    done_until,
+                    media.width,
+                    media.height,
                     db,
-                    &settings.python,
-                    &args,
-                    RunOptions {
-                        job_id: Some(&job.id),
-                        on_data: Some(&mut on_data),
-                        ..Default::default()
-                    },
+                    &job.id,
+                    &mut on_event,
                 );
-                drop(on_data);
+                drop(on_event);
                 result
             };
-            job = on_data_job;
-            consume(&pending, &mut job, &mut segments, &mut parse_error);
+            job = on_event_job;
             let now = Instant::now();
-            saved_at.set(Some(now));
+            saved_at = Some(now);
             if !segments.is_empty() {
                 let value = json!({
                     "end": segments.last().map(|s| s.end).unwrap_or(0.0),
-                    "segments": segments,
+                    "segments": &segments,
                 });
                 save_checkpoint(db, &mut job, "ocr", Some(value))?;
             }
@@ -1075,7 +995,7 @@ fn dubbing_job(db: &Db, job: &Job, p: &Project) -> Result<(), String> {
 }
 
 // ---------- Execute ----------
-fn execute(db: &Db, job: &Job) -> Result<(), String> {
+fn execute(db: &Arc<Db>, job: &Job) -> Result<(), String> {
     let p = db.get_project(&job.project_id)?;
     match job.kind.as_str() {
         "import" => import_media(db, job, &p),

@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Mutex, OnceLock};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -27,11 +28,7 @@ pub fn base_root() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
-/// Directory holding the bundled Python helper scripts (`scripts/`).
-pub fn scripts_root() -> PathBuf {
-    base_root().join("scripts")
-}
-
+/// Directory holding bundled runtime tools (`tools/`: ffmpeg, piper, models).
 pub fn tools_root() -> PathBuf {
     if let Ok(v) = std::env::var("TOOLS_DIR") {
         if !v.trim().is_empty() {
@@ -124,8 +121,14 @@ pub fn library_root() -> PathBuf {
 pub fn whisper_models_root(data_root: &Path) -> PathBuf {
     data_root.join("models").join("whisper")
 }
-pub fn whisper_model_dir(data_root: &Path, id: &str) -> PathBuf {
-    whisper_models_root(data_root).join(format!("faster-whisper-{}", id))
+pub fn whisper_model_file(data_root: &Path, id: &str) -> PathBuf {
+    whisper_models_root(data_root).join(format!("ggml-{}.bin", id))
+}
+pub fn vad_model_file() -> PathBuf {
+    tools_root()
+        .join("models")
+        .join("vad")
+        .join("ggml-silero-v5.1.2.bin")
 }
 
 fn is_path(v: &str) -> bool {
@@ -184,12 +187,6 @@ fn pick_tool(value: &str, legacy: &[&str], bundled: &Path, fallback: &str) -> St
 
 pub fn resolve_tools(mut s: Settings, data_root: &Path) -> Settings {
     let root = tools_root();
-    s.python = pick_tool(
-        &s.python,
-        &["python", "python3"],
-        &root.join("python312").join(exe_name("python")),
-        "python",
-    );
     s.piper = pick_tool(
         &s.piper,
         &["piper"],
@@ -250,21 +247,6 @@ pub fn resolve_tools(mut s: Settings, data_root: &Path) -> Settings {
     s
 }
 
-pub fn folder_bytes(dir: &Path) -> u64 {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return 0;
-    };
-    let mut sum = 0u64;
-    for entry in rd.filter_map(Result::ok) {
-        if let Ok(meta) = entry.metadata() {
-            if meta.is_file() {
-                sum += meta.len();
-            }
-        }
-    }
-    sum
-}
-
 #[derive(Clone)]
 pub struct InstalledWhisperModel {
     pub id: String,
@@ -276,14 +258,16 @@ pub struct InstalledWhisperModel {
 pub fn installed_whisper_models(data_root: &Path) -> Vec<InstalledWhisperModel> {
     let mut out = Vec::new();
     for m in &WHISPER_MODELS {
-        let dir = whisper_model_dir(data_root, m.id);
-        if dir.join("model.bin").exists() {
-            out.push(InstalledWhisperModel {
-                id: m.id.to_string(),
-                label: m.label.to_string(),
-                path: dir.to_string_lossy().to_string(),
-                bytes: folder_bytes(&dir),
-            });
+        let file = whisper_model_file(data_root, m.id);
+        if let Ok(meta) = std::fs::metadata(&file) {
+            if meta.is_file() && meta.len() > 0 {
+                out.push(InstalledWhisperModel {
+                    id: m.id.to_string(),
+                    label: m.label.to_string(),
+                    path: file.to_string_lossy().to_string(),
+                    bytes: meta.len(),
+                });
+            }
         }
     }
     out
@@ -296,15 +280,15 @@ pub fn resolve_whisper_model(value: &str, data_root: &Path) -> String {
         if is_path(v) {
             let candidate = from_root(v);
             let inside_legacy = candidate.starts_with(&legacy_root);
-            if !inside_legacy && candidate.join("model.bin").exists() {
+            if !inside_legacy && candidate.is_file() {
                 return candidate.to_string_lossy().to_string();
             }
         }
         let id = crate::model::whisper_model_id(v);
         if !id.is_empty() {
-            let dir = whisper_model_dir(data_root, &id);
-            return if dir.join("model.bin").exists() {
-                dir.to_string_lossy().to_string()
+            let file = whisper_model_file(data_root, &id);
+            return if file.is_file() {
+                file.to_string_lossy().to_string()
             } else {
                 String::new()
             };
@@ -415,6 +399,230 @@ fn push_utf8(
     }
 }
 
+pub fn hidden_command(exe: &str) -> Command {
+    let mut cmd = Command::new(exe);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    cmd
+}
+
+pub struct PipeProcess<'a> {
+    exe: String,
+    child: Child,
+    rx: std::sync::mpsc::Receiver<Vec<u8>>,
+    stdout_thread: Option<JoinHandle<()>>,
+    stderr_thread: Option<JoinHandle<String>>,
+    db: Option<&'a Db>,
+    job_id: Option<String>,
+    started: Instant,
+    timeout: Duration,
+    stop_error: Option<String>,
+    status: Option<ExitStatus>,
+}
+
+impl<'a> PipeProcess<'a> {
+    pub fn spawn(
+        db: Option<&'a Db>,
+        exe: &str,
+        args: &[String],
+        job_id: Option<&str>,
+        timeout: Option<Duration>,
+        stdin_data: Option<&[u8]>,
+    ) -> Result<Self, String> {
+        let mut cmd = hidden_command(exe);
+        cmd.args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().map_err(|_| {
+            format!(
+                "Không chạy được {}. Kiểm tra dependency trong Settings.",
+                Path::new(exe)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| exe.to_string())
+            )
+        })?;
+        if let Some(mut stdin) = child.stdin.take() {
+            if let Some(input) = stdin_data {
+                let _ = stdin.write_all(input);
+            }
+            drop(stdin);
+        }
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(32);
+        let stdout_thread = stdout.map(|mut s| {
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 64 * 1024];
+                loop {
+                    match s.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if tx.send(buf[..n].to_vec()).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            })
+        });
+        let stderr_thread = stderr.map(|mut s| {
+            std::thread::spawn(move || {
+                let mut text = String::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    match s.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            text.push_str(&String::from_utf8_lossy(&buf[..n]));
+                            let count = text.chars().count();
+                            if count > 16000 {
+                                let skip = count - 16000;
+                                if let Some((idx, _)) = text.char_indices().nth(skip) {
+                                    text.drain(..idx);
+                                }
+                            }
+                        }
+                    }
+                }
+                text
+            })
+        });
+        Ok(Self {
+            exe: exe.to_string(),
+            child,
+            rx,
+            stdout_thread,
+            stderr_thread,
+            db,
+            job_id: job_id.map(String::from),
+            started: Instant::now(),
+            timeout: timeout.unwrap_or(Duration::from_secs(12 * 3600)),
+            stop_error: None,
+            status: None,
+        })
+    }
+
+    pub fn try_receive(&mut self) -> Option<Vec<u8>> {
+        match self.rx.try_recv() {
+            Ok(v) => Some(v),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+            | Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+        }
+    }
+
+    pub fn receive(&mut self, wait: Duration) -> Option<Vec<u8>> {
+        match self.rx.recv_timeout(wait) {
+            Ok(v) => Some(v),
+            Err(_) => None,
+        }
+    }
+
+    pub fn try_wait(&mut self) -> Result<Option<ExitStatus>, String> {
+        if self.status.is_some() {
+            return Ok(self.status);
+        }
+        match self.child.try_wait() {
+            Ok(Some(st)) => {
+                self.status = Some(st);
+                Ok(Some(st))
+            }
+            Ok(None) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+    }
+
+    /// Returns Err when cancelled or timed out (and kills the process).
+    pub fn guard(&mut self) -> Result<(), String> {
+        if let Some(err) = &self.stop_error {
+            return Err(err.clone());
+        }
+        if let (Some(db), Some(id)) = (self.db, self.job_id.as_deref()) {
+            if db.is_cancelled(id) {
+                self.kill();
+                self.stop_error = Some("Đã hủy".into());
+                return Err("Đã hủy".into());
+            }
+        }
+        if self.started.elapsed() > self.timeout {
+            self.kill();
+            self.stop_error = Some("Tác vụ vượt quá thời gian cho phép".into());
+            return Err("Tác vụ vượt quá thời gian cho phép".into());
+        }
+        Ok(())
+    }
+
+    pub fn finish(&mut self, on_chunk: &mut dyn FnMut(&[u8])) -> Result<(), String> {
+        loop {
+            while let Some(chunk) = self.try_receive() {
+                on_chunk(&chunk);
+            }
+            let done = self
+                .stdout_thread
+                .as_ref()
+                .map(|t| t.is_finished())
+                .unwrap_or(true);
+            if done {
+                break;
+            }
+            if let Some(chunk) = self.receive(Duration::from_millis(20)) {
+                on_chunk(&chunk);
+            }
+        }
+        if let Some(t) = self.stdout_thread.take() {
+            let _ = t.join();
+        }
+        while let Some(chunk) = self.try_receive() {
+            on_chunk(&chunk);
+        }
+        let stderr_text = self
+            .stderr_thread
+            .take()
+            .and_then(|t| t.join().ok())
+            .unwrap_or_default();
+        let status = match self.status {
+            Some(st) => st,
+            None => self.child.wait().map_err(|e| e.to_string())?,
+        };
+        if let Some(err) = &self.stop_error {
+            return Err(err.clone());
+        }
+        if status.success() {
+            return Ok(());
+        }
+        let code = status.code().unwrap_or(-1);
+        let tail: String = stderr_text
+            .chars()
+            .rev()
+            .take(3000)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        Err(format!(
+            "{} thất bại ({}): {}",
+            Path::new(&self.exe)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| self.exe.clone()),
+            code,
+            tail
+        ))
+    }
+
+    pub fn finish_ignoring_status(&mut self, on_chunk: &mut dyn FnMut(&[u8])) {
+        let _ = self.finish(on_chunk);
+    }
+}
+
 pub fn run(
     db: &Db,
     exe: &str,
@@ -447,147 +655,47 @@ fn run_inner(
     args: &[String],
     mut options: RunOptions<'_>,
 ) -> Result<String, String> {
-    let mut cmd = Command::new(exe);
-    cmd.args(args)
-        .env("PYTHONUTF8", "1")
-        .env("PYTHONIOENCODING", "utf-8")
-        .env("PYTHONDONTWRITEBYTECODE", "1")
-        .env("HF_HUB_DISABLE_XET", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    let mut child = cmd.spawn().map_err(|_| {
-        format!(
-            "Không chạy được {}. Kiểm tra dependency trong Settings.",
-            Path::new(exe)
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| exe.to_string())
-        )
-    })?;
-    if let Some(mut stdin) = child.stdin.take() {
-        if let Some(input) = options.input {
-            let _ = stdin.write_all(input.as_bytes());
-        }
-        drop(stdin);
-    }
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
-    let stdout_thread = stdout.map(|mut s| {
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 8192];
-            loop {
-                match s.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        if tx.send(buf[..n].to_vec()).is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-        })
-    });
-    let stderr_thread = stderr.map(|mut s| {
-        std::thread::spawn(move || {
-            let mut text = String::new();
-            let mut buf = [0u8; 4096];
-            loop {
-                match s.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        text.push_str(&String::from_utf8_lossy(&buf[..n]));
-                        if text.len() > 16000 {
-                            text = text[text.len() - 16000..].to_string();
-                        }
-                    }
-                }
-            }
-            text
-        })
-    });
-    let start = Instant::now();
-    let timeout = options.timeout.unwrap_or(Duration::from_secs(12 * 3600));
+    let mut proc = PipeProcess::spawn(
+        db,
+        exe,
+        args,
+        options.job_id,
+        options.timeout,
+        options.input.map(|s| s.as_bytes()),
+    )?;
     let mut out = String::new();
     let mut pending = Vec::new();
     let mut stop_error: Option<String> = None;
     loop {
-        while let Ok(chunk) = rx.try_recv() {
+        while let Some(chunk) = proc.try_receive() {
             push_utf8(&mut pending, &chunk, &mut out, &mut options.on_data);
         }
-        if let (Some(id), Some(db)) = (options.job_id, db) {
-            if db.is_cancelled(id) {
-                let _ = child.kill();
-                stop_error = Some("Đã hủy".into());
-                break;
-            }
-        }
-        if start.elapsed() > timeout {
-            let _ = child.kill();
-            stop_error = Some("Tác vụ vượt quá thời gian cho phép".into());
+        if let Err(e) = proc.guard() {
+            stop_error = Some(e);
             break;
         }
-        match child.try_wait() {
+        match proc.try_wait() {
             Ok(Some(_)) => break,
-            Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+            Ok(None) => {
+                if let Some(chunk) = proc.receive(Duration::from_millis(40)) {
+                    push_utf8(&mut pending, &chunk, &mut out, &mut options.on_data);
+                }
+            }
             Err(e) => {
-                let _ = child.kill();
-                stop_error = Some(e.to_string());
+                proc.kill();
+                stop_error = Some(e);
                 break;
             }
         }
     }
-    while let Ok(chunk) = rx.try_recv() {
-        push_utf8(&mut pending, &chunk, &mut out, &mut options.on_data);
-    }
-    if let Some(t) = stdout_thread {
-        let _ = t.join();
-    }
-    while let Ok(chunk) = rx.try_recv() {
-        push_utf8(&mut pending, &chunk, &mut out, &mut options.on_data);
-    }
-    if !pending.is_empty() {
-        let text = String::from_utf8_lossy(&pending).to_string();
-        out.push_str(&text);
-        if let Some(cb) = options.on_data.as_mut() {
-            cb(&text);
-        }
-    }
-    let stderr_text = stderr_thread
-        .and_then(|t| t.join().ok())
-        .unwrap_or_default();
-    let status = child.wait().map_err(|e| e.to_string())?;
+    let result = proc.finish(&mut |chunk| {
+        push_utf8(&mut pending, chunk, &mut out, &mut options.on_data);
+    });
     if let Some(e) = stop_error {
         return Err(e);
     }
-    if status.success() {
-        Ok(out)
-    } else {
-        let code = status.code().unwrap_or(-1);
-        let tail: String = stderr_text
-            .chars()
-            .rev()
-            .take(3000)
-            .collect::<String>()
-            .chars()
-            .rev()
-            .collect();
-        Err(format!(
-            "{} thất bại ({}): {}",
-            Path::new(exe)
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| exe.to_string()),
-            code,
-            tail
-        ))
-    }
+    result?;
+    Ok(out)
 }
 
 pub fn probe(db: &Db, ffprobe: &str, file: &Path) -> Result<Value, String> {
@@ -647,7 +755,7 @@ fn check_result(f: impl FnOnce() -> Result<(), String>) -> Value {
     }
 }
 
-pub fn dependencies(db: &Db, s: &Settings) -> Value {
+pub fn dependencies(_db: &Db, s: &Settings) -> Value {
     let ffmpeg = check_result(|| {
         run_plain(&s.ffmpeg, &["-version".into()], None, Some(Duration::from_secs(15)))?;
         Ok(())
@@ -657,29 +765,39 @@ pub fn dependencies(db: &Db, s: &Settings) -> Value {
         Ok(())
     });
     let whisper = check_result(|| {
-        run_plain(
-            &s.python,
-            &["-c".into(), "import faster_whisper; print('Ready')".into()],
-            None,
-            Some(Duration::from_secs(30)),
-        )?;
-        if s.whisper_model.is_empty()
-            || !Path::new(&s.whisper_model).join("model.bin").exists()
-        {
+        if s.whisper_model.is_empty() || !Path::new(&s.whisper_model).is_file() {
             return Err("Chưa tải model Whisper. Vào Cài đặt → Quản lý model.".into());
+        }
+        let vad = vad_model_file();
+        if !vad.is_file() {
+            return Err(format!(
+                "Thiếu model VAD Silero: {} (trong tools/models/vad).",
+                vad.display()
+            ));
         }
         Ok(())
     });
     let rapidocr = check_result(|| {
-        run_plain(
-            &s.python,
-            &[
-                "-c".into(),
-                "import rapidocr, onnxruntime, av; print('RapidOCR + ONNX Runtime ready')".into(),
-            ],
-            None,
-            Some(Duration::from_secs(30)),
-        )?;
+        let models = tools_root().join("models").join("rapidocr");
+        let required = [
+            "ch_PP-OCRv5_mobile_det.onnx",
+            "ch_PP-OCRv5_rec_mobile_infer.onnx",
+            "en_PP-OCRv5_rec_mobile_infer.onnx",
+            "korean_PP-OCRv5_rec_mobile_infer.onnx",
+            "latin_PP-OCRv5_rec_mobile_infer.onnx",
+            "ppocrv5_dict.txt",
+            "ppocrv5_en_dict.txt",
+            "ppocrv5_korean_dict.txt",
+            "ppocrv5_latin_dict.txt",
+        ];
+        for name in required {
+            if !models.join(name).is_file() {
+                return Err(format!(
+                    "Thiếu model RapidOCR: {} (trong tools/models/rapidocr).",
+                    name
+                ));
+            }
+        }
         Ok(())
     });
     let piper = check_result(|| {

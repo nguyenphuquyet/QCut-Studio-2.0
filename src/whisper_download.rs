@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::model::*;
-use crate::process::{self, installed_whisper_models, whisper_model_dir, whisper_models_root};
+use crate::process::{installed_whisper_models, whisper_model_file, whisper_models_root};
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -149,34 +149,21 @@ fn download_file(repo: &str, name: &str, directory: &Path, id: &str) -> Result<(
     }
 }
 
-fn run_download(
-    root: PathBuf,
-    id: String,
-    repo: &'static str,
-    bytes: u64,
-    files: &'static [&'static str],
-) {
+fn run_download(root: PathBuf, id: String, repo: &'static str, bytes: u64) {
     let result: Result<(), String> = (|| {
-        let directory = whisper_model_dir(&root, &id);
+        let target = whisper_model_file(&root, &id);
+        let directory = target
+            .parent()
+            .ok_or_else(|| "Đường dẫn model Whisper không hợp lệ".to_string())?
+            .to_path_buf();
         fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-        let mut existing: u64 = 0;
-        for name in files {
-            existing += file_size(&directory.join(name));
-            existing += file_size(&PathBuf::from(format!(
-                "{}.part",
-                directory.join(name).to_string_lossy()
-            )));
-        }
+        let part = PathBuf::from(format!("{}.part", target.to_string_lossy()));
+        let existing = file_size(&target) + file_size(&part);
         update_state(&id, existing as f64, None);
-        for name in files {
-            download_file(repo, name, &directory, &id)?;
-        }
-        let missing: Vec<&str> = ["config.json", "model.bin", "tokenizer.json"]
-            .into_iter()
-            .filter(|name| !directory.join(name).exists())
-            .collect();
-        if !missing.is_empty() {
-            return Err(format!("Model thiếu file sau khi tải: {}", missing.join(", ")));
+        let name = format!("ggml-{}.bin", id);
+        download_file(repo, &name, &directory, &id)?;
+        if file_size(&target) == 0 {
+            return Err(format!("Model thiếu file sau khi tải: {}", name));
         }
         let cur = state_downloaded(&id);
         update_state(&id, cur.max(bytes as f64), Some("done"));
@@ -257,8 +244,7 @@ pub fn start_whisper_download(root: &Path, id: &str) -> Result<WhisperDownloadSt
     let model_id = model.id.to_string();
     let repo = model.repo;
     let bytes = model.bytes;
-    let files = model.files;
-    std::thread::spawn(move || run_download(root, model_id, repo, bytes, files));
+    std::thread::spawn(move || run_download(root, model_id, repo, bytes));
     Ok(state)
 }
 
@@ -276,9 +262,17 @@ pub fn remove_whisper_model(root: &Path, id: &str) -> Result<Value, String> {
             return Err("Model đang được tải, không thể xóa".into());
         }
     }
-    let dir = process::whisper_model_dir(root, id);
-    if dir.exists() {
-        fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+    let target = whisper_model_file(root, id);
+    if target.exists() {
+        fs::remove_file(&target).map_err(|e| e.to_string())?;
+    }
+    let part = PathBuf::from(format!("{}.part", target.to_string_lossy()));
+    if part.exists() {
+        fs::remove_file(&part).map_err(|e| e.to_string())?;
+    }
+    let legacy = whisper_models_root(root).join(format!("faster-whisper-{}", id));
+    if legacy.exists() {
+        fs::remove_dir_all(&legacy).map_err(|e| e.to_string())?;
     }
     if let Ok(mut map) = downloads().lock() {
         map.remove(id);

@@ -1,10 +1,11 @@
 # QCut Studio 2.0 (Rust)
 
-Ứng dụng dựng video, phụ đề, dịch, lồng tiếng và xuất bản viết hoàn toàn bằng **Rust + egui/eframe**, hỗ trợ Windows, Linux và macOS.
+Ứng dụng dựng video, phụ đề, dịch, lồng tiếng và xuất bản viết hoàn toàn bằng **Rust + egui/eframe**, hỗ trợ Windows, Linux và macOS. Toàn bộ nhận dạng giọng nói, OCR và VAD đều chạy native trong Rust, không cần Python.
 
 ## Tính năng
 
-- Nhận dạng lời thoại (Whisper) / quét phụ đề cứng (RapidOCR)
+- Nhận dạng lời thoại bằng **Whisper.cpp** (model GGML) + **VAD Silero** native
+- Quét phụ đề cứng bằng **RapidOCR + ONNX Runtime** native (CPU)
 - Dịch phụ đề bằng AI theo bộ 10 prompt thể loại + prompt tùy chỉnh, có cửa sổ ngữ cảnh
 - Quản lý phân đoạn, phụ đề, lồng tiếng (Piper), nhạc nền, overlay
 - Thiết kế layer trên preview, timeline nhiều track
@@ -13,8 +14,11 @@
 
 ## Yêu cầu build
 
-- [Rust](https://rustup.rs/) (stable). Trên Windows nên dùng toolchain MSVC (`x86_64-pc-windows-msvc`).
-- Linux cần thêm thư viện hệ thống (X11/Wayland/OpenGL/ALSA) — xem bước cài đặt trong workflow CI.
+- [Rust](https://rustup.rs/) **stable >= 1.92** (do `rapidocr-core`/`ort-sys` yêu cầu). Trên Windows nên dùng toolchain MSVC (`x86_64-pc-windows-msvc`).
+- **CMake** và **LLVM/libclang** (cho `whisper-rs` biên dịch whisper.cpp và bindgen):
+  - Windows: cài CMake + LLVM, đặt `LIBCLANG_PATH` trỏ tới thư mục chứa `libclang.dll` (ví dụ `C:\Program Files\LLVM\bin`).
+  - Linux: `cmake clang llvm libclang-dev` cùng các thư viện hệ thống (X11/Wayland/OpenGL/ALSA) — xem bước cài đặt trong workflow CI.
+  - macOS: `brew install llvm cmake`, đặt `LIBCLANG_PATH=$(brew --prefix llvm)/lib`.
 
 ```powershell
 cargo build --release
@@ -25,6 +29,7 @@ File exe nằm tại `target\release\qcut-studio.exe`.
 - Bản Windows được build với subsystem `windows`: **không mở cửa sổ console/PowerShell** khi chạy.
 - Icon và thông tin phiên bản được nhúng vào exe qua `build.rs` (`public/logo.ico`).
 - Ứng dụng cũng đặt icon cửa sổ/taskbar từ `public/logo.png`.
+- Khi build, `ort` (feature `download-binaries` + `copy-dylibs`) tải sẵn ONNX Runtime và sao chép thư viện động (`onnxruntime*.dll`, `libonnxruntime*.so*`, `libonnxruntime*.dylib`) vào `target\release` (hoặc `target\debug`).
 
 ## Chạy thử
 
@@ -36,33 +41,35 @@ cargo run --release
 
 ```
 qcut-studio.exe
+onnxruntime*.dll        # thư viện ONNX Runtime (Linux: libonnxruntime*.so*, macOS: libonnxruntime*.dylib)
 assets/                 # font Be Vietnam Pro
 public/                 # logo, nhạc mẫu (public/music)
-scripts/                # transcribe.py, ocr-subtitles.py, ocr_support.py, vad_clips.py
 tools/
   ffmpeg/               # ffmpeg, ffprobe (bản static)
-  python312/            # Python 3.12 + thư viện (faster-whisper, RapidOCR, OpenCV, av...)
   piper/                # Piper TTS
   models/
     piper/              # giọng Piper tiếng Việt (.onnx + .onnx.json)
-    rapidocr/           # model RapidOCR (.onnx)
+    rapidocr/           # model RapidOCR (.onnx) + từ điển (.txt)
+    vad/                # model Silero VAD (ggml-silero-v5.1.2.bin)
 ```
 
 Khi chạy từ repo (`cargo run`), các thư mục được tìm ở thư mục gốc dự án. Với bản cài đặt/portable, ứng dụng tự tìm cạnh file exe nên chạy được từ lối tắt hoặc thư mục làm việc bất kỳ.
 
-> Toàn bộ `scripts/` và `tools/` (`python312/`, `piper/`, `models/piper/`, `models/rapidocr/`) được lưu trực tiếp trong git; chỉ model Whisper được tải trong ứng dụng.
+> Toàn bộ `tools/` (`piper/`, `models/piper/`, `models/rapidocr/`, `models/vad/`) được lưu trực tiếp trong git; chỉ model Whisper (GGML) được tải trong ứng dụng.
 
 ## Dữ liệu & công cụ
 
-- **Đã tích hợp sẵn** trong bộ cài/bản portable Windows: FFmpeg/FFprobe, Python 3.12 cùng thư viện (faster-whisper, RapidOCR/ONNX Runtime, OpenCV, `av`, NumPy...), Piper cùng giọng tiếng Việt, model RapidOCR và các script trong `scripts/`.
-- **Chỉ model Whisper** được tải trong ứng dụng (mục Cài đặt → Model Whisper) và lưu ở `<dữ liệu>/models/whisper`.
+- **Đã tích hợp sẵn** trong bộ cài/bản portable: FFmpeg/FFprobe, Piper cùng giọng tiếng Việt, model RapidOCR + từ điển, model VAD Silero và thư viện ONNX Runtime.
+- **Chỉ model Whisper (GGML)** được tải trong ứng dụng (mục Cài đặt → Quản lý model) và lưu ở `<dữ liệu>/models/whisper/ggml-<id>.bin`. Các model có sẵn: `tiny`, `small`, `large-v3-turbo`, `large-v3` (tải từ `ggerganov/whisper.cpp`).
+- **Nhận dạng lời thoại** dùng Whisper.cpp native trên CPU, tự lọc khoảng lặng bằng VAD Silero khi bật trong Cài đặt; audio được giải mã và chia cửa sổ 30 giây qua FFmpeg.
+- **Quét phụ đề cứng** dùng RapidOCR 0.3 + ONNX Runtime native trên CPU; hỗ trợ zh/ja (ch), en, ko, vi/fr/de/es (latin), lấy mẫu khung hình qua FFmpeg.
 - Vị trí dữ liệu người dùng (SQLite, project, asset, model Whisper...):
   - Bản cài đặt Windows mặc định (`%LOCALAPPDATA%\Programs\QCut Studio`): thư mục `data\` cạnh file exe.
   - Nếu cài vào thư mục chỉ đọc (ví dụ `C:\Program Files`): `%LOCALAPPDATA%\QCut Studio\data`.
   - Bản portable/chạy từ repo: thư mục `data/` cạnh file exe (hoặc thư mục gốc dự án) nếu ghi được.
   - Có thể ghi đè bằng biến môi trường `STUDIO_DATA_DIR`.
 - Thư viện nhạc mẫu lấy từ `public/music` cạnh file exe (hoặc `LIBRARY_DIR`).
-- Có thể ghi đè thư mục công cụ bằng `TOOLS_DIR`; từng công cụ (Python, Piper, FFmpeg, FFprobe) có thể đổi trong Cài đặt.
+- Có thể ghi đè thư mục công cụ bằng `TOOLS_DIR`; từng công cụ (Whisper model, Piper, FFmpeg, FFprobe) có thể đổi trong Cài đặt.
 - Nhà cung cấp AI (OpenAI/Anthropic/Gemini/Ollama...) cấu hình trong Cài đặt → Nhà cung cấp AI.
 
 ## Đóng gói Windows (NSIS tiếng Việt)
@@ -70,17 +77,18 @@ Khi chạy từ repo (`cargo run`), các thư mục được tìm ở thư mục
 Workflow dùng `installer/windows.nsi` để tạo bộ cài NSIS Unicode giao diện tiếng Việt. Bộ cài:
 
 - Cài **theo từng người dùng** (không cần quyền quản trị viên) vào `%LOCALAPPDATA%\Programs\QCut Studio`.
-- Đặt `qcut-studio.exe`, `assets\`, `public\`, `scripts\` và `tools\` (Python, Piper, RapidOCR, FFmpeg/FFprobe) **cùng cấp** trong thư mục cài đặt.
+- Đặt `qcut-studio.exe`, thư viện ONNX Runtime, `assets\`, `public\` và `tools\` (Piper + giọng, RapidOCR + từ điển, VAD Silero, FFmpeg/FFprobe) **cùng cấp** trong thư mục cài đặt.
 - Tạo lối tắt Desktop / Start Menu cho người dùng hiện tại (có thể bỏ chọn), mục Uninstall trong Windows và **giữ lại** dữ liệu người dùng trong `data\` khi gỡ cài đặt.
 - Bản portable `.zip` giữ nguyên cấu trúc thư mục trên và lưu dữ liệu trong `data\` cạnh exe.
 
-Build thủ công trên Windows (sau khi đã `cargo build --release`, có `scripts\` và `tools\` đầy đủ):
+Build thủ công trên Windows (sau khi đã `cargo build --release`):
 
 ```powershell
 $stage = "dist\QCut-Studio"
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 Copy-Item "target\release\qcut-studio.exe" "$stage\qcut-studio.exe" -Force
-Copy-Item "assets", "public", "scripts", "tools" $stage -Recurse -Force
+Get-ChildItem "target\release" -Filter "onnxruntime*.dll" | Copy-Item -Destination $stage -Force
+Copy-Item "assets", "public", "tools" $stage -Recurse -Force
 Copy-Item "README.md", "LICENSE" "$stage\" -Force
 & "C:\Program Files (x86)\NSIS\makensis.exe" `
   /DVERSION=2.3.1 /DVERSION4=2.3.1.0 `
@@ -90,7 +98,7 @@ Copy-Item "README.md", "LICENSE" "$stage\" -Force
   "installer\windows.nsi"
 ```
 
-Bộ runtime tools Windows (`tools/python312/`, `tools/piper/`, `tools/models/`) và `scripts/` được lưu trực tiếp trong repo và CI sao chép vào gói build; FFmpeg/FFprobe static được CI tải từ `eugeneware/ffmpeg-static` release `b6.1.1` vào `tools/ffmpeg/`.
+Bộ runtime tools (`tools/piper/`, `tools/models/`) được lưu trực tiếp trong repo và CI sao chép vào gói build; FFmpeg/FFprobe static được CI tải từ `eugeneware/ffmpeg-static` release `b6.1.1` vào `tools/ffmpeg/`. Thư viện ONNX Runtime được sao chép từ `target/release` vào cùng cấp với file thực thi.
 
 ## CI / GitHub Actions
 
@@ -98,10 +106,10 @@ Workflow `.github/workflows/build.yml` tự động build đa nền tảng:
 
 | Nền tảng | Runner | Đóng gói |
 | --- | --- | --- |
-| Windows x64 | `windows-latest` (MSVC) | Bộ cài NSIS tiếng Việt `QCut-Studio-<version>-win-x64-setup.exe` (cài theo người dùng vào `%LOCALAPPDATA%\Programs\QCut Studio`) + bản portable `.zip`, đầy đủ exe + `assets/` + `public/` + `scripts/` + `tools/` (Python, Piper, RapidOCR, FFmpeg/FFprobe) |
-| Linux x64 | `ubuntu-latest` | Một file nén duy nhất `QCut-Studio-<version>-linux-x64.tar.gz` (nhị phân + `assets/` + `public/` + `scripts/` + `tools/ffmpeg/`) |
-| macOS | `macos-latest` | Một file nén duy nhất `QCut-Studio-<version>-macos-<arch>.zip` (nhị phân + `assets/` + `public/` + `scripts/` + `tools/ffmpeg/`) |
+| Windows x64 | `windows-latest` (MSVC) | Bộ cài NSIS tiếng Việt `QCut-Studio-<version>-win-x64-setup.exe` (cài theo người dùng vào `%LOCALAPPDATA%\Programs\QCut Studio`) + bản portable `.zip`, đầy đủ exe + `onnxruntime*.dll` + `assets/` + `public/` + `tools/` (Piper, RapidOCR, VAD, FFmpeg/FFprobe) |
+| Linux x64 | `ubuntu-latest` | Một file nén duy nhất `QCut-Studio-<version>-linux-x64.tar.gz` (nhị phân + `libonnxruntime*.so*` + `assets/` + `public/` + `tools/` gồm model Piper/RapidOCR/VAD và `tools/ffmpeg/`) |
+| macOS | `macos-latest` | Một file nén duy nhất `QCut-Studio-<version>-macos-<arch>.zip` (nhị phân + `libonnxruntime*.dylib` + `assets/` + `public/` + `tools/` gồm model Piper/RapidOCR/VAD và `tools/ffmpeg/`) |
 
 - Mọi lần push/PR hoặc chạy tay đều upload artifact build.
 - Khi push tag dạng `v*`, job `release` tạo GitHub Release và đính kèm toàn bộ gói của các nền tảng.
-- Hiện bộ Python/Piper/RapidOCR đóng gói sẵn là bản Windows x64; bản Linux/macOS chỉ kèm FFmpeg/FFprobe + script và dùng Python/Piper cài trên hệ thống nếu có (`PATH` hoặc cấu hình trong Cài đặt).
+- Bộ Piper binary đóng gói sẵn trong repo là bản Windows x64 (`tools/piper/piper.exe`). Trên Linux/macOS, bản build kèm sẵn model Piper/RapidOCR/VAD, RapidOCR và VAD chạy native; Piper có thể dùng binary cài trên hệ thống (`PATH` hoặc cấu hình trong Cài đặt).

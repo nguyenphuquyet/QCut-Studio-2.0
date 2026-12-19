@@ -2,6 +2,12 @@ fn main() {
     println!("cargo:rerun-if-changed=public/logo.ico");
     println!("cargo:rerun-if-changed=build.rs");
 
+    // Load the bundled ONNX Runtime shared library from next to the executable.
+    #[cfg(target_os = "linux")]
+    println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN");
+    #[cfg(target_os = "macos")]
+    println!("cargo:rustc-link-arg=-Wl,-rpath,@loader_path");
+
     #[cfg(target_os = "windows")]
     {
         let mut res = winresource::WindowsResource::new();

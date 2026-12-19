@@ -1969,12 +1969,7 @@ impl App {
 
     fn tab_recognition(&mut self, ui: &mut Ui, _ctx: &Context, p: &mut Project) {
         let media = p.media.clone();
-        let settings_info = (
-            self.settings.whisper_model.clone(),
-            self.settings.whisper_device.clone(),
-            self.settings.whisper_compute.clone(),
-            self.settings.piper_model.clone(),
-        );
+        let settings_info = self.settings.whisper_model.clone();
         card(ui, "Media nguồn", |ui| {
             if let Some(m) = &media {
                 ui.label(RichText::new(&m.name).strong().size(16.0));
@@ -2083,14 +2078,6 @@ impl App {
                     combo_pairs(ui, "ocr_lang", &mut lang, &OCR_LANGS);
                     p.ocr.language = lang;
                 });
-                field(ui, "Thiết bị OCR", |ui| {
-                    combo_pairs(
-                        ui,
-                        "ocr_device",
-                        &mut p.ocr.device,
-                        &[("cpu", "CPU"), ("cuda", "CUDA / GPU"), ("auto", "Tự động")],
-                    );
-                });
                 num_field(ui, "Mẫu / giây (fps)", &mut p.ocr.sample_fps, 1.0, 12.0, 1.0);
                 field(ui, "Độ tin cậy tối thiểu", |ui| {
                     ui.add(Slider::new(&mut p.ocr.confidence, 0.1..=1.0).fixed_decimals(2));
@@ -2126,19 +2113,23 @@ impl App {
                 note(
                     ui,
                     &format!(
-                        "Model Whisper: {} · thiết bị {} · compute {}",
-                        if settings_info.0.is_empty() {
+                        "Model Whisper (Whisper.cpp GGML): {}",
+                        if settings_info.is_empty() {
                             "(chưa chọn)".to_string()
                         } else {
-                            basename(&settings_info.0)
-                        },
-                        settings_info.1,
-                        settings_info.2
+                            basename(&settings_info)
+                        }
                     ),
                     theme::muted(),
                     12.0,
                 );
-                if settings_info.0.is_empty() {
+                note(
+                    ui,
+                    "Whisper.cpp chạy native trên CPU, tự lọc khoảng lặng bằng VAD Silero khi bật trong Cài đặt.",
+                    theme::muted(),
+                    12.0,
+                );
+                if settings_info.is_empty() {
                     note(
                         ui,
                         "Chưa có model Whisper. Hãy vào Cài đặt → Quản lý model để tải model trước.",

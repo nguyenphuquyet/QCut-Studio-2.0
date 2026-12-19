@@ -1236,7 +1236,6 @@ pub struct Settings {
     pub providers: Vec<ProviderConfig>,
     pub batch_size: f64,
     pub temperature: f64,
-    pub python: String,
     pub whisper_model: String,
     pub whisper_device: String,
     pub rapid_ocr_device: String,
@@ -1259,7 +1258,6 @@ impl Default for Settings {
             providers: Vec::new(),
             batch_size: 12.0,
             temperature: 0.2,
-            python: "./tools/python312/python.exe".into(),
             whisper_model: String::new(),
             whisper_device: "cpu".into(),
             rapid_ocr_device: "cpu".into(),
@@ -1386,7 +1384,6 @@ pub struct WhisperModelDef {
     pub description: &'static str,
     pub repo: &'static str,
     pub bytes: u64,
-    pub files: &'static [&'static str],
     pub recommended: bool,
 }
 pub const WHISPER_MODELS: [WhisperModelDef; 4] = [
@@ -1394,36 +1391,32 @@ pub const WHISPER_MODELS: [WhisperModelDef; 4] = [
         id: "tiny",
         label: "Tiny",
         description: "Nhẹ nhất, tải nhanh, độ chính xác thấp. Phù hợp máy yếu.",
-        repo: "Systran/faster-whisper-tiny",
-        bytes: 78_203_619,
-        files: &["config.json", "model.bin", "tokenizer.json", "vocabulary.txt"],
+        repo: "ggerganov/whisper.cpp",
+        bytes: 77_691_713,
         recommended: false,
     },
     WhisperModelDef {
         id: "small",
         label: "Small",
         description: "Cân bằng tốc độ và độ chính xác. Chạy tốt trên CPU.",
-        repo: "Systran/faster-whisper-small",
-        bytes: 486_212_372,
-        files: &["config.json", "model.bin", "tokenizer.json", "vocabulary.txt"],
+        repo: "ggerganov/whisper.cpp",
+        bytes: 487_601_967,
         recommended: false,
     },
     WhisperModelDef {
         id: "large-v3-turbo",
         label: "Large-v3 Turbo",
         description: "Gần bằng large-v3 nhưng nhanh hơn nhiều. Khuyến nghị cho đa số video.",
-        repo: "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
-        bytes: 1_621_665_983,
-        files: &["config.json", "model.bin", "preprocessor_config.json", "tokenizer.json", "vocabulary.json"],
+        repo: "ggerganov/whisper.cpp",
+        bytes: 1_624_555_275,
         recommended: true,
     },
     WhisperModelDef {
         id: "large-v3",
         label: "Large-v3",
-        description: "Chính xác nhất, nặng và chậm. Nên dùng GPU/CUDA.",
-        repo: "Systran/faster-whisper-large-v3",
-        bytes: 3_090_835_702,
-        files: &["config.json", "model.bin", "preprocessor_config.json", "tokenizer.json", "vocabulary.json"],
+        description: "Chính xác nhất nhưng nặng và chậm; phù hợp với máy cấu hình mạnh.",
+        repo: "ggerganov/whisper.cpp",
+        bytes: 3_095_033_483,
         recommended: false,
     },
 ];
@@ -1436,7 +1429,12 @@ pub fn whisper_model_id(value: &str) -> String {
     let tail = normalized.rsplit('/').next().unwrap_or("");
     WHISPER_MODELS
         .iter()
-        .find(|m| tail == m.id || tail == format!("faster-whisper-{}", m.id))
+        .find(|m| {
+            tail == m.id
+                || tail == format!("ggml-{}.bin", m.id)
+                || tail == format!("ggml-{}", m.id)
+                || tail == format!("faster-whisper-{}", m.id)
+        })
         .map(|m| m.id.to_string())
         .unwrap_or_default()
 }

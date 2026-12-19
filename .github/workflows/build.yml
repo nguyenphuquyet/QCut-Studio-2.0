@@ -36,6 +36,19 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
+      - name: Install LLVM / CMake
+        shell: pwsh
+        run: |
+          if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
+            choco install cmake -y --no-progress
+          }
+          if (-not (Test-Path "C:\Program Files\LLVM\bin\libclang.dll")) {
+            choco install llvm -y --no-progress
+          }
+          $llvmBin = "C:\Program Files\LLVM\bin"
+          if (-not (Test-Path (Join-Path $llvmBin "libclang.dll"))) { throw "Thiếu libclang.dll trong $llvmBin" }
+          "LIBCLANG_PATH=$llvmBin" >> $env:GITHUB_ENV
+
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
@@ -70,15 +83,37 @@ jobs:
           Copy-Item "target\release\qcut-studio.exe" "$folder\qcut-studio.exe" -Force
           Copy-Item "assets" "$folder\assets" -Recurse -Force
           Copy-Item "public" "$folder\public" -Recurse -Force
-          Copy-Item "scripts" "$folder\scripts" -Recurse -Force
           Copy-Item "README.md", "LICENSE" "$folder\" -Force
 
-          # Bundle runtime tools tracked in git (Python + libraries, Piper + voices,
-          # RapidOCR models). Only Whisper models are downloaded in-app.
+          # Bundle runtime tools tracked in git (Piper + voices, RapidOCR models +
+          # dictionaries, Silero VAD). Only Whisper GGML models are downloaded in-app.
           $toolsDir = "$folder\tools"
           Copy-Item "tools" $toolsDir -Recurse -Force
-          foreach ($need in @("python312\python.exe", "piper\piper.exe", "models\piper", "models\rapidocr")) {
+          foreach ($need in @(
+            "piper\piper.exe",
+            "models\piper",
+            "models\rapidocr",
+            "models\rapidocr\ch_PP-OCRv5_mobile_det.onnx",
+            "models\rapidocr\ch_PP-OCRv5_rec_mobile_infer.onnx",
+            "models\rapidocr\en_PP-OCRv5_rec_mobile_infer.onnx",
+            "models\rapidocr\latin_PP-OCRv5_rec_mobile_infer.onnx",
+            "models\rapidocr\korean_PP-OCRv5_rec_mobile_infer.onnx",
+            "models\rapidocr\ppocrv5_dict.txt",
+            "models\rapidocr\ppocrv5_en_dict.txt",
+            "models\rapidocr\ppocrv5_latin_dict.txt",
+            "models\rapidocr\ppocrv5_korean_dict.txt",
+            "models\vad\ggml-silero-v5.1.2.bin"
+          )) {
             if (-not (Test-Path (Join-Path $toolsDir $need))) { throw "Thiếu $need trong thư mục tools" }
+          }
+
+          # ONNX Runtime shared library (placed next to qcut-studio.exe).
+          $ortLibs = @(Get-ChildItem "target\release" -Filter "*.dll" -File -ErrorAction SilentlyContinue)
+          if (@($ortLibs | Where-Object { $_.Name -like "onnxruntime*.dll" }).Count -eq 0) {
+            throw "Thiếu thư viện ONNX Runtime (onnxruntime*.dll) trong target\release"
+          }
+          foreach ($lib in $ortLibs) {
+            Copy-Item $lib.FullName "$folder\" -Force
           }
 
           # Bundle static FFmpeg + FFprobe so export/import works out of the box.
@@ -169,8 +204,8 @@ jobs:
             "- Bản portable: ``$zip`` ($mb MB)" >> $env:GITHUB_STEP_SUMMARY
           }
           "- Bộ cài NSIS cài theo người dùng vào ``%LOCALAPPDATA%\Programs\QCut Studio`` (không cần quyền admin)." >> $env:GITHUB_STEP_SUMMARY
-          "- Thư viện (``assets/``, ``public/``, ``scripts/``) và công cụ (``tools/``: Python, Piper, RapidOCR, FFmpeg/FFprobe) được đặt cùng cấp với ``qcut-studio.exe``." >> $env:GITHUB_STEP_SUMMARY
-          "- Chỉ model Whisper được tải trong ứng dụng." >> $env:GITHUB_STEP_SUMMARY
+          "- Thư viện (``assets/``, ``public/``), công cụ (``tools/``: Piper + giọng, RapidOCR + từ điển, VAD Silero, FFmpeg/FFprobe) và thư viện ONNX Runtime được đặt cùng cấp với ``qcut-studio.exe``." >> $env:GITHUB_STEP_SUMMARY
+          "- Chỉ model Whisper (GGML) được tải trong ứng dụng." >> $env:GITHUB_STEP_SUMMARY
           "- Không có cửa sổ console/PowerShell; icon đã nhúng vào exe." >> $env:GITHUB_STEP_SUMMARY
 
   linux:
@@ -186,7 +221,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config \
+            build-essential pkg-config cmake clang llvm libclang-dev \
             libasound2-dev \
             libgl1-mesa-dev libegl1-mesa-dev \
             libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
@@ -194,6 +229,9 @@ jobs:
             libwayland-dev \
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libfontconfig1-dev libfreetype6-dev
+          LIBCLANG_DIR=$(dirname "$(find /usr/lib -name 'libclang.so*' -print -quit)")
+          if [ -z "$LIBCLANG_DIR" ] || [ "$LIBCLANG_DIR" = "." ]; then echo "Không tìm thấy libclang"; exit 1; fi
+          echo "LIBCLANG_PATH=$LIBCLANG_DIR" >> "$GITHUB_ENV"
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -215,8 +253,24 @@ jobs:
           mkdir -p "dist/${NAME}"
           cp "target/release/qcut-studio" "dist/${NAME}/qcut-studio"
           chmod +x "dist/${NAME}/qcut-studio"
-          cp -R assets public scripts "dist/${NAME}/"
+          cp -R assets public tools "dist/${NAME}/"
           cp README.md LICENSE "dist/${NAME}/"
+          for need in \
+            "tools/models/piper/CapcutNamTuTin.onnx" \
+            "tools/models/rapidocr/ch_PP-OCRv5_mobile_det.onnx" \
+            "tools/models/rapidocr/ch_PP-OCRv5_rec_mobile_infer.onnx" \
+            "tools/models/rapidocr/en_PP-OCRv5_rec_mobile_infer.onnx" \
+            "tools/models/rapidocr/latin_PP-OCRv5_rec_mobile_infer.onnx" \
+            "tools/models/rapidocr/korean_PP-OCRv5_rec_mobile_infer.onnx" \
+            "tools/models/rapidocr/ppocrv5_dict.txt" \
+            "tools/models/rapidocr/ppocrv5_en_dict.txt" \
+            "tools/models/rapidocr/ppocrv5_latin_dict.txt" \
+            "tools/models/rapidocr/ppocrv5_korean_dict.txt" \
+            "tools/models/vad/ggml-silero-v5.1.2.bin"; do
+            test -f "dist/${NAME}/${need}" || { echo "Thiếu ${need}"; exit 1; }
+          done
+          cp -L target/release/libonnxruntime*.so* "dist/${NAME}/"
+          ls "dist/${NAME}"/libonnxruntime*.so* >/dev/null
           # Bundle static FFmpeg + FFprobe so export/import works out of the box.
           mkdir -p "dist/${NAME}/tools/ffmpeg"
           curl -fsSL --retry 5 --retry-all-errors -o "dist/${NAME}/tools/ffmpeg/ffmpeg" "${FFMPEG_STATIC_BASE}/ffmpeg-linux-x64"
@@ -250,6 +304,11 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Install LLVM / CMake
+        run: |
+          brew install llvm cmake
+          echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
@@ -268,8 +327,24 @@ jobs:
           mkdir -p "dist/${NAME}"
           cp "target/release/qcut-studio" "dist/${NAME}/qcut-studio"
           chmod +x "dist/${NAME}/qcut-studio"
-          cp -R assets public scripts "dist/${NAME}/"
+          cp -R assets public tools "dist/${NAME}/"
           cp README.md LICENSE "dist/${NAME}/"
+          for need in \
+            "tools/models/piper/CapcutNamTuTin.onnx" \
+            "tools/models/rapidocr/ch_PP-OCRv5_mobile_det.onnx" \
+            "tools/models/rapidocr/ch_PP-OCRv5_rec_mobile_infer.onnx" \
+            "tools/models/rapidocr/en_PP-OCRv5_rec_mobile_infer.onnx" \
+            "tools/models/rapidocr/latin_PP-OCRv5_rec_mobile_infer.onnx" \
+            "tools/models/rapidocr/korean_PP-OCRv5_rec_mobile_infer.onnx" \
+            "tools/models/rapidocr/ppocrv5_dict.txt" \
+            "tools/models/rapidocr/ppocrv5_en_dict.txt" \
+            "tools/models/rapidocr/ppocrv5_latin_dict.txt" \
+            "tools/models/rapidocr/ppocrv5_korean_dict.txt" \
+            "tools/models/vad/ggml-silero-v5.1.2.bin"; do
+            test -f "dist/${NAME}/${need}" || { echo "Thiếu ${need}"; exit 1; }
+          done
+          cp -L target/release/libonnxruntime*.dylib "dist/${NAME}/"
+          ls "dist/${NAME}"/libonnxruntime*.dylib >/dev/null
           # Bundle static FFmpeg + FFprobe so export/import works out of the box.
           if [ "$ARCH" = "arm64" ]; then FF_ARCH="darwin-arm64"; else FF_ARCH="darwin-x64"; fi
           mkdir -p "dist/${NAME}/tools/ffmpeg"

@@ -1,8 +1,8 @@
 ﻿; QCut Studio - Vietnamese NSIS installer (Unicode, per-user)
 ; Installs by default to %LOCALAPPDATA%\Programs\QCut Studio (no admin required).
-; Everything runs next to qcut-studio.exe: assets\, public\, scripts\ and
-; tools\ (Python, Piper, RapidOCR models, FFmpeg/FFprobe). Only Whisper models
-; are downloaded inside the app.
+; Everything runs next to qcut-studio.exe: assets\, public\ and
+; tools\ (Piper + voices, RapidOCR models + dictionaries, Silero VAD,
+; FFmpeg/FFprobe). Only Whisper GGML models are downloaded inside the app.
 ;
 ; Usage (from the repository root, or pass absolute paths):
 ;   makensis /DVERSION=2.3.1 /DVERSION4=2.3.1.0 ^
@@ -80,12 +80,12 @@ VIAddVersionKey "LegalCopyright" "© 2026 ${APP_PUBLISHER}"
 !define MUI_COMPONENTSPAGE_SMALLDESC
 
 !define MUI_WELCOMEPAGE_TITLE "Chào mừng đến với ${APP_NAME} ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "Trình cài đặt sẽ cài đặt ${APP_NAME} ${VERSION} vào thư mục %LOCALAPPDATA%\Programs\QCut Studio (không cần quyền quản trị viên).$\r$\n$\r$\nToàn bộ thư viện (assets\\, public\\), script (scripts\\) và công cụ (tools\\: Python, Piper, RapidOCR, FFmpeg/FFprobe) được đặt cùng thư mục với ${APP_EXE}. Chỉ model Whisper được tải trong ứng dụng.$\r$\n$\r$\nNhấn Tiếp tục để bắt đầu."
+!define MUI_WELCOMEPAGE_TEXT "Trình cài đặt sẽ cài đặt ${APP_NAME} ${VERSION} vào thư mục %LOCALAPPDATA%\Programs\QCut Studio (không cần quyền quản trị viên).$\r$\n$\r$\nToàn bộ thư viện (assets\\, public\\) và công cụ (tools\\: Piper + giọng, RapidOCR + từ điển, VAD Silero, FFmpeg/FFprobe) được đặt cùng thư mục với ${APP_EXE}. Chỉ model Whisper (GGML) được tải trong ứng dụng.$\r$\n$\r$\nNhấn Tiếp tục để bắt đầu."
 
 !define MUI_LICENSEPAGE_CHECKBOX
 !define MUI_LICENSEPAGE_CHECKBOX_TEXT "Tôi đồng ý với các điều khoản trong giấy phép"
 
-!define MUI_DIRECTORYPAGE_TEXT_TOP "Chọn thư mục cài đặt ${APP_NAME} (mặc định %LOCALAPPDATA%\Programs\QCut Studio). Thư mục này sẽ chứa ${APP_EXE} cùng assets\ (font), public\ (logo, nhạc mẫu), scripts\ và tools\ (Python, Piper, RapidOCR, FFmpeg/FFprobe)."
+!define MUI_DIRECTORYPAGE_TEXT_TOP "Chọn thư mục cài đặt ${APP_NAME} (mặc định %LOCALAPPDATA%\Programs\QCut Studio). Thư mục này sẽ chứa ${APP_EXE} cùng assets\ (font), public\ (logo, nhạc mẫu) và tools\ (Piper + giọng, RapidOCR + từ điển, VAD Silero, FFmpeg/FFprobe) cùng thư viện ONNX Runtime."
 
 !define MUI_FINISHPAGE_TITLE "${APP_NAME} đã được cài đặt xong"
 !define MUI_FINISHPAGE_TEXT "${APP_NAME} ${VERSION} đã được cài đặt thành công vào %LOCALAPPDATA%\Programs\QCut Studio.$\r$\n$\r$\nThư viện và công cụ nằm cùng thư mục với ${APP_EXE}. Dữ liệu người dùng được lưu tại thư mục data\ cạnh ${APP_EXE} (hoặc %LOCALAPPDATA%\QCut Studio\data nếu cài vào thư mục chỉ đọc). Bạn có thể chạy ứng dụng ngay bây giờ hoặc mở lại từ lối tắt."
@@ -155,7 +155,7 @@ Section "Lối tắt Start Menu" SecStartMenu
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecMain} "Ứng dụng ${APP_NAME} cùng thư viện (assets\, public\), script (scripts\) và công cụ (tools\: Python, Piper, RapidOCR, FFmpeg/FFprobe) được đặt cùng cấp với ${APP_EXE}. Không cần quyền quản trị viên."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecMain} "Ứng dụng ${APP_NAME} cùng thư viện (assets\, public\) và công cụ (tools\: Piper + giọng, RapidOCR + từ điển, VAD Silero, FFmpeg/FFprobe) được đặt cùng cấp với ${APP_EXE}. Không cần quyền quản trị viên."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "Tạo lối tắt ${APP_NAME} trên màn hình Desktop của người dùng hiện tại."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecStartMenu} "Tạo lối tắt ${APP_NAME} trong menu Start của người dùng hiện tại."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
@@ -169,9 +169,9 @@ Section "Uninstall"
   Delete "$INSTDIR\${APP_EXE}"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\LICENSE"
+  Delete "$INSTDIR\onnxruntime*.dll"
   RMDir /r "$INSTDIR\assets"
   RMDir /r "$INSTDIR\public"
-  RMDir /r "$INSTDIR\scripts"
   RMDir /r "$INSTDIR\tools"
   Delete "$INSTDIR\Uninstall.exe"
   ; Removes the folder only when it is empty, so data\ is preserved.

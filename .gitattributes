@@ -1,4 +1,3 @@
-# Preserve exact bytes of bundled runtime tools and Python helper scripts
-# (no CRLF/LF normalization on checkout across Windows/Linux/macOS).
+# Preserve exact bytes of bundled runtime tools (no CRLF/LF normalization on
+# checkout across Windows/Linux/macOS).
 tools/** -text
-scripts/** -text

@@ -2724,44 +2724,17 @@ impl App {
 
     fn settings_tools_ui(&mut self, ui: &mut Ui) {
         card(ui, "Đường dẫn công cụ", |ui| {
-            field(ui, "Python", |ui| {
-                ui.add(TextEdit::singleline(&mut self.settings.python).desired_width(520.0));
-            });
             field(ui, "Whisper model", |ui| {
                 ui.add(
                     TextEdit::singleline(&mut self.settings.whisper_model).desired_width(520.0),
                 );
             });
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Thiết bị Whisper").color(theme::muted()));
-                combo_pairs(
-                    ui,
-                    "whisper_device",
-                    &mut self.settings.whisper_device,
-                    &[("cpu", "CPU"), ("cuda", "CUDA / GPU")],
-                );
-                ui.label(RichText::new("Compute").color(theme::muted()));
-                combo_pairs(
-                    ui,
-                    "whisper_compute",
-                    &mut self.settings.whisper_compute,
-                    &[
-                        ("int8", "int8"),
-                        ("int8_float16", "int8_float16"),
-                        ("float16", "float16"),
-                        ("float32", "float32"),
-                    ],
-                );
-                ui.checkbox(&mut self.settings.whisper_vad, "Dùng VAD lọc khoảng lặng");
-            });
-            field(ui, "Thiết bị OCR", |ui| {
-                combo_pairs(
-                    ui,
-                    "rapid_ocr_device_set",
-                    &mut self.settings.rapid_ocr_device,
-                    &[("cpu", "CPU"), ("cuda", "CUDA / GPU"), ("auto", "Tự động")],
-                );
-            });
+            ui.checkbox(&mut self.settings.whisper_vad, "Dùng VAD Silero lọc khoảng lặng");
+            ui.label(
+                RichText::new("Whisper.cpp và RapidOCR chạy native trên CPU (ONNX Runtime).")
+                    .size(11.5)
+                    .color(theme::muted()),
+            );
             field(ui, "Piper", |ui| {
                 ui.add(TextEdit::singleline(&mut self.settings.piper).desired_width(520.0));
             });
@@ -2808,8 +2781,8 @@ impl App {
                 for (key, label) in [
                     ("ffmpeg", "FFmpeg"),
                     ("ffprobe", "FFprobe"),
-                    ("whisper", "Whisper (faster-whisper + model)"),
-                    ("rapidocr", "RapidOCR + ONNX Runtime"),
+                    ("whisper", "Whisper (Whisper.cpp + model GGML)"),
+                    ("rapidocr", "RapidOCR + ONNX Runtime (CPU)"),
                     ("piper", "Piper TTS + voice"),
                     ("local", "Kết nối AI (Base URL)"),
                 ] {
@@ -2894,7 +2867,7 @@ impl App {
                     .color(theme::muted()),
             );
             ui.label(
-                RichText::new("Tải model về máy để nhận dạng giọng nói bằng faster-whisper. Có thể chọn model đang dùng cho dự án.")
+                RichText::new("Tải model GGML về máy để nhận dạng giọng nói bằng Whisper.cpp. Có thể chọn model đang dùng cho dự án.")
                     .size(12.0)
                     .color(theme::muted()),
             );
