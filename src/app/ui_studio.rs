@@ -1995,8 +1995,23 @@ impl App {
         if has_media {
             let cp = painter.with_clip_rect(canvas_clip);
             self.ensure_stage_thumb(ctx, p);
-            if let Some(tex) = self.thumb_tex.clone() {
-                sh::paint_tex_contain(&cp, &tex, canvas);
+            let mut drawn = false;
+            if let Some(m) = p.media.as_ref().filter(|m| !m.thumbnail.is_empty()) {
+                if let Ok(path) = self.db.asset(&m.file) {
+                    let t = self.playhead.clamp(0.0, dur);
+                    if let Some(tex) =
+                        self.video
+                            .update(ctx, &path, m.width, m.height, t, self.playing)
+                    {
+                        sh::paint_tex_contain(&cp, &tex, canvas);
+                        drawn = true;
+                    }
+                }
+            }
+            if !drawn {
+                if let Some(tex) = self.thumb_tex.clone() {
+                    sh::paint_tex_contain(&cp, &tex, canvas);
+                }
             }
             self.design_preview(ctx, &*p, &cp, canvas, scale);
             // Snap guide lines (thin, only during a snapped drag).

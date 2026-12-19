@@ -13,6 +13,7 @@ mod render;
 mod theme;
 mod translation;
 mod tts;
+mod video_frames;
 mod whisper_download;
 mod worker;
 
