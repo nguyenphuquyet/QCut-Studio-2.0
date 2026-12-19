@@ -20,6 +20,12 @@ env:
   # Static FFmpeg/FFprobe builds (win32-x64, linux-x64, darwin-arm64, darwin-x64)
   # bundled in every release package under tools/ffmpeg/.
   FFMPEG_STATIC_BASE: https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1
+  # Official Microsoft ONNX Runtime dynamic library, CPU-only default
+  # (compatible with older CPUs lacking AVX2/BMI2 and GPU-less VMs).
+  ORT_VERSION: "1.31.0"
+  ORT_WIN_X64_SHA256: "3958d8a44984160692c1b4ffd0de3cb48f8c39f9d34bb31e433db06e30b82195"
+  ORT_LINUX_X64_SHA256: "cc5c72baf5ae5c8238a6841f0897227be2d02826b9cf98eaf02fdefaeeb03a57"
+  ORT_OSX_ARM64_SHA256: "1031b36dd3bdaa8d976a6130d9cf2a05e9be320b93ae804f8427b91dc3432afc"
 
 jobs:
   windows:
@@ -107,15 +113,45 @@ jobs:
             if (-not (Test-Path (Join-Path $toolsDir $need))) { throw "Thiếu $need trong thư mục tools" }
           }
 
-          # ONNX Runtime is statically linked on all platforms. The prebuilt
-          # Windows (DirectML) package still needs DirectML.dll next to the exe.
-          $ortLibs = @(Get-ChildItem "target\release" -Filter "*.dll" -File -ErrorAction SilentlyContinue)
-          if (@($ortLibs | Where-Object { $_.Name -ieq "DirectML.dll" }).Count -eq 0) {
-            throw "Thiếu DirectML.dll trong target\release (ONNX Runtime static cần cho bản directml)"
+          # Official Microsoft ONNX Runtime dynamic library (CPU-only default).
+          # It is loaded at runtime from next to qcut-studio.exe and works on
+          # old CPUs without AVX2/BMI2 as well as GPU-less VMs.
+          $ortVersion = $env:ORT_VERSION
+          $ortDir = ".tmp\ort-official"
+          $ortZip = "$ortDir\onnxruntime-win-x64-$ortVersion.zip"
+          $ortUrl = "https://github.com/microsoft/onnxruntime/releases/download/v$ortVersion/onnxruntime-win-x64-$ortVersion.zip"
+          New-Item -ItemType Directory -Force -Path $ortDir | Out-Null
+          curl.exe -L --fail --retry 5 --retry-all-errors --silent --show-error -o $ortZip $ortUrl
+          if ($LASTEXITCODE -ne 0) { throw "Không tải được ONNX Runtime $ortVersion cho Windows" }
+          $ortHash = (Get-FileHash $ortZip -Algorithm SHA256).Hash
+          if ($ortHash.ToLowerInvariant() -ne $env:ORT_WIN_X64_SHA256.ToLowerInvariant()) {
+            throw "SHA256 ONNX Runtime không khớp: $ortHash"
           }
-          foreach ($lib in $ortLibs) {
-            [System.IO.File]::Copy($lib.FullName, (Join-Path $folder $lib.Name), $true)
+          $ortExtract = "$ortDir\win"
+          if (Test-Path $ortExtract) { Remove-Item $ortExtract -Recurse -Force }
+          Expand-Archive -Path $ortZip -DestinationPath $ortExtract -Force
+          $ortRoot = "$ortExtract\onnxruntime-win-x64-$ortVersion"
+          foreach ($lib in @("onnxruntime.dll", "onnxruntime_providers_shared.dll")) {
+            $src = Join-Path "$ortRoot\lib" $lib
+            if (-not (Test-Path $src)) { throw "Thiếu $lib trong gói ONNX Runtime" }
+            Copy-Item $src (Join-Path $folder $lib) -Force
           }
+          $ortLic = "$folder\licenses\onnxruntime"
+          New-Item -ItemType Directory -Force -Path $ortLic | Out-Null
+          foreach ($doc in @("LICENSE", "ThirdPartyNotices.txt", "VERSION_NUMBER", "GIT_COMMIT_ID", "README.md", "Privacy.md")) {
+            $src = Join-Path $ortRoot $doc
+            if (Test-Path $src) { Copy-Item $src (Join-Path $ortLic $doc) -Force }
+          }
+          # App-local VC++ runtime DLLs imported by official onnxruntime.dll
+          # (lets the package run on clean Windows installs without the VC redist).
+          foreach ($dll in @("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll")) {
+            $src = Join-Path "$env:SystemRoot\System32" $dll
+            if (-not (Test-Path $src)) { throw "Thiếu $dll trong System32 để đóng gói VC++ runtime" }
+            Copy-Item $src (Join-Path $folder $dll) -Force
+          }
+          $vcLic = "$folder\licenses\vc_runtime"
+          New-Item -ItemType Directory -Force -Path $vcLic | Out-Null
+          "Microsoft Visual C++ Redistributable runtime DLLs (app-local deployment).`r`nLicense: https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files" | Set-Content -Path "$vcLic\NOTICE.txt" -Encoding UTF8
 
           # Bundle static FFmpeg + FFprobe so export/import works out of the box.
           $ffDir = "$toolsDir\ffmpeg"
@@ -205,7 +241,7 @@ jobs:
             "- Bản portable: ``$zip`` ($mb MB)" >> $env:GITHUB_STEP_SUMMARY
           }
           "- Bộ cài NSIS cài theo người dùng vào ``%LOCALAPPDATA%\Programs\QCut Studio`` (không cần quyền admin)." >> $env:GITHUB_STEP_SUMMARY
-          "- Thư viện (``assets/``, ``public/``), công cụ (``tools/``: Piper + giọng, RapidOCR + từ điển, VAD Silero, FFmpeg/FFprobe) được đặt cùng cấp với ``qcut-studio.exe``. ONNX Runtime được liên kết tĩnh; ``DirectML.dll`` đặt cạnh exe." >> $env:GITHUB_STEP_SUMMARY
+          "- Thư viện (``assets/``, ``public/``), công cụ (``tools/``: Piper + giọng, RapidOCR + từ điển, VAD Silero, FFmpeg/FFprobe) được đặt cùng cấp với ``qcut-studio.exe``. ONNX Runtime động chính thức (bản CPU-only mặc định: ``onnxruntime.dll`` + ``onnxruntime_providers_shared.dll``) và VC++ runtime app-local đặt cạnh exe; có thể thêm thư mục ``onnxruntime-gpu/`` để bật GPU." >> $env:GITHUB_STEP_SUMMARY
           "- Chỉ model Whisper (GGML) được tải trong ứng dụng." >> $env:GITHUB_STEP_SUMMARY
           "- Không có cửa sổ console/PowerShell; icon đã nhúng vào exe." >> $env:GITHUB_STEP_SUMMARY
 
@@ -270,7 +306,24 @@ jobs:
             "tools/models/vad/ggml-silero-v5.1.2.bin"; do
             test -f "dist/${NAME}/${need}" || { echo "Thiếu ${need}"; exit 1; }
           done
-          # ONNX Runtime is statically linked (libonnxruntime.a), no shared library to copy.
+          # Official Microsoft ONNX Runtime dynamic library (CPU-only default;
+          # one shared library is loaded at runtime from next to the binary).
+          ORT_DIR=".tmp/ort-official"
+          ORT_TGZ="$ORT_DIR/onnxruntime-linux-x64-${ORT_VERSION}.tgz"
+          mkdir -p "$ORT_DIR"
+          curl -fsSL --retry 5 --retry-all-errors -o "$ORT_TGZ" "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-x64-${ORT_VERSION}.tgz"
+          echo "${ORT_LINUX_X64_SHA256}  ${ORT_TGZ}" | sha256sum -c -
+          rm -rf "$ORT_DIR/linux"
+          mkdir -p "$ORT_DIR/linux"
+          tar -xzf "$ORT_TGZ" -C "$ORT_DIR/linux"
+          ORT_ROOT="$ORT_DIR/linux/onnxruntime-linux-x64-${ORT_VERSION}"
+          cp -L "$ORT_ROOT/lib/libonnxruntime.so" "dist/${NAME}/libonnxruntime.so"
+          cp "$ORT_ROOT/lib/libonnxruntime_providers_shared.so" "dist/${NAME}/libonnxruntime_providers_shared.so"
+          mkdir -p "dist/${NAME}/licenses/onnxruntime"
+          for doc in LICENSE ThirdPartyNotices.txt VERSION_NUMBER GIT_COMMIT_ID README.md Privacy.md; do
+            if [ -f "$ORT_ROOT/$doc" ]; then cp "$ORT_ROOT/$doc" "dist/${NAME}/licenses/onnxruntime/$doc"; fi
+          done
+          test -s "dist/${NAME}/libonnxruntime.so"
           # Bundle static FFmpeg + FFprobe so export/import works out of the box.
           mkdir -p "dist/${NAME}/tools/ffmpeg"
           curl -fsSL --retry 5 --retry-all-errors -o "dist/${NAME}/tools/ffmpeg/ffmpeg" "${FFMPEG_STATIC_BASE}/ffmpeg-linux-x64"
@@ -343,7 +396,27 @@ jobs:
             "tools/models/vad/ggml-silero-v5.1.2.bin"; do
             test -f "dist/${NAME}/${need}" || { echo "Thiếu ${need}"; exit 1; }
           done
-          # ONNX Runtime is statically linked (libonnxruntime.a), no shared library to copy.
+          # Official Microsoft ONNX Runtime dynamic library. v1.31.0 only ships
+          # a macOS arm64 archive, so the runner must be arm64.
+          if [ "$ARCH" != "arm64" ]; then
+            echo "ONNX Runtime ${ORT_VERSION} chính thức chỉ có bản macOS arm64; cần runner macos arm64 (hiện tại: ${ARCH})"
+            exit 1
+          fi
+          ORT_DIR=".tmp/ort-official"
+          ORT_TGZ="$ORT_DIR/onnxruntime-osx-arm64-${ORT_VERSION}.tgz"
+          mkdir -p "$ORT_DIR"
+          curl -fsSL --retry 5 --retry-all-errors -o "$ORT_TGZ" "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-osx-arm64-${ORT_VERSION}.tgz"
+          echo "${ORT_OSX_ARM64_SHA256}  ${ORT_TGZ}" | shasum -a 256 -c -
+          rm -rf "$ORT_DIR/mac"
+          mkdir -p "$ORT_DIR/mac"
+          tar -xzf "$ORT_TGZ" -C "$ORT_DIR/mac"
+          ORT_ROOT="$ORT_DIR/mac/onnxruntime-osx-arm64-${ORT_VERSION}"
+          cp "$ORT_ROOT/lib/libonnxruntime.dylib" "dist/${NAME}/libonnxruntime.dylib"
+          mkdir -p "dist/${NAME}/licenses/onnxruntime"
+          for doc in LICENSE ThirdPartyNotices.txt VERSION_NUMBER GIT_COMMIT_ID README.md Privacy.md; do
+            if [ -f "$ORT_ROOT/$doc" ]; then cp "$ORT_ROOT/$doc" "dist/${NAME}/licenses/onnxruntime/$doc"; fi
+          done
+          test -s "dist/${NAME}/libonnxruntime.dylib"
           # Bundle static FFmpeg + FFprobe so export/import works out of the box.
           if [ "$ARCH" = "arm64" ]; then FF_ARCH="darwin-arm64"; else FF_ARCH="darwin-x64"; fi
           mkdir -p "dist/${NAME}/tools/ffmpeg"

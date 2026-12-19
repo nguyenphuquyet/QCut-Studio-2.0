@@ -1,15 +1,16 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use image::RgbImage;
 use rapidocr_core::config::{
-    DetConfig, InferenceOptions, LimitType, PipelineConfig, RapidOcrConfig, RecConfig,
+    DetConfig, ExecutionProvider, InferenceOptions, LimitType, PipelineConfig, RapidOcrConfig,
+    RecConfig,
 };
 use rapidocr_core::types::OcrOutput;
-use rapidocr_core::{is_cancelled_error, OcrCancellationToken, RapidOcr};
+use rapidocr_core::{is_cancelled_error, OcrCancellationToken, OcrRuntime, RapidOcr};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::db::Db;
@@ -45,11 +46,263 @@ fn language_models(language: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
-fn build_engine(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OcrDeviceMode {
+    Cpu,
+    Gpu,
+    Auto,
+}
+
+fn device_mode(device: &str) -> OcrDeviceMode {
+    let value = device.trim().to_ascii_lowercase();
+    if value.is_empty() || value == "cpu" {
+        OcrDeviceMode::Cpu
+    } else if value == "auto" {
+        OcrDeviceMode::Auto
+    } else {
+        OcrDeviceMode::Gpu
+    }
+}
+
+/// Official ONNX Runtime shared-library name for the current platform.
+fn ort_library_name() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "onnxruntime.dll"
+    } else if cfg!(target_os = "macos") {
+        "libonnxruntime.dylib"
+    } else {
+        "libonnxruntime.so"
+    }
+}
+
+fn exe_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()?
+        .parent()
+        .map(Path::to_path_buf)
+}
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Accepts a directory with the library directly inside or under `lib/`,
+/// matching both the packaged app layout and extracted official archives.
+fn library_in_dir(dir: &Path) -> Option<PathBuf> {
+    let name = ort_library_name();
+    [dir.join(name), dir.join("lib").join(name)]
+        .into_iter()
+        .find(|path| path.is_file())
+}
+
+fn resolve_configured_cpu_library() -> Option<PathBuf> {
+    if let Some(path) = env_path("QCUT_ORT_LIB") {
+        return path.is_file().then_some(path);
+    }
+    if let Some(path) = env_path("ORT_DYLIB_PATH") {
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let path = exe_dir()?.join(ort_library_name());
+    path.is_file().then_some(path)
+}
+
+/// Optional GPU-capable runtime provided next to the app (`onnxruntime-gpu/`)
+/// or through QCUT_ORT_GPU_LIB / QCUT_ORT_GPU_DIR. Never required for CPU use.
+fn resolve_optional_gpu_library() -> Option<PathBuf> {
+    if let Some(path) = env_path("QCUT_ORT_GPU_LIB") {
+        return path.is_file().then_some(path);
+    }
+    if let Some(dir) = env_path("QCUT_ORT_GPU_DIR") {
+        if let Some(path) = library_in_dir(&dir) {
+            return Some(path);
+        }
+    }
+    if let Some(dir) = exe_dir() {
+        if let Some(path) = library_in_dir(&dir.join("onnxruntime-gpu")) {
+            return Some(path);
+        }
+    }
+    // An explicit QCUT_ORT_LIB overrides runtime discovery, so only fall back
+    // to ORT_DYLIB_PATH here when no explicit QCut override is set.
+    if env_path("QCUT_ORT_LIB").is_none() {
+        if let Some(path) = env_path("ORT_DYLIB_PATH") {
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+#[derive(Clone)]
+struct LoadedOrtRuntime {
+    path: PathBuf,
+    runtime: OcrRuntime,
+}
+
+static ORT_RUNTIME: OnceLock<Mutex<Option<LoadedOrtRuntime>>> = OnceLock::new();
+
+fn runtime_slot() -> &'static Mutex<Option<LoadedOrtRuntime>> {
+    ORT_RUNTIME.get_or_init(|| Mutex::new(None))
+}
+
+fn loaded_runtime() -> Option<LoadedOrtRuntime> {
+    runtime_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+fn load_runtime_from(path: &Path) -> Result<LoadedOrtRuntime, String> {
+    let canonical = std::fs::canonicalize(path).map_err(|e| {
+        format!(
+            "Không tìm thấy thư viện ONNX Runtime {}: {}",
+            path.display(),
+            e
+        )
+    })?;
+    let mut slot = runtime_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(existing) = slot.as_ref() {
+        if existing.path == canonical {
+            return Ok(existing.clone());
+        }
+        return Err(format!(
+            "ONNX Runtime đã được nạp từ {}; chỉ có thể dùng một thư viện mỗi tiến trình (yêu cầu {}).",
+            existing.path.display(),
+            canonical.display()
+        ));
+    }
+    let runtime = OcrRuntime::load_from(&canonical)
+        .map_err(|e| format!("Không thể nạp ONNX Runtime từ {}: {}", canonical.display(), e))?;
+    let loaded = LoadedOrtRuntime {
+        path: canonical,
+        runtime,
+    };
+    *slot = Some(loaded.clone());
+    Ok(loaded)
+}
+
+/// Selects the process-wide ONNX Runtime shared library.
+///
+/// The bundled official CPU-only runtime is used by default. If an optional
+/// GPU-capable runtime is placed in `<exe dir>/onnxruntime-gpu` (or provided
+/// through QCUT_ORT_GPU_LIB / QCUT_ORT_GPU_DIR), it is loaded first so the same
+/// process can switch between CPU and GPU execution providers per OCR job.
+fn ensure_runtime() -> Result<LoadedOrtRuntime, String> {
+    if let Some(runtime) = loaded_runtime() {
+        return Ok(runtime);
+    }
+    let mut errors: Vec<String> = Vec::new();
+    let gpu = resolve_optional_gpu_library();
+    if let Some(path) = &gpu {
+        match load_runtime_from(path) {
+            Ok(runtime) => return Ok(runtime),
+            Err(error) => {
+                eprintln!("[OCR] Không nạp được ONNX Runtime GPU: {}", error);
+                errors.push(error);
+            }
+        }
+    }
+    if let Some(path) = resolve_configured_cpu_library() {
+        if gpu.as_ref().map(|candidate| candidate != &path).unwrap_or(true) {
+            match load_runtime_from(&path) {
+                Ok(runtime) => return Ok(runtime),
+                Err(error) => errors.push(error),
+            }
+        }
+    }
+    if errors.is_empty() {
+        let expected = exe_dir()
+            .map(|dir| dir.join(ort_library_name()).display().to_string())
+            .unwrap_or_else(|| ort_library_name().to_string());
+        return Err(format!(
+            "Thiếu thư viện ONNX Runtime động ({}). Hãy cài lại ứng dụng hoặc đặt QCUT_ORT_LIB.",
+            expected
+        ));
+    }
+    Err(format!(
+        "Không thể nạp ONNX Runtime: {}",
+        errors.join(" | ")
+    ))
+}
+
+/// Checks that the dynamic ONNX Runtime can be loaded and reports the
+/// execution providers it exposes. Used by Settings → Tools diagnostics.
+pub fn runtime_status() -> Result<String, String> {
+    let runtime = ensure_runtime()?;
+    let mut providers = Vec::new();
+    for (label, provider) in [
+        ("CPU", ExecutionProvider::Cpu),
+        ("CUDA", ExecutionProvider::Cuda),
+        ("DirectML", ExecutionProvider::DirectMl),
+        ("CoreML", ExecutionProvider::CoreMl),
+        ("ROCm", ExecutionProvider::Rocm),
+        ("TensorRT", ExecutionProvider::TensorRt),
+    ] {
+        if provider == ExecutionProvider::Cpu || provider.is_available() {
+            providers.push(label);
+        }
+    }
+    Ok(format!(
+        "Thư viện động: {} · Execution Provider: {}",
+        runtime.path.display(),
+        providers.join(", ")
+    ))
+}
+
+fn gpu_provider_candidates(device: &str) -> Vec<ExecutionProvider> {
+    let value = device.trim().to_ascii_lowercase();
+    let mut providers = Vec::new();
+    if value.contains("cuda") {
+        providers.push(ExecutionProvider::Cuda);
+    } else if value.contains("directml") || value == "dml" {
+        providers.push(ExecutionProvider::DirectMl);
+    } else if value.contains("coreml") || value.contains("metal") {
+        providers.push(ExecutionProvider::CoreMl);
+    } else if value.contains("rocm") {
+        providers.push(ExecutionProvider::Rocm);
+    } else if value.contains("tensorrt") || value == "trt" {
+        providers.push(ExecutionProvider::TensorRt);
+    } else {
+        #[cfg(target_os = "macos")]
+        providers.push(ExecutionProvider::CoreMl);
+        #[cfg(target_os = "windows")]
+        {
+            providers.push(ExecutionProvider::Cuda);
+            providers.push(ExecutionProvider::DirectMl);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            providers.push(ExecutionProvider::Cuda);
+            providers.push(ExecutionProvider::Rocm);
+        }
+    }
+    providers
+}
+
+fn provider_label(provider: ExecutionProvider) -> &'static str {
+    match provider {
+        ExecutionProvider::Cpu => "CPU",
+        ExecutionProvider::DirectMl => "DirectML",
+        ExecutionProvider::Cuda => "CUDA",
+        ExecutionProvider::CoreMl => "CoreML",
+        ExecutionProvider::Rocm => "ROCm",
+        ExecutionProvider::TensorRt => "TensorRT",
+        _ => "GPU",
+    }
+}
+
+fn build_base_config(
     models_dir: &Path,
     language: &str,
     confidence: f64,
-) -> Result<RapidOcr, String> {
+) -> Result<RapidOcrConfig, String> {
     let Some((rec_name, dict_name)) = language_models(language) else {
         return Err(format!("Ngôn ngữ OCR không hợp lệ: {}", language));
     };
@@ -76,17 +329,76 @@ fn build_engine(
     let rec = RecConfig::new(rec_path, dict_path, [3, 48, 320], 6);
     let mut cfg = RapidOcrConfig::new(Some(det), None, Some(rec));
     cfg.text_score = confidence as f32;
-    cfg = cfg.with_pipeline(PipelineConfig::without_cls());
+    Ok(cfg.with_pipeline(PipelineConfig::without_cls()))
+}
+
+fn build_engine_for_provider(
+    base: &RapidOcrConfig,
+    runtime: &OcrRuntime,
+    provider: ExecutionProvider,
+) -> Result<RapidOcr, String> {
     let cores = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
     let intra = cores.min(4).max(1);
-    cfg = cfg.with_inference_options(
+    let cfg = base.clone().with_inference_options(
         InferenceOptions::new()
             .with_intra_threads(intra)
-            .with_inter_threads(1),
+            .with_inter_threads(1)
+            .with_execution_provider(provider),
     );
-    RapidOcr::new(cfg).map_err(|e| format!("RapidOCR: {}", e))
+    RapidOcr::new_with_runtime(cfg, runtime)
+        .map_err(|e| format!("RapidOCR ({}): {}", provider_label(provider), e))
+}
+
+fn build_engine(
+    models_dir: &Path,
+    language: &str,
+    confidence: f64,
+    device: &str,
+) -> Result<RapidOcr, String> {
+    let base = build_base_config(models_dir, language, confidence)?;
+    let runtime = ensure_runtime()?;
+    let mode = device_mode(device);
+    let mut gpu_errors: Vec<String> = Vec::new();
+    if mode != OcrDeviceMode::Cpu {
+        for provider in gpu_provider_candidates(device) {
+            if !provider.is_available() {
+                continue;
+            }
+            match build_engine_for_provider(&base, &runtime.runtime, provider) {
+                Ok(engine) => {
+                    eprintln!(
+                        "[OCR] Dùng {} từ {}",
+                        provider_label(provider),
+                        runtime.path.display()
+                    );
+                    return Ok(engine);
+                }
+                Err(error) => {
+                    eprintln!(
+                        "[OCR] {} không khả dụng, chuyển CPU: {}",
+                        provider_label(provider),
+                        error
+                    );
+                    gpu_errors.push(error);
+                }
+            }
+        }
+        if mode == OcrDeviceMode::Gpu && gpu_errors.is_empty() {
+            eprintln!(
+                "[OCR] Không tìm thấy GPU execution provider trong {}; dùng CPU.",
+                runtime.path.display()
+            );
+        }
+    }
+    build_engine_for_provider(&base, &runtime.runtime, ExecutionProvider::Cpu).map_err(|error| {
+        if gpu_errors.is_empty() {
+            error
+        } else {
+            format!("{} | GPU: {}", error, gpu_errors.join(" | "))
+        }
+    })
 }
 
 struct LineEntry {
@@ -491,6 +803,7 @@ pub fn recognize(
     ffmpeg: &str,
     models_dir: &Path,
     language: &str,
+    device: &str,
     fps: f64,
     confidence: f64,
     duration: f64,
@@ -549,7 +862,7 @@ pub fn recognize(
     let out_w = out_w as u32;
     let out_h = out_h as u32;
 
-    let mut engine = build_engine(models_dir, language, confidence)?;
+    let mut engine = build_engine(models_dir, language, confidence, device)?;
 
     let cancel_token = OcrCancellationToken::new();
     let cancelled = Arc::new(AtomicBool::new(false));

@@ -669,6 +669,12 @@ fn recognize_ocr(db: &Arc<Db>, job: &Job, p: &Project, ocr: &OcrSettings) -> Res
     let outcome: Result<(), String> = (|| {
         if !finished {
             let models = tools_root().join("models").join("rapidocr");
+            let device = if ocr.device.trim().is_empty() {
+                settings.rapid_ocr_device.trim()
+            } else {
+                ocr.device.trim()
+            };
+            let device = if device.is_empty() { "cpu" } else { device };
             let mut on_event_job = job.clone();
             let run_result = {
                 let mut on_event = |event: crate::ocr::OcrEvent| match event {
@@ -730,6 +736,7 @@ fn recognize_ocr(db: &Arc<Db>, job: &Job, p: &Project, ocr: &OcrSettings) -> Res
                     &settings.ffmpeg,
                     &models,
                     &ocr.language,
+                    device,
                     ocr.sample_fps,
                     ocr.confidence,
                     duration,

@@ -2078,6 +2078,15 @@ impl App {
                     combo_pairs(ui, "ocr_lang", &mut lang, &OCR_LANGS);
                     p.ocr.language = lang;
                 });
+                field(ui, "Thiết bị OCR", |ui| {
+                    combo_pairs(ui, "ocr_device", &mut p.ocr.device, &OCR_DEVICE_OPTIONS);
+                });
+                note(
+                    ui,
+                    "Mặc định CPU-only để chạy được trên mọi CPU (kể cả CPU cũ thiếu AVX2/BMI2) và VM không GPU. Chọn GPU chỉ có tác dụng khi có thư viện ONNX Runtime GPU trong thư mục onnxruntime-gpu cạnh exe (hoặc QCUT_ORT_GPU_DIR/QCUT_ORT_GPU_LIB); nếu không khả dụng sẽ tự quay về CPU.",
+                    theme::muted(),
+                    12.0,
+                );
                 num_field(ui, "Mẫu / giây (fps)", &mut p.ocr.sample_fps, 1.0, 12.0, 1.0);
                 field(ui, "Độ tin cậy tối thiểu", |ui| {
                     ui.add(Slider::new(&mut p.ocr.confidence, 0.1..=1.0).fixed_decimals(2));

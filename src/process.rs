@@ -798,6 +798,7 @@ pub fn dependencies(_db: &Db, s: &Settings) -> Value {
                 ));
             }
         }
+        crate::ocr::runtime_status().map_err(|e| format!("ONNX Runtime động: {}", e))?;
         Ok(())
     });
     let piper = check_result(|| {

@@ -380,7 +380,8 @@ pub struct OcrSettings {
 impl Default for OcrSettings {
     fn default() -> Self {
         Self {
-            device: "cpu".into(),
+            // Empty inherits Settings.rapid_ocr_device (CPU by default).
+            device: String::new(),
             language: "zh".into(),
             sample_fps: 4.0,
             confidence: 0.65,
@@ -1187,6 +1188,30 @@ pub const OCR_LANGS: [(&str, &str); 8] = [
     ("fr", "Français"),
     ("de", "Deutsch"),
     ("es", "Español"),
+];
+/// Project-level OCR device selection. Empty value inherits the global
+/// `Settings.rapid_ocr_device` (CPU by default).
+pub const OCR_DEVICE_OPTIONS: [(&str, &str); 9] = [
+    ("", "Theo cài đặt chung"),
+    ("cpu", "CPU (tương thích mọi phần cứng)"),
+    ("auto", "Tự động (GPU nếu có, không thì CPU)"),
+    ("gpu", "GPU (tự dò, lỗi thì CPU)"),
+    ("cuda", "CUDA (NVIDIA)"),
+    ("directml", "DirectML (Windows)"),
+    ("coreml", "CoreML (macOS)"),
+    ("rocm", "ROCm (AMD, Linux)"),
+    ("tensorrt", "TensorRT (NVIDIA)"),
+];
+/// Global default OCR device, used when a project does not override it.
+pub const GLOBAL_OCR_DEVICE_OPTIONS: [(&str, &str); 8] = [
+    ("cpu", "CPU (mặc định, tương thích mọi phần cứng)"),
+    ("auto", "Tự động (GPU nếu có, không thì CPU)"),
+    ("gpu", "GPU (tự dò, lỗi thì CPU)"),
+    ("cuda", "CUDA (NVIDIA)"),
+    ("directml", "DirectML (Windows)"),
+    ("coreml", "CoreML (macOS)"),
+    ("rocm", "ROCm (AMD, Linux)"),
+    ("tensorrt", "TensorRT (NVIDIA)"),
 ];
 
 // ---------- settings ----------

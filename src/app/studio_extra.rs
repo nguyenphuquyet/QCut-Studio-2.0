@@ -2730,8 +2730,16 @@ impl App {
                 );
             });
             ui.checkbox(&mut self.settings.whisper_vad, "Dùng VAD Silero lọc khoảng lặng");
+            field(ui, "Thiết bị OCR mặc định", |ui| {
+                combo_pairs(
+                    ui,
+                    "settings_ocr_device",
+                    &mut self.settings.rapid_ocr_device,
+                    &GLOBAL_OCR_DEVICE_OPTIONS,
+                );
+            });
             ui.label(
-                RichText::new("Whisper.cpp và RapidOCR chạy native trên CPU (ONNX Runtime).")
+                RichText::new("Whisper.cpp chạy native trên CPU; RapidOCR dùng ONNX Runtime động, mặc định bản CPU-only tương thích mọi phần cứng. GPU khả dụng khi thư viện runtime GPU được đặt trong thư mục onnxruntime-gpu/ cạnh exe (hoặc QCUT_ORT_GPU_DIR/QCUT_ORT_GPU_LIB); nếu không khả dụng sẽ tự quay về CPU.")
                     .size(11.5)
                     .color(theme::muted()),
             );
@@ -2782,7 +2790,7 @@ impl App {
                     ("ffmpeg", "FFmpeg"),
                     ("ffprobe", "FFprobe"),
                     ("whisper", "Whisper (Whisper.cpp + model GGML)"),
-                    ("rapidocr", "RapidOCR + ONNX Runtime (CPU)"),
+                    ("rapidocr", "RapidOCR + ONNX Runtime động"),
                     ("piper", "Piper TTS + voice"),
                     ("local", "Kết nối AI (Base URL)"),
                 ] {

@@ -1,0 +1,111 @@
+# Vendored copy of `rapidocr-core` 0.3.1 (Apache-2.0, upstream:
+# https://github.com/White-NX/rapidocr-rs) with runtime-selectable execution
+# providers for QCut Studio. Original crate source is unchanged except for:
+# - execution provider feature flags (cuda, coreml, rocm, tensorrt, directml)
+# - `ExecutionProvider` variants and provider registration in config.rs/inference.rs
+# - `ExecutionProvider::is_available` helper
+[package]
+edition = "2021"
+rust-version = "1.92"
+name = "rapidocr-core"
+version = "0.3.1"
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "Rust ONNX OCR core for RapidOCR-style detection, optional classification, and recognition pipelines"
+readme = "README.md"
+keywords = [
+    "ocr",
+    "onnx",
+    "rapidocr",
+    "paddleocr",
+]
+categories = [
+    "computer-vision",
+    "multimedia::images",
+]
+license = "Apache-2.0"
+repository = "https://github.com/White-NX/rapidocr-rs"
+
+[features]
+default = [
+    "model-download",
+    "download-binaries",
+]
+cuda = ["ort/cuda"]
+coreml = ["ort/coreml"]
+directml = ["ort/directml"]
+download-binaries = [
+    "ort/download-binaries",
+    "ort/copy-dylibs",
+    "ort/tls-rustls",
+]
+load-dynamic = ["ort/load-dynamic"]
+model-download = [
+    "dep:fs2",
+    "dep:reqwest",
+]
+rocm = ["ort/rocm"]
+tensorrt = ["ort/tensorrt"]
+tokio = ["dep:tokio"]
+
+[lib]
+name = "rapidocr_core"
+path = "src/lib.rs"
+
+[dependencies.fs2]
+version = "0.4"
+optional = true
+
+[dependencies.image]
+version = "0.25"
+
+[dependencies.imageproc]
+version = "0.25"
+
+[dependencies.ndarray]
+version = "0.17"
+
+[dependencies.ort]
+version = "=2.0.0-rc.15"
+features = [
+    "std",
+    "ndarray",
+    "tracing",
+    "api-24",
+]
+default-features = false
+
+[dependencies.reqwest]
+version = "0.12"
+features = [
+    "blocking",
+    "rustls-tls",
+]
+optional = true
+default-features = false
+
+[dependencies.serde]
+version = "1"
+features = ["derive"]
+
+[dependencies.sha2]
+version = "0.10"
+
+[dependencies.thiserror]
+version = "2"
+
+[dependencies.tokio]
+version = "1"
+features = [
+    "rt",
+    "sync",
+    "time",
+]
+optional = true
+
+[dependencies.toml]
+version = "0.8"
