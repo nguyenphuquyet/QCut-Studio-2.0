@@ -213,9 +213,12 @@ fn main() {
         .pic(true);
 
     if cfg!(target_os = "windows") {
-        // /utf-8 is an MSVC/clang-cl flag; GNU/MinGW toolchains reject it.
+        // /utf-8 and /EHsc are MSVC/clang-cl flags; GNU/MinGW toolchains reject them.
+        // CMake is invoked with explicit CMAKE_CXX_FLAGS, overriding its default /EHsc,
+        // and clang-cl disables C++ exceptions unless /EHsc is passed.
         if target.contains("msvc") {
             config.cxxflag("/utf-8");
+            config.cxxflag("/EHsc");
         }
         println!("cargo:rustc-link-lib=advapi32");
     }
