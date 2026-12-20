@@ -9,6 +9,7 @@ mod icons;
 mod library;
 mod model;
 mod ocr;
+mod ocr_filter;
 mod preview;
 mod process;
 mod render;

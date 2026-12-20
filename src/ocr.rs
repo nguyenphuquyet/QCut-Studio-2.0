@@ -1,5 +1,5 @@
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -11,11 +11,13 @@ use rapidocr_core::config::{
 };
 use rapidocr_core::types::OcrOutput;
 use rapidocr_core::{is_cancelled_error, OcrCancellationToken, OcrRuntime, RapidOcr};
-use unicode_normalization::UnicodeNormalization;
 
 use crate::db::Db;
 use crate::model::OcrRegion;
-use crate::process::PipeProcess;
+use crate::ocr_filter::{
+    find_static_lines, subtitle_text, RawLine, StaticLine, SubtitleTracker, STATIC_MIN_SAMPLES,
+};
+use crate::process::{hidden_command, PipeProcess};
 
 pub enum OcrEvent {
     Progress(f64),
@@ -24,10 +26,6 @@ pub enum OcrEvent {
         end: f64,
         text: String,
     },
-}
-
-fn round3(value: f64) -> f64 {
-    (value * 1000.0).round() / 1000.0
 }
 
 fn language_models(language: &str) -> Option<(&'static str, &'static str)> {
@@ -401,309 +399,116 @@ fn build_engine(
     })
 }
 
-struct LineEntry {
-    min_x: f64,
-    min_y: f64,
-    max_y: f64,
-    text: String,
-}
-
-/// Group recognized lines into rows and average their confidence.
-fn recognized_lines(output: &OcrOutput, confidence: f64) -> (String, f64) {
-    let mut entries: Vec<LineEntry> = Vec::new();
-    let mut score_sum = 0.0f64;
-    let mut score_count: usize = 0;
-    for line in &output.lines {
-        let text = line.text.trim().to_string();
-        if text.is_empty() {
-            continue;
-        }
-        let score = line.score as f64;
-        if !score.is_finite() || score < confidence {
-            continue;
-        }
-        let mut min_x = f64::INFINITY;
-        let mut min_y = f64::INFINITY;
-        let mut max_y = f64::NEG_INFINITY;
-        for p in &line.bbox.points {
-            let x = p[0] as f64;
-            let y = p[1] as f64;
-            if x < min_x {
-                min_x = x;
-            }
-            if y < min_y {
-                min_y = y;
-            }
-            if y > max_y {
-                max_y = y;
-            }
-        }
-        score_sum += score;
-        score_count += 1;
-        entries.push(LineEntry {
-            min_x,
-            min_y,
-            max_y,
-            text,
-        });
-    }
-    entries.sort_by(|a, b| {
-        a.min_y
-            .total_cmp(&b.min_y)
-            .then_with(|| a.min_x.total_cmp(&b.min_x))
-    });
-    struct Row {
-        center: f64,
-        entries: Vec<LineEntry>,
-    }
-    let mut rows: Vec<Row> = Vec::new();
-    for entry in entries {
-        let center = (entry.min_y + entry.max_y) / 2.0;
-        let height = entry.max_y - entry.min_y;
-        if let Some(last) = rows.last_mut() {
-            if (center - last.center).abs() <= f64::max(4.0, height * 0.5) {
-                last.entries.push(entry);
-                continue;
-            }
-        }
-        rows.push(Row {
-            center,
-            entries: vec![entry],
-        });
-    }
-    let mut row_texts: Vec<String> = Vec::with_capacity(rows.len());
-    for mut row in rows {
-        row.entries
-            .sort_by(|a, b| a.min_x.total_cmp(&b.min_x));
-        let joined = row
-            .entries
-            .iter()
-            .map(|e| e.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
-        row_texts.push(joined);
-    }
-    let text = row_texts.join("\n");
-    let average = if score_count > 0 {
-        score_sum / score_count as f64
-    } else {
-        0.0
-    };
-    (text, average)
-}
-
-fn text_key(text: &str) -> String {
-    text.nfc().filter(|c| !c.is_whitespace()).collect()
-}
-
-/// Port of Python difflib.SequenceMatcher(None, a, b, autojunk=False).ratio().
-fn sequence_ratio(a: &[char], b: &[char]) -> f64 {
-    let la = a.len();
-    let lb = b.len();
-    if la == 0 && lb == 0 {
-        return 1.0;
-    }
-    let mut b2j: HashMap<char, Vec<usize>> = HashMap::new();
-    for (j, ch) in b.iter().enumerate() {
-        b2j.entry(*ch).or_default().push(j);
-    }
-    let find_longest = |alo: usize, ahi: usize, blo: usize, bhi: usize| -> (usize, usize, usize) {
-        let mut best_i = alo;
-        let mut best_j = blo;
-        let mut best_size = 0usize;
-        let mut j2len: HashMap<usize, usize> = HashMap::new();
-        for i in alo..ahi {
-            let mut new_j2len: HashMap<usize, usize> = HashMap::new();
-            if let Some(indices) = b2j.get(&a[i]) {
-                for &j in indices {
-                    if j < blo {
-                        continue;
-                    }
-                    if j >= bhi {
-                        break;
-                    }
-                    let k = if j > 0 {
-                        j2len.get(&(j - 1)).copied().unwrap_or(0) + 1
-                    } else {
-                        1
-                    };
-                    new_j2len.insert(j, k);
-                    if k > best_size {
-                        best_i = i + 1 - k;
-                        best_j = j + 1 - k;
-                        best_size = k;
-                    }
-                }
-            }
-            j2len = new_j2len;
-        }
-        while best_i > alo
-            && best_j > blo
-            && a[best_i - 1] == b[best_j - 1]
-        {
-            best_i -= 1;
-            best_j -= 1;
-            best_size += 1;
-        }
-        while best_i + best_size < ahi
-            && best_j + best_size < bhi
-            && a[best_i + best_size] == b[best_j + best_size]
-        {
-            best_size += 1;
-        }
-        (best_i, best_j, best_size)
-    };
-    let mut queue: Vec<(usize, usize, usize, usize)> = vec![(0, la, 0, lb)];
-    let mut blocks: Vec<(usize, usize, usize)> = Vec::new();
-    while let Some((alo, ahi, blo, bhi)) = queue.pop() {
-        let (i, j, k) = find_longest(alo, ahi, blo, bhi);
-        if k > 0 {
-            blocks.push((i, j, k));
-            if alo < i && blo < j {
-                queue.push((alo, i, blo, j));
-            }
-            if i + k < ahi && j + k < bhi {
-                queue.push((i + k, ahi, j + k, bhi));
-            }
-        }
-    }
-    blocks.sort();
-    let mut matches = 0usize;
-    let mut i1 = 0usize;
-    let mut j1 = 0usize;
-    let mut k1 = 0usize;
-    for (i2, j2, k2) in blocks {
-        if i1 + k1 == i2 && j1 + k1 == j2 {
-            k1 += k2;
-        } else {
-            if k1 > 0 {
-                matches += k1;
-            }
-            i1 = i2;
-            j1 = j2;
-            k1 = k2;
-        }
-    }
-    if k1 > 0 {
-        matches += k1;
-    }
-    (2.0 * matches as f64) / (la + lb) as f64
-}
-
-fn same_subtitle(left: &str, right: &str) -> bool {
-    let a = text_key(left);
-    let b = text_key(right);
-    if a == b {
-        return true;
-    }
-    let a_chars: Vec<char> = a.chars().collect();
-    let b_chars: Vec<char> = b.chars().collect();
-    if a_chars.len().min(b_chars.len()) < 20 {
-        return false;
-    }
-    let a_digits: Vec<char> = a_chars.iter().copied().filter(|c| c.is_numeric()).collect();
-    let b_digits: Vec<char> = b_chars.iter().copied().filter(|c| c.is_numeric()).collect();
-    if a_digits != b_digits {
-        return false;
-    }
-    sequence_ratio(&a_chars, &b_chars) >= 0.96
-}
-
-struct TrackerSegment {
-    start: f64,
-    end: f64,
-    text: String,
-}
-
-struct ActiveSubtitle {
-    start: f64,
-    last: f64,
-    text: String,
-    votes: Vec<(String, u64, f64)>,
-}
-
-struct SubtitleTracker {
-    interval: f64,
-    duration: f64,
-    active: Option<ActiveSubtitle>,
-    last_end: f64,
-}
-
-impl SubtitleTracker {
-    fn new(interval: f64, duration: f64) -> Self {
-        Self {
-            interval,
-            duration,
-            active: None,
-            last_end: 0.0,
-        }
-    }
-
-    fn observe(&mut self, timestamp: f64, text: &str, score: f64) -> Vec<TrackerSegment> {
-        let boundary = (timestamp - self.interval / 2.0).max(0.0);
-        let mut completed = Vec::new();
-        let should_finish = match &self.active {
-            Some(active) => text.is_empty() || !same_subtitle(&active.text, text),
-            None => false,
-        };
-        if should_finish {
-            if let Some(seg) = self.finish(Some(boundary)) {
-                completed.push(seg);
-            }
-        }
-        if !text.is_empty() {
-            if self.active.is_none() {
-                let start = self.last_end.max(boundary);
-                self.active = Some(ActiveSubtitle {
-                    start,
-                    last: timestamp,
-                    text: text.to_string(),
-                    votes: Vec::new(),
-                });
-            }
-            let active = self.active.as_mut().unwrap();
-            active.last = timestamp;
-            if let Some(v) = active.votes.iter_mut().find(|(candidate, _, _)| candidate == text) {
-                v.1 += 1;
-                if score > v.2 {
-                    v.2 = score;
-                }
-            } else {
-                active.votes.push((text.to_string(), 1, score.max(0.0)));
-            }
-            let mut best_text = active.votes[0].0.clone();
-            let mut best_count = active.votes[0].1;
-            let mut best_score = active.votes[0].2;
-            for (candidate, count, best) in active.votes.iter().skip(1) {
-                if *count > best_count || (*count == best_count && *best > best_score) {
-                    best_count = *count;
-                    best_score = *best;
-                    best_text = candidate.clone();
-                }
-            }
-            active.text = best_text;
-        }
-        completed
-    }
-
-    fn finish(&mut self, boundary: Option<f64>) -> Option<TrackerSegment> {
-        let active = self.active.take()?;
-        let mut end = (active.last + self.interval / 2.0).min(self.duration);
-        if let Some(b) = boundary {
-            end = end.min(b);
-        }
-        let start = round3(active.start);
-        let end = round3(end);
-        if end <= start {
-            return None;
-        }
-        self.last_end = end;
-        Some(TrackerSegment {
-            start,
-            end,
-            text: active.text,
+/// Chuyển kết quả RapidOCR sang kiểu trung gian để lọc (xem `ocr_filter`).
+fn to_raw_lines(output: &OcrOutput) -> Vec<RawLine> {
+    output
+        .lines
+        .iter()
+        .map(|line| RawLine {
+            text: line.text.clone(),
+            score: line.score as f64,
+            points: line
+                .bbox
+                .points
+                .iter()
+                .map(|p| [p[0] as f64, p[1] as f64])
+                .collect(),
         })
+        .collect()
+}
+
+/// OCR một frame đơn tại thời điểm `t` (giây) của vùng đã crop, để dò chữ cố định.
+#[allow(clippy::too_many_arguments)]
+fn grab_crop_frame(
+    ffmpeg: &str,
+    input: &Path,
+    t: f64,
+    crop: (i64, i64, i64, i64),
+    out: (u32, u32),
+) -> Option<RgbImage> {
+    let (crop_w, crop_h, left, top) = crop;
+    let mut vf = format!("crop={}:{}:{}:{}", crop_w, crop_h, left, top);
+    if crop_w > 1280 {
+        vf.push_str(&format!(",scale=1280:{}:flags=bilinear", out.1));
     }
+    let output = hidden_command(ffmpeg)
+        .args([
+            "-v",
+            "error",
+            "-nostdin",
+            "-noautorotate",
+            "-ss",
+            &format!("{:.3}", t.max(0.0)),
+            "-i",
+            &input.to_string_lossy(),
+            "-an",
+            "-sn",
+            "-dn",
+            "-frames:v",
+            "1",
+            "-vf",
+            &vf,
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "pipe:1",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if output.stdout.len() != out.0 as usize * out.1 as usize * 3 {
+        return None;
+    }
+    RgbImage::from_raw(out.0, out.1, output.stdout)
+}
+
+/// Lấy mẫu vài frame rải đều video để tìm chữ đứng yên suốt video (watermark, tên kênh, tiêu đề cố định).
+/// Lỗi OCR ở từng frame mẫu bị bỏ qua; chỉ lỗi "Đã hủy" mới trả về Err.
+#[allow(clippy::too_many_arguments)]
+fn detect_static_lines(
+    engine: &mut RapidOcr,
+    token: &OcrCancellationToken,
+    ffmpeg: &str,
+    input: &Path,
+    crop: (i64, i64, i64, i64),
+    out: (u32, u32),
+    duration: f64,
+    confidence: f64,
+    db: &Arc<Db>,
+    job_id: &str,
+    cancelled: &AtomicBool,
+) -> Result<Vec<StaticLine>, String> {
+    let n = ((duration / 6.0).floor() as usize).min(20);
+    if n < STATIC_MIN_SAMPLES {
+        return Ok(Vec::new());
+    }
+    let mut samples: Vec<Vec<RawLine>> = Vec::with_capacity(n);
+    for i in 0..n {
+        if cancelled.load(Ordering::SeqCst) || db.is_cancelled(job_id) {
+            return Err("Đã hủy".into());
+        }
+        let t = (i as f64 + 0.5) / n as f64 * duration;
+        let Some(image) = grab_crop_frame(ffmpeg, input, t, crop, out) else {
+            continue;
+        };
+        match engine.run_image_cancellable(&image, token) {
+            Ok(output) => samples.push(to_raw_lines(&output)),
+            Err(e) => {
+                if is_cancelled_error(&e) || token.is_cancelled() || cancelled.load(Ordering::SeqCst)
+                {
+                    return Err("Đã hủy".into());
+                }
+            }
+        }
+    }
+    Ok(find_static_lines(
+        &samples,
+        out.0 as f64,
+        out.1 as f64,
+        confidence,
+    ))
 }
 
 enum Flow {
@@ -724,6 +529,7 @@ struct OcrPipeline<'a> {
     out_w: u32,
     out_h: u32,
     confidence: f64,
+    statics: Vec<StaticLine>,
     pending: Vec<u8>,
     on_event: &'a mut dyn FnMut(OcrEvent),
     db: &'a Arc<Db>,
@@ -782,7 +588,13 @@ impl<'a> OcrPipeline<'a> {
                 return Err(format!("RapidOCR: {}", e));
             }
         };
-        let (text, score) = recognized_lines(&output, self.confidence);
+        let (text, score) = subtitle_text(
+            &to_raw_lines(&output),
+            self.out_w as f64,
+            self.out_h as f64,
+            self.confidence,
+            &self.statics,
+        );
         let completed = self.tracker.observe(timestamp, &text, score);
         for seg in completed {
             (self.on_event)(OcrEvent::Segment {
@@ -889,6 +701,24 @@ pub fn recognize(
         (on_event)(OcrEvent::Progress(
             ((start / duration) * 100.0).min(99.0),
         ));
+        // Dò chữ đứng yên suốt video (watermark, tên kênh, tiêu đề) để loại khỏi phụ đề.
+        let statics = match detect_static_lines(
+            &mut engine,
+            &cancel_token,
+            ffmpeg,
+            input,
+            (crop_w, crop_h, left, top),
+            (out_w, out_h),
+            duration,
+            confidence,
+            db,
+            job_id,
+            &cancelled,
+        ) {
+            Ok(list) => list,
+            Err(e) if e == "Đã hủy" => return Err(e),
+            Err(_) => Vec::new(),
+        };
         let interval = 1.0 / fps;
         let mut vf = format!(
             "fps=fps={}:round=up,crop={}:{}:{}:{}",
@@ -930,6 +760,7 @@ pub fn recognize(
             out_w,
             out_h,
             confidence,
+            statics,
             pending: Vec::new(),
             on_event,
             db,
