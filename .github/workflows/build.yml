@@ -91,9 +91,9 @@ jobs:
       - name: Verify clang-cl CPU backends
         shell: pwsh
         run: |
-          $out = Get-ChildItem "target\release\build" -Directory -Filter "whisper-rs-sys-*" |
-            ForEach-Object { Join-Path $_.FullName "out\build" } |
-            Where-Object { Test-Path $_ } |
+          $out = Get-ChildItem "target\release\build" -Recurse -Filter "CMakeCache.txt" -File |
+            Where-Object { $_.FullName -match "whisper-rs-sys" } |
+            ForEach-Object { $_.DirectoryName } |
             Select-Object -First 1
           if (-not $out) { throw "Không tìm thấy thư mục build CMake của whisper-rs-sys" }
           $cache = Join-Path $out "CMakeCache.txt"
