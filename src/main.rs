@@ -239,7 +239,7 @@ fn main() -> eframe::Result {
         // buttons. macOS uses the native title bar (native rounded corners,
         // shadow and traffic lights) so no square custom frame is drawn around
         // the window.
-        .with_decorations(!cfg!(target_os = "macos"))
+        .with_decorations(cfg!(target_os = "macos"))
         .with_resizable(true)
         .with_transparent(false)
         .with_title(WINDOW_TITLE);
