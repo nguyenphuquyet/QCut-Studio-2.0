@@ -639,7 +639,7 @@ export default function LandingPage({
                 QCut Studio
               </Text>
               <Text type="secondary" style={{ fontSize: 12 }}>
-                © 2026 QCut Studio · Máy chủ cập nhật Next.js trên Vercel
+                © 2026 QCut Studio
               </Text>
             </div>
           </Flex>
