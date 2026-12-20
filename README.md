@@ -1,4 +1,4 @@
-# QCut Studio 1.0.0 (Rust)
+# QCut Studio 1.0.1 (Rust)
 
 Ứng dụng dựng video, phụ đề, dịch, lồng tiếng và xuất bản viết hoàn toàn bằng **Rust + egui/eframe**, hỗ trợ Windows, Linux và macOS (Apple Silicon & Intel x86_64). Quét phụ đề cứng dùng **RapidOCR + ONNX Runtime** native. Nhận dạng giọng nói dùng **Python + faster-whisper (CTranslate2)**: bộ cài đóng gói sẵn `python-build-standalone` và `faster-whisper` trong `tools/python/`, không còn `whisper-rs` / `whisper.cpp` / `ggml` / LLVM.
 
@@ -113,11 +113,11 @@ Build thủ công trên Windows (sau khi đã chuẩn bị `dist\QCut-Studio` nh
 choco install wixtoolset -y --no-progress
 
 pwsh -NoProfile -File installer\build_msi.ps1 `
-  -Version 1.0.0 `
+  -Version 1.0.1 `
   -StageDir "dist\QCut-Studio" `
   -IconFile "public\logo.ico" `
   -LicenseFile "LICENSE" `
-  -Output "dist\QCut-Studio-1.0.0-win-x64.msi"
+  -Output "dist\QCut-Studio-1.0.1-win-x64.msi"
 ```
 
 Script tự sinh `AppFiles.wxs` từ cây `dist\QCut-Studio` (mỗi thư mục một component với GUID ổn định theo đường dẫn), tạo file RTF cho trang giấy phép từ `LICENSE`, rồi gọi `candle` + `light` (extension `WixUIExtension`). Bộ cài dùng `WixUI_InstallDir` với `WIXUI_INSTALLDIR=INSTALLDIR` để người dùng có thể đổi thư mục cài đặt.
