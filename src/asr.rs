@@ -557,18 +557,27 @@ fn run_whisper(
         #[cfg(target_arch = "x86_64")]
         {
             let mut missing: Vec<&str> = Vec::new();
+            if s.contains(" AVX = 1") && !is_x86_feature_detected!("avx") {
+                missing.push("AVX");
+            }
+            if s.contains(" F16C = 1") && !is_x86_feature_detected!("f16c") {
+                missing.push("F16C");
+            }
             if s.contains(" AVX2 = 1") && !is_x86_feature_detected!("avx2") {
                 missing.push("AVX2");
             }
             if s.contains(" FMA = 1") && !is_x86_feature_detected!("fma") {
                 missing.push("FMA");
             }
+            if s.contains(" BMI2 = 1") && !is_x86_feature_detected!("bmi2") {
+                missing.push("BMI2");
+            }
             if s.contains(" AVX512 = 1") && !is_x86_feature_detected!("avx512f") {
                 missing.push("AVX512");
             }
             if !missing.is_empty() {
                 return Err(format!(
-                    "Bản whisper.cpp trong app được build với {} nhưng CPU này không hỗ trợ. Cần build lại whisper-rs-sys với GGML_NATIVE=OFF và tắt các lệnh đó (chỉ giữ AVX/F16C).",
+                    "Bản whisper.cpp trong app được build với {} nhưng CPU này không hỗ trợ. Cần build lại whisper-rs-sys với cấu hình portable trong .cargo/config.toml (GGML_NATIVE=OFF, chỉ giữ AVX/F16C, tắt AVX2/FMA/BMI2/AVX512).",
                     missing.join("/")
                 ));
             }

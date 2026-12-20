@@ -75,7 +75,9 @@ jobs:
           Write-Host "QCut Studio version: $version ($version4)"
 
       - name: Build release
-        run: cargo build --release --locked
+        run: |
+          cargo clean -p whisper-rs-sys
+          cargo build --release --locked
 
       - name: Stage app and create portable zip
         id: package
@@ -279,7 +281,9 @@ jobs:
           workspaces: ". -> target"
 
       - name: Build release
-        run: cargo build --release --locked
+        run: |
+          cargo clean -p whisper-rs-sys
+          cargo build --release --locked
 
       - name: Package single archive
         id: package
@@ -368,7 +372,9 @@ jobs:
           workspaces: ". -> target"
 
       - name: Build release
-        run: cargo build --release --locked
+        run: |
+          cargo clean -p whisper-rs-sys
+          cargo build --release --locked
 
       - name: Package single archive
         id: package

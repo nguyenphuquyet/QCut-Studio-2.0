@@ -96,6 +96,8 @@ Workflow dùng `installer/windows.nsi` để tạo bộ cài NSIS Unicode giao d
 - Tạo lối tắt Desktop / Start Menu cho người dùng hiện tại (có thể bỏ chọn), mục Uninstall trong Windows và **giữ lại** dữ liệu người dùng trong `data\` khi gỡ cài đặt.
 - Bản portable `.zip` giữ nguyên cấu trúc thư mục trên và lưu dữ liệu trong `data\` cạnh exe.
 
+Lưu ý tương thích CPU (Whisper/ggml): `.cargo/config.toml` tắt `GGML_NATIVE` và giới hạn tập lệnh ở AVX + F16C (tắt AVX2/FMA/BMI2/AVX512) để bản build chạy được trên CPU đời cũ. Khi đổi cấu hình này cần build lại phần native: `cargo clean -p whisper-rs-sys` rồi `cargo build --release`. Whisper được liên kết tĩnh vào exe nên không cần thêm DLL `ggml*`.
+
 Build thủ công trên Windows (sau khi đã `cargo build --release`):
 
 ```powershell

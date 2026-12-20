@@ -1,0 +1,22 @@
+# Cấu hình build portable cho whisper.cpp / ggml (whisper-rs-sys 0.15.0).
+#
+# Mặc định ggml bật GGML_NATIVE=ON và biên dịch theo đúng CPU của máy build
+# (có thể đóng cứng AVX2/FMA/AVX512), gây crash "Illegal Instruction" trên CPU
+# đời cũ. whisper-rs-sys 0.15.0 chưa hỗ trợ GGML_BACKEND_DL/GGML_CPU_ALL_VARIANTS
+# (build.rs ép BUILD_SHARED_LIBS=OFF và link tĩnh ggml-cpu), nên dùng build
+# portable: chỉ yêu cầu tập lệnh AVX + F16C (tương thích rộng), tắt AVX2/FMA/BMI2/AVX512.
+[env]
+GGML_NATIVE = "OFF"
+GGML_BACKEND_DL = "OFF"
+GGML_CPU_ALL_VARIANTS = "OFF"
+GGML_SSE42 = "ON"
+GGML_AVX = "ON"
+GGML_F16C = "ON"
+GGML_FMA = "OFF"
+GGML_AVX2 = "OFF"
+GGML_BMI2 = "OFF"
+GGML_AVX_VNNI = "OFF"
+GGML_AVX512 = "OFF"
+GGML_AVX512_VBMI = "OFF"
+GGML_AVX512_VNNI = "OFF"
+GGML_AVX512_BF16 = "OFF"
