@@ -12,7 +12,7 @@ use unicode_normalization::UnicodeNormalization;
 /// Chữ nghiêng quá mức này (độ) coi là watermark / trang trí, không phải phụ đề.
 const MAX_TILT_DEG: f64 = 7.0;
 /// Chữ cố định phải xuất hiện ở ít nhất tỉ lệ này của các frame lấy mẫu.
-const STATIC_FRACTION: f64 = 0.5;
+const STATIC_FRACTION: f64 = 0.65;
 /// Sai lệch vị trí (tỉ lệ khung) tối đa khi coi hai dòng là cùng một chữ cố định.
 const STATIC_POS_TOL: f64 = 0.06;
 pub const STATIC_MIN_SAMPLES: usize = 5;
@@ -345,15 +345,17 @@ fn group_rows(mut boxes: Vec<LineBox>) -> Vec<Row> {
     rows
 }
 
-/// Chọn khối dòng là phụ đề: neo vào dòng dài nhất ưu tiên căn giữa, rồi mở rộng lên/xuống
-/// sang các dòng liền kề có cỡ chữ và căn lề tương tự. Mọi dòng còn lại bị bỏ.
-fn pick_block(rows: Vec<Row>, w: f64) -> Vec<Row> {
+/// Chọn khối dòng là phụ đề: neo vào dòng dài nhất ưu tiên căn giữa và nằm thấp (vùng phụ đề),
+/// rồi mở rộng lên/xuống sang các dòng liền kề có cỡ chữ và căn lề tương tự. Mọi dòng còn lại bị bỏ.
+fn pick_block(rows: Vec<Row>, w: f64, h: f64) -> Vec<Row> {
     if rows.len() <= 1 {
         return rows;
     }
     let weight = |r: &Row| -> f64 {
         let off = ((r.cx() / w) - 0.5).abs() * 2.0;
-        r.chars() as f64 * (1.2 - off).max(0.2)
+        let y = (r.cy / h).clamp(0.0, 1.0);
+        // Ưu tiên nhẹ dòng thấp hơn để tiêu đề ở phía trên không đè lên phụ đề thật.
+        r.chars() as f64 * (1.2 - off).max(0.2) * (0.65 + 0.55 * y)
     };
     let mut anchor = 0usize;
     let mut best = f64::NEG_INFINITY;
@@ -402,7 +404,7 @@ pub fn subtitle_text(
     if boxes.is_empty() {
         return (String::new(), 0.0);
     }
-    let block = pick_block(group_rows(boxes), w);
+    let block = pick_block(group_rows(boxes), w, h);
     let mut row_texts: Vec<String> = Vec::new();
     let (mut sum, mut n) = (0.0f64, 0usize);
     for row in &block {
@@ -789,5 +791,37 @@ mod tests {
         let out = run(&mut tr, &[(1.0, "第一句话在这里"), (2.0, "第一句话在这里"), (3.0, "第二句话在这里"), (4.0, "")]);
         assert_eq!(out.len(), 2, "{:?}", out);
         assert!((out[0].1 - 2.5).abs() < 1e-6 && (out[1].0 - 2.5).abs() < 1e-6, "{:?}", out);
+    }
+
+    #[test]
+    fn lower_row_beats_longer_top_title() {
+        let lines = vec![
+            // Tiêu đề dài hơn nhưng nằm cao, căn giữa.
+            line("欢迎订阅我的频道每天更新", 340.0, 60.0, 940.0, 104.0),
+            // Phụ đề ngắn hơn, nằm thấp.
+            line("今天天气真不错啊哈", 400.0, 560.0, 880.0, 604.0),
+        ];
+        let (t, _) = subtitle_text(&lines, 1280.0, 720.0, 0.65, &[]);
+        assert_eq!(t, "今天天气真不错啊哈");
+    }
+
+    #[test]
+    fn five_sample_static_needs_four_frames() {
+        let wm_a = |i: usize| line("频道名称ABC", 30.0, 20.0 + (i % 2) as f64, 300.0, 55.0);
+        let wm_b = |i: usize| line("关注我看更多", 900.0, 20.0 + (i % 2) as f64, 1150.0, 55.0);
+        let mut samples = Vec::new();
+        for i in 0..5 {
+            let mut f = Vec::new();
+            if i < 4 {
+                f.push(wm_a(i));
+            }
+            if i < 3 {
+                f.push(wm_b(i));
+            }
+            samples.push(f);
+        }
+        let statics = find_static_lines(&samples, 1280.0, 720.0, 0.65);
+        assert_eq!(statics.len(), 1, "{:?}", statics.iter().map(|s| &s.key).collect::<Vec<_>>());
+        assert_eq!(statics[0].key, text_key("频道名称ABC"));
     }
 }

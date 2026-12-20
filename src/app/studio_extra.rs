@@ -1,4 +1,5 @@
 use super::ui_shell as sh;
+use super::ui_shell::TextEditMenuExt;
 use super::*;
 use crate::icons::{Btn, Ic};
 
@@ -1240,9 +1241,9 @@ impl App {
             let l = &mut p.layers[idx];
             card(ui, "Thuộc tính lớp", |ui| {
                 field(ui, "Tên", |ui| {
-                    ui.add(
-                        TextEdit::singleline(&mut l.name).desired_width(f32::INFINITY),
-                    );
+                    TextEdit::singleline(&mut l.name)
+                        .desired_width(f32::INFINITY)
+                        .show_ctx(ui);
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 14.0;
@@ -1253,11 +1254,10 @@ impl App {
                 ui.add_space(4.0);
                 if l.kind == "text" {
                     ui.label(RichText::new("Nội dung chữ").size(12.0).color(theme::muted()));
-                    ui.add(
-                        TextEdit::multiline(&mut l.content)
-                            .desired_rows(3)
-                            .desired_width(f32::INFINITY),
-                    );
+                    TextEdit::multiline(&mut l.content)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY)
+                        .show_ctx_multiline(ui);
                 } else if l.kind == "subtitle" {
                     note(
                         ui,
@@ -1685,7 +1685,9 @@ impl App {
                 card(ui, &format!("Nhạc #{} · {}", i + 1, name), |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("Tên").color(theme::muted()));
-                        ui.add(TextEdit::singleline(&mut m.name).desired_width(220.0));
+                        TextEdit::singleline(&mut m.name)
+                            .desired_width(220.0)
+                            .show_ctx(ui);
                         ui.label(
                             RichText::new(format!("Tệp: {}", m.asset))
                                 .size(12.0)
@@ -2490,8 +2492,8 @@ impl App {
             ui.add_space(10.0);
             settings_grid(ui, "settings_provider_default_grid", |ui| {
                 settings_label(ui, "Provider");
-                ui.horizontal_wrapped(|ui| {
-                    let spacing = ui.spacing().item_spacing.x;
+                {
+                    let spacing = ui.spacing().item_spacing.x.max(8.0);
                     let avail = ui.available_width();
                     let btn_text = "Áp dụng URL/Model";
                     let btn_font = theme::font(13.0);
@@ -2501,47 +2503,67 @@ impl App {
                         .size()
                         .x
                         + 2.0 * ui.spacing().button_padding.x
-                        + 2.0;
-                    let min_combo = 120.0_f32.min(avail);
-                    let combo_w = if avail >= btn_w + spacing + min_combo {
-                        (avail - btn_w - spacing).max(min_combo)
-                    } else {
+                        + 8.0;
+                    let min_combo = 140.0_f32;
+                    // Keep combo + button on one non-wrapping row so the button
+                    // never wraps and overlaps the next form row; stack them
+                    // with explicit spacing when the column is too narrow.
+                    let stack = avail < btn_w + spacing + min_combo;
+                    let combo_w = if stack {
                         avail
+                    } else {
+                        (avail - btn_w - spacing - 4.0).max(min_combo)
                     };
-                    settings_combo(
-                        ui,
-                        "set_provider",
-                        &mut self.settings.provider,
-                        &SETTINGS_PROVIDER_OPTIONS,
-                        combo_w,
-                    );
-                    if ui
-                        .add_enabled(can_apply, egui::Button::new(btn_text))
-                        .clicked()
-                    {
+                    let mut apply_clicked = false;
+                    if stack {
+                        settings_combo(
+                            ui,
+                            "set_provider",
+                            &mut self.settings.provider,
+                            &SETTINGS_PROVIDER_OPTIONS,
+                            combo_w,
+                        );
+                        ui.add_space(8.0);
+                        apply_clicked = ui
+                            .add_enabled(can_apply, egui::Button::new(btn_text))
+                            .clicked();
+                    } else {
+                        ui.horizontal(|ui| {
+                            settings_combo(
+                                ui,
+                                "set_provider",
+                                &mut self.settings.provider,
+                                &SETTINGS_PROVIDER_OPTIONS,
+                                combo_w,
+                            );
+                            ui.add_space(4.0);
+                            apply_clicked = ui
+                                .add_enabled(can_apply, egui::Button::new(btn_text))
+                                .clicked();
+                        });
+                    }
+                    if apply_clicked {
                         if let Some((_, url, model)) = preset {
                             self.settings.base_url = url.to_string();
                             self.settings.model = model.to_string();
                         }
                     }
-                });
+                }
                 ui.end_row();
 
                 settings_label(ui, "Base URL");
-                ui.add(
-                    TextEdit::singleline(&mut self.settings.base_url)
-                        .desired_width(f32::INFINITY),
-                );
+                TextEdit::singleline(&mut self.settings.base_url)
+                    .desired_width(f32::INFINITY)
+                    .show_ctx(ui);
                 ui.end_row();
 
                 settings_label(ui, "API key");
                 ui.vertical(|ui| {
-                    ui.add(
-                        TextEdit::singleline(&mut self.api_key_input)
-                            .password(true)
-                            .desired_width(f32::INFINITY)
-                            .hint_text("Bỏ trống nếu không dùng (ví dụ Ollama local)"),
-                    );
+                    TextEdit::singleline(&mut self.api_key_input)
+                        .password(true)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Bỏ trống nếu không dùng (ví dụ Ollama local)")
+                        .show_ctx_secret(ui);
                     settings_note(
                         ui,
                         &format!(
@@ -2557,10 +2579,9 @@ impl App {
                 ui.end_row();
 
                 settings_label(ui, "Model");
-                ui.add(
-                    TextEdit::singleline(&mut self.settings.model)
-                        .desired_width(f32::INFINITY),
-                );
+                TextEdit::singleline(&mut self.settings.model)
+                    .desired_width(f32::INFINITY)
+                    .show_ctx(ui);
                 ui.end_row();
 
                 settings_label(ui, "Batch size");
@@ -2629,9 +2650,9 @@ impl App {
                     ui.add_space(6.0);
                     settings_grid(ui, "settings_provider_cfg_grid", |ui| {
                         settings_label(ui, "Tên");
-                        ui.add(
-                            TextEdit::singleline(&mut cfg.name).desired_width(f32::INFINITY),
-                        );
+                        TextEdit::singleline(&mut cfg.name)
+                            .desired_width(f32::INFINITY)
+                            .show_ctx(ui);
                         ui.end_row();
 
                         settings_label(ui, "Loại");
@@ -2646,16 +2667,15 @@ impl App {
                         ui.end_row();
 
                         settings_label(ui, "Base URL");
-                        ui.add(
-                            TextEdit::singleline(&mut cfg.base_url)
-                                .desired_width(f32::INFINITY),
-                        );
+                        TextEdit::singleline(&mut cfg.base_url)
+                            .desired_width(f32::INFINITY)
+                            .show_ctx(ui);
                         ui.end_row();
 
                         settings_label(ui, "Model");
-                        ui.add(
-                            TextEdit::singleline(&mut cfg.model).desired_width(f32::INFINITY),
-                        );
+                        TextEdit::singleline(&mut cfg.model)
+                            .desired_width(f32::INFINITY)
+                            .show_ctx(ui);
                         ui.end_row();
 
                         settings_label(ui, "API key");
@@ -2742,9 +2762,9 @@ impl App {
     fn settings_tools_ui(&mut self, ui: &mut Ui) {
         card(ui, "Đường dẫn công cụ", |ui| {
             field(ui, "Model faster-whisper", |ui| {
-                ui.add(
-                    TextEdit::singleline(&mut self.settings.whisper_model).desired_width(520.0),
-                );
+                TextEdit::singleline(&mut self.settings.whisper_model)
+                    .desired_width(520.0)
+                    .show_ctx(ui);
             });
             ui.checkbox(
                 &mut self.settings.whisper_vad,
@@ -2775,23 +2795,29 @@ impl App {
                     .color(theme::muted()),
             );
             field(ui, "Piper", |ui| {
-                ui.add(TextEdit::singleline(&mut self.settings.piper).desired_width(520.0));
+                TextEdit::singleline(&mut self.settings.piper)
+                    .desired_width(520.0)
+                    .show_ctx(ui);
             });
             field(ui, "Piper model / voice", |ui| {
-                ui.add(
-                    TextEdit::singleline(&mut self.settings.piper_model).desired_width(520.0),
-                );
+                TextEdit::singleline(&mut self.settings.piper_model)
+                    .desired_width(520.0)
+                    .show_ctx(ui);
             });
             field(ui, "FFmpeg", |ui| {
-                ui.add(TextEdit::singleline(&mut self.settings.ffmpeg).desired_width(520.0));
+                TextEdit::singleline(&mut self.settings.ffmpeg)
+                    .desired_width(520.0)
+                    .show_ctx(ui);
             });
             field(ui, "FFprobe", |ui| {
-                ui.add(TextEdit::singleline(&mut self.settings.ffprobe).desired_width(520.0));
+                TextEdit::singleline(&mut self.settings.ffprobe)
+                    .desired_width(520.0)
+                    .show_ctx(ui);
             });
             field(ui, "Thư mục lưu video", |ui| {
-                ui.add(
-                    TextEdit::singleline(&mut self.settings.export_dir).desired_width(380.0),
-                );
+                TextEdit::singleline(&mut self.settings.export_dir)
+                    .desired_width(380.0)
+                    .show_ctx(ui);
                 if ui.button("Chọn...").clicked() {
                     if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                         self.settings.export_dir = dir.to_string_lossy().to_string();
@@ -3186,11 +3212,10 @@ impl App {
                         .color(theme::muted()),
                 );
                 ui.horizontal_wrapped(|ui| {
-                    ui.add(
-                        TextEdit::singleline(&mut self.new_version_label)
-                            .desired_width(300.0)
-                            .hint_text("Tên phiên bản (tùy chọn)"),
-                    );
+                    TextEdit::singleline(&mut self.new_version_label)
+                        .desired_width(300.0)
+                        .hint_text("Tên phiên bản (tùy chọn)")
+                        .show_ctx(ui);
                     if action_button(ui, "Lưu phiên bản") {
                         save_clicked = true;
                     }
@@ -3302,11 +3327,10 @@ impl App {
             .collapsible(false)
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.add(
-                        TextEdit::singleline(&mut self.new_preset_name)
-                            .desired_width(300.0)
-                            .hint_text("Tên preset (1-200 ký tự)"),
-                    );
+                    TextEdit::singleline(&mut self.new_preset_name)
+                        .desired_width(300.0)
+                        .hint_text("Tên preset (1-200 ký tự)")
+                        .show_ctx(ui);
                     if action_button(ui, "Lưu preset") {
                         save_clicked = true;
                     }

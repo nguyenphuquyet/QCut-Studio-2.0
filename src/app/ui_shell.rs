@@ -2,9 +2,10 @@ use std::collections::HashSet;
 
 use eframe::egui::{
     self, Align, Align2, Color32, Context, CornerRadius, CursorIcon, Frame, Id, LayerId, Layout,
-    Margin, Order, Pos2, Rect, ResizeDirection, RichText, ScrollArea, Sense, Stroke, StrokeKind,
-    TextEdit, TextureHandle, Ui, UiBuilder, Vec2, ViewportCommand,
+    Margin, Order, Pos2, Rect, ResizeDirection, Response, RichText, ScrollArea, Sense, Stroke,
+    StrokeKind, TextEdit, TextureHandle, Ui, UiBuilder, Vec2, ViewportCommand,
 };
+use eframe::egui::text::{CCursor, CCursorRange};
 use serde_json::json;
 
 use crate::icons::{self, Btn, Ic};
@@ -59,6 +60,209 @@ pub(super) fn dashed_rect(painter: &egui::Painter, r: Rect, stroke: Stroke) {
     dashed_line(painter, r.left_bottom(), r.right_bottom(), stroke, 6.0, 5.0);
     dashed_line(painter, r.left_top(), r.left_bottom(), stroke, 6.0, 5.0);
     dashed_line(painter, r.right_top(), r.right_bottom(), stroke, 6.0, 5.0);
+}
+
+// ---------------------------------------------------------------------------
+// Custom text-edit context menu (Copy / Cut / Paste / Select All)
+// ---------------------------------------------------------------------------
+
+/// Extends `egui::TextEdit` with a right-click menu that works even when the
+/// eframe clipboard feature is the only clipboard integration available.
+pub(super) trait TextEditMenuExt<'t> {
+    /// Single-line text edit with a right-click context menu.
+    fn show_ctx(self, ui: &mut Ui) -> Response;
+    /// Multi-line text edit with a right-click context menu.
+    fn show_ctx_multiline(self, ui: &mut Ui) -> Response;
+    /// Password / secret field: paste is enabled but copy & cut are disabled.
+    fn show_ctx_secret(self, ui: &mut Ui) -> Response;
+}
+
+impl<'t> TextEditMenuExt<'t> for TextEdit<'t> {
+    fn show_ctx(self, ui: &mut Ui) -> Response {
+        text_edit_with_ctx(self, ui, false, false)
+    }
+
+    fn show_ctx_multiline(self, ui: &mut Ui) -> Response {
+        text_edit_with_ctx(self, ui, true, false)
+    }
+
+    fn show_ctx_secret(self, ui: &mut Ui) -> Response {
+        text_edit_with_ctx(self, ui, false, true)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TextMenuAction {
+    Copy,
+    Cut,
+    Paste,
+    SelectAll,
+}
+
+fn clamp_cursor_range(text_len: usize, range: CCursorRange) -> CCursorRange {
+    let [lo, hi] = range.sorted_cursors();
+    let lo = CCursor::new(lo.index.0.min(text_len));
+    let hi = CCursor::new(hi.index.0.min(text_len));
+    CCursorRange::two(lo, hi)
+}
+
+fn selected_cursor_range(text: &str, range: Option<CCursorRange>) -> Option<CCursorRange> {
+    let range = clamp_cursor_range(text.chars().count(), range?);
+    (!range.is_empty()).then_some(range)
+}
+
+fn paste_cursor_range(text: &str, range: Option<CCursorRange>) -> CCursorRange {
+    match range {
+        Some(range) => clamp_cursor_range(text.chars().count(), range),
+        None => CCursorRange::one(CCursor::end_of_str(text)),
+    }
+}
+
+fn read_clipboard_text() -> Option<String> {
+    arboard::Clipboard::new()
+        .ok()
+        .and_then(|mut clipboard| clipboard.get_text().ok())
+}
+
+fn text_edit_with_ctx<'t>(
+    edit: TextEdit<'t>,
+    ui: &mut Ui,
+    multiline: bool,
+    secret: bool,
+) -> Response {
+    let (output, text) = edit.show_returning_text(ui);
+    let mut response = output.response.response;
+    let galley = output.galley;
+    let galley_pos = output.galley_pos;
+    let mut state = output.state;
+    let ctx = ui.ctx().clone();
+    let id = response.id;
+
+    let mut state_dirty = false;
+    let mut text_changed = false;
+
+    // Right-click does not interact with the text cursor like a primary click,
+    // so move focus and (when there is no selection to keep) place the caret
+    // under the pointer before showing the menu.
+    if response.secondary_clicked() {
+        response.request_focus();
+        let keep_selection = state
+            .cursor
+            .char_range()
+            .is_some_and(|range| !range.is_empty());
+        if !keep_selection {
+            if let Some(pos) = response
+                .interact_pointer_pos()
+                .or_else(|| ctx.pointer_interact_pos())
+            {
+                let local = pos - galley_pos + Vec2::new(galley.rect.left(), 0.0);
+                let cursor = galley.cursor_from_pos(local);
+                state.cursor.set_char_range(Some(CCursorRange::one(cursor)));
+            }
+        }
+        state_dirty = true;
+    }
+
+    let mutable = text.is_mutable();
+    let has_selection = state
+        .cursor
+        .char_range()
+        .is_some_and(|range| !range.is_empty());
+    let has_text = !text.as_str().is_empty();
+    let mut action: Option<TextMenuAction> = None;
+
+    response.context_menu(|ui| {
+        ui.set_min_width(170.0);
+        let can_copy = has_selection && !secret;
+        if ui
+            .add_enabled(can_copy, egui::Button::new("Sao chép"))
+            .clicked()
+        {
+            action = Some(TextMenuAction::Copy);
+            ui.close();
+        }
+        if ui
+            .add_enabled(can_copy && mutable, egui::Button::new("Cắt"))
+            .clicked()
+        {
+            action = Some(TextMenuAction::Cut);
+            ui.close();
+        }
+        if ui
+            .add_enabled(mutable, egui::Button::new("Dán"))
+            .clicked()
+        {
+            action = Some(TextMenuAction::Paste);
+            ui.close();
+        }
+        ui.separator();
+        if ui
+            .add_enabled(has_text, egui::Button::new("Chọn tất cả"))
+            .clicked()
+        {
+            action = Some(TextMenuAction::SelectAll);
+            ui.close();
+        }
+    });
+
+    if let Some(action) = action {
+        match action {
+            TextMenuAction::Copy | TextMenuAction::Cut => {
+                if !secret {
+                    if let Some(range) =
+                        selected_cursor_range(text.as_str(), state.cursor.char_range())
+                    {
+                        let selected = text.char_range(range.as_sorted_char_range()).to_owned();
+                        if !selected.is_empty() {
+                            ctx.copy_text(selected);
+                            if matches!(action, TextMenuAction::Cut) && mutable {
+                                let cursor = text.delete_selected(&range);
+                                state.cursor.set_char_range(Some(CCursorRange::one(cursor)));
+                                text_changed = true;
+                                state_dirty = true;
+                            }
+                        }
+                    }
+                }
+            }
+            TextMenuAction::Paste => {
+                if mutable {
+                    if let Some(pasted) = read_clipboard_text() {
+                        if !pasted.is_empty() {
+                            let range =
+                                paste_cursor_range(text.as_str(), state.cursor.char_range());
+                            let insert = if multiline {
+                                pasted
+                            } else {
+                                pasted.replace(['\r', '\n'], " ")
+                            };
+                            let mut cursor = text.delete_selected(&range);
+                            text.insert_text_at(&mut cursor, &insert, usize::MAX);
+                            state.cursor.set_char_range(Some(CCursorRange::one(cursor)));
+                            text_changed = true;
+                            state_dirty = true;
+                        }
+                    }
+                }
+            }
+            TextMenuAction::SelectAll => {
+                let range = CCursorRange::select_all_str(text.as_str());
+                state.cursor.set_char_range(Some(range));
+                state_dirty = true;
+            }
+        }
+        response.request_focus();
+    }
+
+    if text_changed {
+        response.mark_changed();
+    }
+    if state_dirty || text_changed {
+        state.store(&ctx, id);
+        ctx.request_repaint();
+    }
+
+    response
 }
 
 pub(super) fn v_divider(ui: &mut Ui) {
@@ -730,13 +934,12 @@ pub(super) fn search_box(ui: &mut Ui, query: &mut String, hint: &str, width: f32
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 7.0;
                 icons::icon(ui, Ic::Search, 15.0, theme::muted());
-                let resp = ui.add(
-                    TextEdit::singleline(query)
-                        .frame(Frame::NONE)
-                        .hint_text(RichText::new(hint).size(12.5).color(theme::muted()))
-                        .desired_width(f32::INFINITY)
-                        .font(theme::font(13.0)),
-                );
+                let resp = TextEdit::singleline(query)
+                    .frame(Frame::NONE)
+                    .hint_text(RichText::new(hint).size(12.5).color(theme::muted()))
+                    .desired_width(f32::INFINITY)
+                    .font(theme::font(13.0))
+                    .show_ctx(ui);
                 if resp.changed() {
                     changed = true;
                 }
@@ -1562,13 +1765,12 @@ impl super::App {
                 |ui| {
                     field_label(ui, "Tên project");
                     ui.add_space(2.0);
-                    let edit = ui.add(
-                        TextEdit::singleline(&mut self.rename_name)
-                            .hint_text("Untitled project")
-                            .desired_width(f32::INFINITY)
-                            .font(theme::font(14.0))
-                            .margin(Margin::symmetric(10, 9)),
-                    );
+                    let edit = TextEdit::singleline(&mut self.rename_name)
+                        .hint_text("Untitled project")
+                        .desired_width(f32::INFINITY)
+                        .font(theme::font(14.0))
+                        .margin(Margin::symmetric(10, 9))
+                        .show_ctx(ui);
                     if !ui.memory(|m| m.focused().is_some()) {
                         edit.request_focus();
                     }
@@ -1644,13 +1846,12 @@ impl super::App {
                     |ui| {
                         field_label(ui, "Tên project");
                         ui.add_space(2.0);
-                        let edit = ui.add(
-                            TextEdit::singleline(&mut self.rename_name)
-                                .hint_text("Tên project")
-                                .desired_width(f32::INFINITY)
-                                .font(theme::font(14.0))
-                                .margin(Margin::symmetric(10, 9)),
-                        );
+                        let edit = TextEdit::singleline(&mut self.rename_name)
+                            .hint_text("Tên project")
+                            .desired_width(f32::INFINITY)
+                            .font(theme::font(14.0))
+                            .margin(Margin::symmetric(10, 9))
+                            .show_ctx(ui);
                         if !ui.memory(|m| m.focused().is_some()) {
                             edit.request_focus();
                         }

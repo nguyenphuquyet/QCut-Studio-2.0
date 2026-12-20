@@ -8,6 +8,7 @@ use eframe::egui::{
 };
 
 use super::ui_shell as sh;
+use super::ui_shell::TextEditMenuExt;
 use super::{
     note, preview_subtitle_text, texture_from_bytes, App, DragHandle, LayerDrag, OcrDrag,
     OcrDragMode, RightTab, Tab, TlSel,
@@ -1262,21 +1263,20 @@ impl App {
             let content_h = title_h + 1.0 + status_h;
             pj.add_space(((col_rect.height() - content_h) * 0.5).max(0.0));
             if self.header_rename {
-                let resp = pj.add(
-                    TextEdit::singleline(&mut p.name)
-                        .id(Id::new("header_project_name_edit"))
-                        .frame(Frame::NONE)
-                        .margin(Margin {
-                            left: 0,
-                            right: 0,
-                            top: 0,
-                            bottom: 0,
-                        })
-                        .font(theme::font_medium(14.0))
-                        .text_color(theme::text())
-                        .desired_width(name_w)
-                        .hint_text("Tên dự án"),
-                );
+                let resp = TextEdit::singleline(&mut p.name)
+                    .id(Id::new("header_project_name_edit"))
+                    .frame(Frame::NONE)
+                    .margin(Margin {
+                        left: 0,
+                        right: 0,
+                        top: 0,
+                        bottom: 0,
+                    })
+                    .font(theme::font_medium(14.0))
+                    .text_color(theme::text())
+                    .desired_width(name_w)
+                    .hint_text("Tên dự án")
+                    .show_ctx(&mut pj);
                 if !resp.has_focus() {
                     resp.request_focus();
                 }
@@ -2127,42 +2127,49 @@ impl App {
                     sh::paint_tex_contain(&cp, &tex, canvas);
                 }
             }
-            self.design_preview(ctx, &*p, &cp, canvas, scale);
-            // Snap guide lines (thin, only during a snapped drag).
-            if let Some(gx) = self.snap_guide_v {
-                let sx = video_to_screen(Pos2::new(gx, 0.0), canvas, scale).x;
-                cp.line_segment(
-                    [Pos2::new(sx, canvas.top()), Pos2::new(sx, canvas.bottom())],
-                    Stroke::new(1.0, theme::accent()),
-                );
+            // Khi đang chọn vùng OCR, ẩn mọi lớp/overlay khác để chỉ thấy video gốc + vùng quét.
+            if !ocr_edit {
+                self.design_preview(ctx, &*p, &cp, canvas, scale);
             }
-            if let Some(gy) = self.snap_guide_h {
-                let sy = video_to_screen(Pos2::new(0.0, gy), canvas, scale).y;
-                cp.line_segment(
-                    [Pos2::new(canvas.left(), sy), Pos2::new(canvas.right(), sy)],
-                    Stroke::new(1.0, theme::accent()),
-                );
+            // Snap guide lines (thin, only during a snapped drag).
+            if !ocr_edit {
+                if let Some(gx) = self.snap_guide_v {
+                    let sx = video_to_screen(Pos2::new(gx, 0.0), canvas, scale).x;
+                    cp.line_segment(
+                        [Pos2::new(sx, canvas.top()), Pos2::new(sx, canvas.bottom())],
+                        Stroke::new(1.0, theme::accent()),
+                    );
+                }
+                if let Some(gy) = self.snap_guide_h {
+                    let sy = video_to_screen(Pos2::new(0.0, gy), canvas, scale).y;
+                    cp.line_segment(
+                        [Pos2::new(canvas.left(), sy), Pos2::new(canvas.right(), sy)],
+                        Stroke::new(1.0, theme::accent()),
+                    );
+                }
             }
             // Selection frame (blue) + 8 handles for the selected visible layer.
-            if let Some(idx) = selected_idx {
-                if visible.contains(&idx) {
-                    let l = &p.layers[idx];
-                    let quad = layer_quad_screen(l, canvas, scale);
-                    let stroke = Stroke::new(1.5, theme::accent());
-                    for i in 0..4 {
-                        cp.line_segment([quad[i], quad[(i + 1) % 4]], stroke);
-                    }
-                    if !l.locked {
-                        for hp in layer_handle_points_screen(l, canvas, scale) {
-                            if canvas_clip.expand(2.0).contains(hp) {
-                                let hr = Rect::from_center_size(hp, Vec2::splat(8.0));
-                                cp.rect(
-                                    hr,
-                                    CornerRadius::same(2),
-                                    Color32::WHITE,
-                                    Stroke::new(1.5, theme::accent()),
-                                    StrokeKind::Inside,
-                                );
+            if !ocr_edit {
+                if let Some(idx) = selected_idx {
+                    if visible.contains(&idx) {
+                        let l = &p.layers[idx];
+                        let quad = layer_quad_screen(l, canvas, scale);
+                        let stroke = Stroke::new(1.5, theme::accent());
+                        for i in 0..4 {
+                            cp.line_segment([quad[i], quad[(i + 1) % 4]], stroke);
+                        }
+                        if !l.locked {
+                            for hp in layer_handle_points_screen(l, canvas, scale) {
+                                if canvas_clip.expand(2.0).contains(hp) {
+                                    let hr = Rect::from_center_size(hp, Vec2::splat(8.0));
+                                    cp.rect(
+                                        hr,
+                                        CornerRadius::same(2),
+                                        Color32::WHITE,
+                                        Stroke::new(1.5, theme::accent()),
+                                        StrokeKind::Inside,
+                                    );
+                                }
                             }
                         }
                     }

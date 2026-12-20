@@ -27,6 +27,8 @@ mod studio_extra;
 mod ui_shell;
 mod ui_studio;
 
+use ui_shell::TextEditMenuExt;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Recognition,
@@ -481,13 +483,11 @@ fn color_field(ui: &mut Ui, label: &str, hex: &mut String) {
 
 fn opt_secret(ui: &mut Ui, opt: &mut Option<String>, width: f32) {
     let mut v = opt.clone().unwrap_or_default();
-    if ui
-        .add(
-            TextEdit::singleline(&mut v)
-                .password(true)
-                .desired_width(width)
-                .hint_text("API key (bỏ trống nếu không cần)"),
-        )
+    if TextEdit::singleline(&mut v)
+        .password(true)
+        .desired_width(width)
+        .hint_text("API key (bỏ trống nếu không cần)")
+        .show_ctx_secret(ui)
         .changed()
     {
         *opt = if v.is_empty() { None } else { Some(v) };
@@ -616,11 +616,48 @@ fn preview_subtitle_text(p: &Project, t: f64, show_original: bool) -> String {
             return orig;
         }
     }
-    // No segments at all: editor-only placeholder so the new subtitle layer can be seen and moved.
-    if p.segments.is_empty() {
-        return "Phụ đề hiển thị ở đây".into();
-    }
     String::new()
+}
+
+/// Gộp thay đổi từ DB (tác vụ nền) với thay đổi cục bộ chưa lưu theo từng trường.
+/// Trả về `None` khi hai bên cùng sửa một trường theo hai cách khác nhau.
+fn merge_project_three_way(base: &Project, local: &Project, remote: &Project) -> Option<Project> {
+    if local.id != base.id || remote.id != base.id {
+        return None;
+    }
+    let mut merged = local.clone();
+    macro_rules! merge_field {
+        ($field:ident) => {
+            if remote.$field == base.$field {
+                // DB không đổi trường này: giữ thay đổi cục bộ (nếu có).
+            } else if local.$field == base.$field || local.$field == remote.$field {
+                merged.$field = remote.$field.clone();
+            } else {
+                return None;
+            }
+        };
+    }
+    merge_field!(name);
+    merge_field!(source);
+    merge_field!(target);
+    merge_field!(features);
+    merge_field!(media);
+    merge_field!(segments);
+    merge_field!(dubbing_voice);
+    merge_field!(layers);
+    merge_field!(music);
+    merge_field!(mix);
+    merge_field!(canvas);
+    merge_field!(recognition_engine);
+    merge_field!(ocr);
+    merge_field!(translation_prompt_preset);
+    merge_field!(translation_custom_prompt);
+    merge_field!(translation_context_notes);
+    merged.id = remote.id.clone();
+    merged.revision = remote.revision;
+    merged.updated = remote.updated.clone();
+    merged.created = remote.created.clone();
+    Some(merged)
 }
 
 fn active_subtitle_text(p: &Project, t: f64) -> String {
@@ -980,6 +1017,34 @@ impl App {
         self.project = Some(p);
     }
 
+    /// Áp dụng bản gộp DB + thay đổi cục bộ mà không làm mất phần người dùng đang sửa.
+    fn adopt_merged_project(&mut self, merged: Project, remote: Project) {
+        let keep_segment = self
+            .selected_segment
+            .clone()
+            .filter(|id| merged.segments.iter().any(|s| &s.id == id));
+        let keep_layer = self
+            .selected_layer
+            .clone()
+            .filter(|id| merged.layers.iter().any(|l| &l.id == id));
+        self.saved_revision = remote.revision;
+        self.saved_project = Some(remote);
+        self.last_frame_project = Some(merged.clone());
+        self.selected_segment = keep_segment.or_else(|| merged.segments.first().map(|s| s.id.clone()));
+        self.selected_layer = keep_layer.or_else(|| merged.layers.first().map(|l| l.id.clone()));
+        self.checked
+            .retain(|id| merged.segments.iter().any(|s| &s.id == id));
+        self.layer_drag = None;
+        self.snap_guide_v = None;
+        self.snap_guide_h = None;
+        self.undo.clear();
+        self.redo.clear();
+        self.skip_history = false;
+        self.dirty = self.saved_project.as_ref() != Some(&merged);
+        self.db_changed = false;
+        self.project = Some(merged);
+    }
+
     /// Save the explicitly passed project (used while the project is temporarily taken out of self).
     fn save_current(&mut self, p: &mut Project, force: bool) -> bool {
         if !force && self.saved_project.as_ref() == Some(&*p) {
@@ -1130,7 +1195,17 @@ impl App {
                         if !local_dirty {
                             self.adopt_db_project(db_p);
                         } else {
-                            self.db_changed = true;
+                            let merged = match (&self.saved_project, &self.project) {
+                                (Some(base), Some(local)) => {
+                                    merge_project_three_way(base, local, &db_p)
+                                }
+                                _ => None,
+                            };
+                            if let Some(merged) = merged {
+                                self.adopt_merged_project(merged, db_p);
+                            } else {
+                                self.db_changed = true;
+                            }
                         }
                     }
                 }
@@ -1490,11 +1565,10 @@ impl App {
                         ui.add_space(14.0);
                         card(ui, "Dự án mới", |ui| {
                             ui.horizontal(|ui| {
-                                ui.add(
-                                    TextEdit::singleline(&mut self.new_name)
-                                        .hint_text("Nhập tên dự án...")
-                                        .desired_width(360.0),
-                                );
+                                TextEdit::singleline(&mut self.new_name)
+                                    .hint_text("Nhập tên dự án...")
+                                    .desired_width(360.0)
+                                    .show_ctx(ui);
                                 if action_button(ui, "+ Tạo dự án") {
                                     create_clicked = true;
                                 }
@@ -1556,12 +1630,11 @@ impl App {
                                             ui.vertical(|ui| {
                                                 if self.rename_id.as_deref() == Some(&sum.id) {
                                                     ui.horizontal(|ui| {
-                                                        ui.add(
-                                                            TextEdit::singleline(
-                                                                &mut self.rename_name,
-                                                            )
-                                                            .desired_width(180.0),
-                                                        );
+                                                        TextEdit::singleline(
+                                                            &mut self.rename_name,
+                                                        )
+                                                        .desired_width(180.0)
+                                                        .show_ctx(ui);
                                                         if ui.small_button("Lưu").clicked() {
                                                             actions.push((
                                                                 "rename".into(),
@@ -1757,11 +1830,10 @@ impl App {
                     if ui.button("← Dự án").clicked() {
                         self.pending_back = true;
                     }
-                    ui.add(
-                        TextEdit::singleline(&mut p.name)
-                            .desired_width(230.0)
-                            .font(FontId::proportional(16.0)),
-                    );
+                    TextEdit::singleline(&mut p.name)
+                        .desired_width(230.0)
+                        .font(FontId::proportional(16.0))
+                        .show_ctx(ui);
                     let is_dirty = self.saved_project.as_ref() != Some(&*p);
                     if is_dirty {
                         ui.label(RichText::new("● Chưa lưu").color(theme::warn()).size(12.0));
@@ -1887,11 +1959,10 @@ impl App {
                 }
             });
         });
-        ui.add(
-            TextEdit::singleline(&mut self.segment_filter)
-                .hint_text("Tìm nội dung phụ đề...")
-                .desired_width(f32::INFINITY),
-        );
+        TextEdit::singleline(&mut self.segment_filter)
+            .hint_text("Tìm nội dung phụ đề...")
+            .desired_width(f32::INFINITY)
+            .show_ctx(ui);
         ui.add_space(4.0);
 
         let mut order: Vec<usize> = (0..p.segments.len()).collect();
@@ -2716,14 +2787,13 @@ impl App {
             if p.translation_prompt_preset == CUSTOM_PROMPT_ID {
                 field(ui, "Prompt tùy chỉnh", |ui| {
                     let w = ui.available_width().max(80.0);
-                    ui.add(
-                        TextEdit::multiline(&mut p.translation_custom_prompt)
-                            .desired_rows(6)
-                            .desired_width(w)
-                            .hint_text(
-                                "Nhập yêu cầu dịch riêng: văn phong, cách xưng hô, tên riêng, thuật ngữ...",
-                            ),
-                    );
+                    TextEdit::multiline(&mut p.translation_custom_prompt)
+                        .desired_rows(6)
+                        .desired_width(w)
+                        .hint_text(
+                            "Nhập yêu cầu dịch riêng: văn phong, cách xưng hô, tên riêng, thuật ngữ...",
+                        )
+                        .show_ctx_multiline(ui);
                 });
                 let chars = p.translation_custom_prompt.chars().count();
                 ui.horizontal_wrapped(|ui| {
@@ -2787,14 +2857,13 @@ impl App {
             );
             field(ui, "Ghi chú ngữ cảnh cho AI", |ui| {
                 let w = ui.available_width().max(80.0);
-                ui.add(
-                    TextEdit::multiline(&mut p.translation_context_notes)
-                        .desired_rows(4)
-                        .desired_width(w)
-                        .hint_text(
-                            "Ví dụ:\n- 陆沉 = Lục Trầm, tổng tài\n- 苏晚 = Tô Vãn, thư ký\n- Xưng hô: anh/em khi thân mật, Lục tổng/Tô tiểu thư khi công việc",
-                        ),
-                );
+                TextEdit::multiline(&mut p.translation_context_notes)
+                    .desired_rows(4)
+                    .desired_width(w)
+                    .hint_text(
+                        "Ví dụ:\n- 陆沉 = Lục Trầm, tổng tài\n- 苏晚 = Tô Vãn, thư ký\n- Xưng hô: anh/em khi thân mật, Lục tổng/Tô tiểu thư khi công việc",
+                    )
+                    .show_ctx_multiline(ui);
             });
             let notes_chars = p.translation_context_notes.chars().count();
             ui.horizontal_wrapped(|ui| {
@@ -3051,18 +3120,16 @@ impl App {
                 }
                 ui.add_space(4.0);
                 ui.label(RichText::new("Văn bản gốc").color(theme::muted()).size(12.0));
-                ui.add(
-                    TextEdit::multiline(&mut s.original)
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY),
-                );
+                TextEdit::multiline(&mut s.original)
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY)
+                    .show_ctx_multiline(ui);
                 ui.label(RichText::new("Bản dịch").color(theme::muted()).size(12.0));
                 let old_tr = s.translation.clone();
-                let tr_resp = ui.add(
-                    TextEdit::multiline(&mut s.translation)
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY),
-                );
+                let tr_resp = TextEdit::multiline(&mut s.translation)
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY)
+                    .show_ctx_multiline(ui);
                 if tr_resp.changed() {
                     let new_tr = s.translation.clone();
                     s.translation = old_tr;
@@ -3077,11 +3144,10 @@ impl App {
                 }
                 ui.label(RichText::new("Phụ đề hiển thị").color(theme::muted()).size(12.0));
                 let old_sub = s.subtitle.clone();
-                let sub_resp = ui.add(
-                    TextEdit::multiline(&mut s.subtitle)
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY),
-                );
+                let sub_resp = TextEdit::multiline(&mut s.subtitle)
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY)
+                    .show_ctx_multiline(ui);
                 if sub_resp.changed() {
                     let new_sub = s.subtitle.clone();
                     s.subtitle = old_sub;
@@ -3094,12 +3160,11 @@ impl App {
                     );
                 }
                 ui.label(RichText::new("Văn bản đọc TTS (tùy chọn)").color(theme::muted()).size(12.0));
-                ui.add(
-                    TextEdit::multiline(&mut s.tts_text)
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Để trống sẽ dùng phụ đề / bản dịch / văn bản gốc"),
-                );
+                TextEdit::multiline(&mut s.tts_text)
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Để trống sẽ dùng phụ đề / bản dịch / văn bản gốc")
+                    .show_ctx_multiline(ui);
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut s.verified, "Đã kiểm tra gốc");

@@ -9,7 +9,8 @@ name = "qcut-studio"
 path = "src/main.rs"
 
 [dependencies]
-eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "wayland", "x11", "clipboard"] }
+arboard = "3"
 egui = "0.38.1"
 egui_extras = { version = "0.38.1", features = ["svg"] }
 egui-lucide = "0.2.10"

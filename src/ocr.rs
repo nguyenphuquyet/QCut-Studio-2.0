@@ -480,7 +480,10 @@ fn detect_static_lines(
     job_id: &str,
     cancelled: &AtomicBool,
 ) -> Result<Vec<StaticLine>, String> {
-    let n = ((duration / 6.0).floor() as usize).min(20);
+    // Video ngắn vẫn đủ mẫu để lọc tiêu đề / watermark cố định; video dài rải mẫu thưa hơn.
+    let n = ((duration / 2.5).ceil() as usize)
+        .clamp(STATIC_MIN_SAMPLES, 20)
+        .min(20);
     if n < STATIC_MIN_SAMPLES {
         return Ok(Vec::new());
     }
@@ -720,8 +723,9 @@ pub fn recognize(
             Err(_) => Vec::new(),
         };
         let interval = 1.0 / fps;
+        // Chuẩn hóa PTS để mốc thời gian mẫu bắt đầu từ 0 dù media có start_time khác 0.
         let mut vf = format!(
-            "fps=fps={}:round=up,crop={}:{}:{}:{}",
+            "setpts=PTS-STARTPTS,fps=fps={}:round=up,crop={}:{}:{}:{}",
             fps, crop_w, crop_h, left, top
         );
         if crop_w > 1280 {

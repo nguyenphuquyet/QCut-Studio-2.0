@@ -166,11 +166,20 @@ impl Db {
     }
 
     fn project_from_row(data: &str) -> Result<Project, String> {
+        // Project cũ chưa có trường timingV2 (serde sẽ điền mặc định true), nên
+        // phải kiểm tra JSON gốc để biết có cần nâng sampleFps cũ 4 -> 6 hay không.
+        let had_timing_v2 = data.contains("\"timingV2\"");
         let mut p: Project = serde_json::from_str(data).map_err(err)?;
         if p.layers.is_empty() {
             p.layers = create_project(&p.name).layers;
         }
         p.migrate_subtitle_backgrounds();
+        if !had_timing_v2 || !p.ocr.timing_v2 {
+            p.ocr.timing_v2 = true;
+            if (p.ocr.sample_fps - 4.0).abs() < 1e-6 {
+                p.ocr.sample_fps = OcrSettings::default().sample_fps;
+            }
+        }
         Ok(p)
     }
 

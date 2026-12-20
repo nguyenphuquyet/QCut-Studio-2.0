@@ -382,6 +382,8 @@ pub struct OcrSettings {
     pub sample_fps: f64,
     pub confidence: f64,
     pub region: OcrRegion,
+    /// Đánh dấu đã nâng cấu hình OCR cũ (mẫu 4 fps) lên mức chính xác hơn.
+    pub timing_v2: bool,
 }
 impl Default for OcrSettings {
     fn default() -> Self {
@@ -389,9 +391,10 @@ impl Default for OcrSettings {
             // Empty inherits Settings.rapid_ocr_device (CPU by default).
             device: String::new(),
             language: "zh".into(),
-            sample_fps: 4.0,
+            sample_fps: 6.0,
             confidence: 0.65,
             region: OcrRegion::default(),
+            timing_v2: true,
         }
     }
 }
