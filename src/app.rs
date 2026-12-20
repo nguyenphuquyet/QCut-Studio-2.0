@@ -579,33 +579,22 @@ fn texture_from_bytes(ctx: &Context, bytes: &[u8]) -> Option<TextureHandle> {
 }
 
 /// New subtitle text (translated / edited subtitle) active at `t`, without falling back to the source.
+/// Chỉ trả về câu đang nằm đúng trong [start, end) của playhead; ngoài khoảng đó là rỗng.
 fn active_new_subtitle_text(p: &Project, t: f64) -> String {
-    let s = p
-        .segments
-        .iter()
-        .find(|s| t >= s.start && t < s.end)
-        .or_else(|| p.segments.first());
-    if let Some(s) = s {
-        if !s.subtitle.is_empty() {
-            s.subtitle.clone()
-        } else if !s.translation.is_empty() {
-            s.translation.clone()
-        } else {
-            String::new()
-        }
-    } else {
-        String::new()
+    match p.segments.iter().find(|s| t >= s.start && t < s.end) {
+        Some(s) if !s.subtitle.is_empty() => s.subtitle.clone(),
+        Some(s) if !s.translation.is_empty() => s.translation.clone(),
+        _ => String::new(),
     }
 }
 
-/// Original-language text of the active segment.
+/// Original-language text of the active segment (rỗng nếu playhead không nằm trong câu nào).
 fn active_original_subtitle_text(p: &Project, t: f64) -> String {
-    let s = p
-        .segments
+    p.segments
         .iter()
         .find(|s| t >= s.start && t < s.end)
-        .or_else(|| p.segments.first());
-    s.map(|s| s.original.clone()).unwrap_or_default()
+        .map(|s| s.original.clone())
+        .unwrap_or_default()
 }
 
 /// Text drawn by the preview/subtitle layers: exactly one subtitle at a time.
@@ -635,21 +624,11 @@ fn preview_subtitle_text(p: &Project, t: f64, show_original: bool) -> String {
 }
 
 fn active_subtitle_text(p: &Project, t: f64) -> String {
-    let s = p
-        .segments
-        .iter()
-        .find(|s| t >= s.start && t < s.end)
-        .or_else(|| p.segments.first());
-    if let Some(s) = s {
-        if !s.subtitle.is_empty() {
-            s.subtitle.clone()
-        } else if !s.translation.is_empty() {
-            s.translation.clone()
-        } else {
-            s.original.clone()
-        }
-    } else {
-        String::new()
+    match p.segments.iter().find(|s| t >= s.start && t < s.end) {
+        Some(s) if !s.subtitle.is_empty() => s.subtitle.clone(),
+        Some(s) if !s.translation.is_empty() => s.translation.clone(),
+        Some(s) => s.original.clone(),
+        None => String::new(),
     }
 }
 
