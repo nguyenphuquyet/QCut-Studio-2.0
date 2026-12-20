@@ -330,6 +330,10 @@ pub(super) const fn is_macos() -> bool {
     cfg!(target_os = "macos")
 }
 
+/// Width reserved at the left of a 48px header on macOS for the native traffic
+/// lights (the titlebar is transparent and content is drawn underneath it).
+pub(super) const MAC_TITLE_INSET: f32 = 78.0;
+
 /// In-window tooltip used by the custom caption buttons, painted in its own
 /// unclipped layer and clamped to the viewport so it never spills outside the
 /// window border.
@@ -447,9 +451,13 @@ pub(super) fn window_controls(ui: &mut Ui, area: Rect) {
 }
 
 /// Titlebar drag surface: drag moves the native window, double-click toggles maximize/restore.
-/// On macOS the native title bar handles dragging/zooming instead.
+/// On macOS the titlebar is merged with the app header, so dragging the header
+/// also moves the window (zoom is left to the native traffic-light button).
 pub(super) fn titlebar_drag_handle(ctx: &Context, resp: &egui::Response) {
     if is_macos() {
+        if resp.drag_started_by(egui::PointerButton::Primary) {
+            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+        }
         return;
     }
     if resp.double_clicked() {
@@ -1391,7 +1399,9 @@ impl super::App {
                     .inner_margin(Margin {
                         left: 16,
                         right: 16,
-                        top: 20,
+                        // macOS: leave room for the native traffic lights that
+                        // overlay the top-left corner of the content view.
+                        top: if is_macos() { 40 } else { 20 },
                         bottom: 16,
                     }),
             )

@@ -8,13 +8,13 @@
 - Model faster-whisper chuẩn: `tiny`, `base`, `small`, `medium`, `large-v3-turbo` (tải trong ứng dụng, lưu tại `<data_dir>/models/faster-whisper/<id>/`)
 - Quét phụ đề cứng bằng **RapidOCR + ONNX Runtime** native, mặc định CPU-only, có thể chuyển sang GPU nếu có thư viện/phần cứng hỗ trợ
 - Dịch phụ đề bằng AI theo bộ 10 prompt thể loại + prompt tùy chỉnh, có cửa sổ ngữ cảnh
-- **Ngữ cảnh dịch AI thông minh:** tùy chỉnh giới hạn ngữ cảnh đầu vào/đầu ra trong Cài đặt, tự động nén bộ nhớ ngữ cảnh khi đầy, chia nhỏ lô theo ngân sách token và hiển thị mức sử dụng ngữ cảnh
+- **Dịch toàn bộ file SRT:** QCut Studio gửi toàn bộ file SRT (đủ số thứ tự + mốc thời gian) cùng prompt dịch, ghi chú ngữ cảnh cho AI đọc và dịch trong một lượt; chỉ tự chia nhỏ khi provider báo vượt context window. Không còn cấu hình Batch size / Temperature; có thể tùy chỉnh giới hạn ngữ cảnh đầu vào/đầu ra và xem mức sử dụng ngữ cảnh trong Cài đặt
 - **Reasoning levels:** bật/tắt và tùy biến danh sách mức suy nghĩ (Level + API value) trong Cài đặt; tab Dịch có dropdown chọn mức suy nghĩ gửi tới provider
 - **Kiểm tra cập nhật:** tự động kiểm tra máy chủ cập nhật khi khởi động, hiện hộp thoại căn giữa màn hình với nút Tải xuống / Cập nhật (tải, kiểm tra SHA-256 và mở bộ cài đặt)
 - Quản lý phân đoạn, phụ đề, lồng tiếng (Piper), nhạc nền, overlay
 - Thiết kế layer trên preview, timeline nhiều track
 - Xuất video hoàn chỉnh bằng FFmpeg
-- Giao diện sáng/tối; trên Windows/Linux dùng cửa sổ tùy biến không viền với nút điều khiển riêng, còn trên macOS dùng thanh tiêu đề cửa sổ macOS bản địa (traffic lights, góc bo tròn, bóng đổ chuẩn macOS — không có khung viền vuông bao ngoài) và đóng gói thành `QCut Studio.app` (mở từ Finder/Launchpad, không mở kèm Terminal)
+- Giao diện sáng/tối; trên Windows/Linux dùng cửa sổ tùy biến không viền với nút điều khiển riêng, còn trên macOS dùng thanh tiêu đề trong suốt kiểu macOS bản địa gộp với header ứng dụng (traffic lights native, góc bo tròn, bóng đổ, không có thanh xám thứ hai hay khung vuông bao ngoài), cửa sổ mặc định 1280×800 vừa màn hình MacBook và đóng gói thành `QCut Studio.app` (mở từ Finder/Launchpad, không mở kèm Terminal)
 
 ## Yêu cầu build
 

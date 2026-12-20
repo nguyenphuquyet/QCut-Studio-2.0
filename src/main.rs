@@ -232,14 +232,24 @@ fn main() -> eframe::Result {
     let db = db::Db::open(root).expect("Không thể mở dữ liệu QCut Studio");
     worker::start_worker(db.clone());
 
+    // Default size that fits a 13" MacBook screen instead of opening larger
+    // than the usable desktop area.
+    let default_size = if cfg!(target_os = "macos") {
+        [1280.0, 800.0]
+    } else {
+        [1440.0, 920.0]
+    };
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1440.0, 920.0])
-        .with_min_inner_size([1100.0, 700.0])
+        .with_inner_size(default_size)
+        .with_min_inner_size([1100.0, 680.0])
         // Windows/Linux keep the custom borderless chrome with its own caption
-        // buttons. macOS uses the native title bar (native rounded corners,
-        // shadow and traffic lights) so no square custom frame is drawn around
-        // the window.
+        // buttons. macOS uses the native title bar (rounded corners, shadow and
+        // traffic lights); the titlebar is transparent with full-size content so
+        // the app header merges with it instead of showing a second grey bar.
         .with_decorations(cfg!(target_os = "macos"))
+        .with_fullsize_content_view(cfg!(target_os = "macos"))
+        .with_titlebar_shown(!cfg!(target_os = "macos"))
+        .with_title_shown(!cfg!(target_os = "macos"))
         .with_resizable(true)
         .with_transparent(false)
         .with_title(WINDOW_TITLE);

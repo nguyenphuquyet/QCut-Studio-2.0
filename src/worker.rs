@@ -871,6 +871,8 @@ fn recognize_ocr(db: &Arc<Db>, job: &Job, p: &Project, ocr: &OcrSettings) -> Res
 fn translation_job(db: &Db, job: &Job, p_in: &Project) -> Result<(), String> {
     let mut job = job.clone();
     let mut p = p_in.clone();
+    // `p` is refreshed after saving translations below; keep it mutable for the
+    // retry/refresh flow.
     let ids: Vec<String> = job
         .payload
         .get("ids")
@@ -908,79 +910,78 @@ fn translation_job(db: &Db, job: &Job, p_in: &Project) -> Result<(), String> {
         })
         .cloned()
         .collect();
-    let settings = db.get_settings(false)?;
-    let batch_size = settings.batch_size.round().max(1.0) as usize;
     let total = selected.len();
-    let mut i = 0usize;
-    while i < total {
-        cancelled(db, &job.id)?;
-        let end = (i + batch_size).min(total);
-        let batch: Vec<Segment> = selected[i..end].to_vec();
-        if batch.is_empty() {
-            break;
+    if total == 0 {
+        return Ok(());
+    }
+    cancelled(db, &job.id)?;
+    update(
+        db,
+        &job.id,
+        Some(5.0),
+        format!("Đang gửi toàn bộ {} câu cho AI đọc và dịch...", total),
+    );
+    let check = || db.is_cancelled(&job.id);
+    // Whole-file translation: one request with the complete SRT + prompt. The
+    // provider layer only splits automatically when a provider reports that the
+    // file is too large for its context window.
+    let result = match translation::translate(db, &p, &selected, &mut context_memory, &check) {
+        Ok(r) => r,
+        Err(e) => {
+            job.payload["contextMemory"] =
+                serde_json::to_value(&context_memory).unwrap_or(Value::Null);
+            let _ = db.set_job_payload(&job.id, &job.payload);
+            return Err(e);
         }
-        let check = || db.is_cancelled(&job.id);
-        let result = match translation::translate(db, &p, &batch, &mut context_memory, &check) {
-            Ok(r) => r,
-            Err(e) => {
-                job.payload["contextMemory"] =
-                    serde_json::to_value(&context_memory).unwrap_or(Value::Null);
-                let _ = db.set_job_payload(&job.id, &job.payload);
-                return Err(e);
-            }
-        };
-        cancelled(db, &job.id)?;
-        db.mutate_project(&p.id, |next| {
-            for s in &mut next.segments {
-                let Some(old) = batch.iter().find(|x| x.id == s.id) else {
-                    continue;
-                };
-                if !s.locked && old.original == s.original && old.translation == s.translation {
-                    if let Some(t) = result.get(&s.id) {
-                        edit_segment_text(
-                            s,
-                            SegmentChanges {
-                                translation: Some(t.clone()),
-                                ..Default::default()
-                            },
-                        );
-                        s.translation_verified = false;
-                    }
+    };
+    cancelled(db, &job.id)?;
+    db.mutate_project(&p.id, |next| {
+        for s in &mut next.segments {
+            let Some(old) = selected.iter().find(|x| x.id == s.id) else {
+                continue;
+            };
+            if !s.locked && old.original == s.original && old.translation == s.translation {
+                if let Some(t) = result.get(&s.id) {
+                    edit_segment_text(
+                        s,
+                        SegmentChanges {
+                            translation: Some(t.clone()),
+                            ..Default::default()
+                        },
+                    );
+                    s.translation_verified = false;
                 }
             }
-            Ok(())
-        })?;
-        for s in &batch {
-            if !completed.contains(&s.id) {
-                completed_order.push(s.id.clone());
-            }
         }
-        job.payload["completedIds"] = json!(completed_order);
-        job.payload["contextMemory"] =
-            serde_json::to_value(&context_memory).unwrap_or(Value::Null);
-        db.set_job_payload(&job.id, &job.payload)?;
-        p = db.get_project(&p.id)?;
-        let compression_note = if context_memory.compressions > 0 {
-            format!(
-                " · đã nén ngữ cảnh {} lần ({} token ngữ cảnh)",
-                context_memory.compressions, context_memory.context_tokens
-            )
-        } else {
-            String::new()
-        };
-        update(
-            db,
-            &job.id,
-            Some(((i + batch.len()) as f64 / total as f64) * 100.0),
-            format!(
-                "Đã dịch {}/{} câu{}",
-                i + batch.len(),
-                total,
-                compression_note
-            ),
-        );
-        i += batch_size;
+        Ok(())
+    })?;
+    for s in &selected {
+        if !completed.contains(&s.id) {
+            completed_order.push(s.id.clone());
+        }
     }
+    job.payload["completedIds"] = json!(completed_order);
+    job.payload["contextMemory"] =
+        serde_json::to_value(&context_memory).unwrap_or(Value::Null);
+    db.set_job_payload(&job.id, &job.payload)?;
+    let translated = result.len();
+    let compression_note = if context_memory.compressions > 0 {
+        format!(
+            " · đã nén ngữ cảnh {} lần ({} token ngữ cảnh)",
+            context_memory.compressions, context_memory.context_tokens
+        )
+    } else {
+        String::new()
+    };
+    update(
+        db,
+        &job.id,
+        Some(100.0),
+        format!(
+            "Đã dịch toàn bộ {}/{} câu trong một lượt{}",
+            translated, total, compression_note
+        ),
+    );
     Ok(())
 }
 

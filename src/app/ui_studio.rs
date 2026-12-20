@@ -1168,7 +1168,13 @@ impl App {
             32.0 * steps.len() as f32 + 6.0 * (steps.len().saturating_sub(1)) as f32;
 
         // ---- left cluster geometry ----
-        let pad_l = if narrow { 10.0 } else { 12.0 };
+        let pad_l = if mac {
+            sh::MAC_TITLE_INSET + if narrow { 10.0 } else { 12.0 }
+        } else if narrow {
+            10.0
+        } else {
+            12.0
+        };
         let gap = if narrow { 6.0 } else { 8.0 };
         let right_edge = right_rect.left() - 8.0;
         let back_w = 31.0_f32;

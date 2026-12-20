@@ -3064,36 +3064,14 @@ impl App {
                     .show_ctx(ui);
                 ui.end_row();
 
-                settings_label(ui, "Batch size");
-                ui.add_sized(
-                    [80.0, 28.0],
-                    DragValue::new(&mut self.settings.batch_size)
-                        .range(1.0..=64.0)
-                        .speed(1.0)
-                        .fixed_decimals(0),
-                );
-                ui.end_row();
-
-                settings_label(ui, "Temperature");
-                ui.scope(|ui| {
-                    let avail = ui.available_width();
-                    ui.spacing_mut().slider_width = (avail - 52.0).clamp(48.0, 240.0);
-                    ui.add(
-                        Slider::new(&mut self.settings.temperature, 0.0..=2.0)
-                            .show_value(true)
-                            .fixed_decimals(2),
-                    );
                 });
-                ui.end_row();
-
-            });
         });
         ui.add_space(16.0);
 
         card(ui, "Ngữ cảnh dịch AI", |ui| {
             settings_note(
                 ui,
-                "Giới hạn ngữ cảnh đầu vào/đầu ra cho mỗi lượt dịch. Khi ngữ cảnh đầy, QCut Studio tự nén bộ nhớ ngữ cảnh các câu đã dịch và chia nhỏ lô nếu cần.",
+                "QCut Studio gửi toàn bộ file SRT + prompt dịch trong một lượt để AI đọc và dịch toàn bộ. Giới hạn ngữ cảnh chỉ dùng khi cần nén ghi chú/bộ nhớ ngữ cảnh; nếu provider báo quá tải, ứng dụng mới tự chia nhỏ để hoàn tất.",
             );
             ui.add_space(10.0);
             settings_grid(ui, "settings_translation_context_grid", |ui| {
