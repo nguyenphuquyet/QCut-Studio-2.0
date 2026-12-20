@@ -1,6 +1,7 @@
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::raw::c_int;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc::{channel, RecvTimeoutError};
@@ -9,8 +10,13 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use whisper_rs::{
-    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperVadContext,
-    WhisperVadContextParams, WhisperVadParams,
+    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters,
+};
+use whisper_rs::whisper_rs_sys::{
+    whisper_vad_context, whisper_vad_default_context_params, whisper_vad_default_params,
+    whisper_vad_free, whisper_vad_free_segments, whisper_vad_init_from_file_with_params,
+    whisper_vad_segments, whisper_vad_segments_from_probs, whisper_vad_segments_get_segment_t0,
+    whisper_vad_segments_get_segment_t1, whisper_vad_segments_n_segments,
 };
 
 use crate::db::Db;
@@ -128,12 +134,39 @@ fn validate_model(path: &Path) -> Result<(), String> {
 
 pub enum AsrEvent {
     Language(String),
+    Progress {
+        /// Overall child progress in 0..100 (includes VAD, model load and ASR phases).
+        percent: f64,
+        /// "vad", "load" or "asr".
+        phase: String,
+        /// 1-based current ASR window index (0 for non-window phases).
+        window: usize,
+        /// Total ASR windows (0 for non-window phases).
+        windows: usize,
+        /// Progress within the current phase/window in 0..100.
+        window_percent: f64,
+    },
     Segment {
         start: f64,
         end: f64,
         text: String,
         language: String,
     },
+}
+
+type VadProgressCallback = unsafe extern "C" fn(c_int, *mut c_void);
+
+unsafe extern "C" {
+    // Patched into vendored whisper.cpp (include/whisper.h + src/whisper.cpp).
+    // Bindings in src/bindings.rs may be generated from an older header, so
+    // declare it manually here.
+    fn whisper_vad_detect_speech_with_progress(
+        vctx: *mut whisper_vad_context,
+        samples: *const f32,
+        n_samples: c_int,
+        progress_callback: Option<VadProgressCallback>,
+        progress_callback_user_data: *mut c_void,
+    ) -> bool;
 }
 
 /// Decode audio to 16 kHz mono float samples through FFmpeg.
@@ -197,8 +230,51 @@ fn push_f32le(chunk: &[u8], samples: &mut Vec<f32>, carry: &mut Vec<u8>) {
     }
 }
 
+struct VadCtxGuard(*mut whisper_vad_context);
+impl Drop for VadCtxGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { whisper_vad_free(self.0) };
+        }
+    }
+}
+
+struct VadSegmentsGuard(*mut whisper_vad_segments);
+impl Drop for VadSegmentsGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { whisper_vad_free_segments(self.0) };
+        }
+    }
+}
+
+struct VadProgressCtx {
+    base: f64,
+    span: f64,
+}
+
+unsafe extern "C" fn vad_progress_cb(progress: c_int, user_data: *mut c_void) {
+    if user_data.is_null() {
+        return;
+    }
+    let ctx = &*(user_data as *const VadProgressCtx);
+    let wp = progress.clamp(0, 100) as f64;
+    emit_progress(
+        "vad",
+        ctx.base + ctx.span * wp / 100.0,
+        0,
+        0,
+        wp,
+    );
+}
+
 /// Return original-timeline sample windows (aligned to 30s) that contain speech.
-fn speech_window_clips(vad_model_path: &Path, samples: &[f32]) -> Result<Vec<(usize, usize)>, String> {
+fn speech_window_clips(
+    vad_model_path: &Path,
+    samples: &[f32],
+    vad_base: f64,
+    vad_span: f64,
+) -> Result<Vec<(usize, usize)>, String> {
     if !vad_model_path.is_file() {
         return Err(format!(
             "Thiếu model VAD Silero: {}",
@@ -208,28 +284,61 @@ fn speech_window_clips(vad_model_path: &Path, samples: &[f32]) -> Result<Vec<(us
     let model_str = vad_model_path
         .to_str()
         .ok_or_else(|| "Đường dẫn model VAD không hợp lệ".to_string())?;
-    let mut ctx = WhisperVadContext::new(model_str, WhisperVadContextParams::new())
-        .map_err(|e| format!("Không tải được model VAD Silero: {}", e))?;
-    let mut params = WhisperVadParams::new();
-    params.set_threshold(0.5);
-    params.set_min_speech_duration(0);
-    params.set_min_silence_duration(2000);
-    params.set_speech_pad(120);
-    params.set_max_speech_duration(f32::MAX);
-    let speech = ctx
-        .segments_from_samples(params, samples)
-        .map_err(|e| format!("Lỗi chạy VAD Silero: {}", e))?;
+    let model_c = CString::new(model_str)
+        .map_err(|_| "Đường dẫn model VAD không hợp lệ".to_string())?;
+    let cparams = unsafe { whisper_vad_default_context_params() };
+    let raw_ctx =
+        unsafe { whisper_vad_init_from_file_with_params(model_c.as_ptr(), cparams) };
+    if raw_ctx.is_null() {
+        return Err(format!(
+            "Không tải được model VAD Silero: {}",
+            vad_model_path.display()
+        ));
+    }
+    let ctx = VadCtxGuard(raw_ctx);
+
+    let mut params = unsafe { whisper_vad_default_params() };
+    params.threshold = 0.5;
+    params.min_speech_duration_ms = 0;
+    params.min_silence_duration_ms = 2000;
+    params.speech_pad_ms = 120;
+    params.max_speech_duration_s = f32::MAX;
+
+    let mut cb_ctx = VadProgressCtx {
+        base: vad_base,
+        span: vad_span,
+    };
+    let n_samples = samples.len().min(c_int::MAX as usize) as c_int;
+    let detected = unsafe {
+        whisper_vad_detect_speech_with_progress(
+            ctx.0,
+            samples.as_ptr(),
+            n_samples,
+            Some(vad_progress_cb),
+            (&mut cb_ctx as *mut VadProgressCtx) as *mut c_void,
+        )
+    };
+    if !detected {
+        return Err("Lỗi chạy VAD Silero: failed to detect speech".to_string());
+    }
+    let raw_segments = unsafe { whisper_vad_segments_from_probs(ctx.0, params) };
+    if raw_segments.is_null() {
+        return Err("Lỗi chạy VAD Silero: không tạo được đoạn thoại".to_string());
+    }
+    let speech = VadSegmentsGuard(raw_segments);
+    let n_segments = unsafe { whisper_vad_segments_n_segments(speech.0) };
     let audio_samples = samples.len();
     let mut windows: Vec<(usize, usize)> = Vec::new();
-    for i in 0..speech.num_segments() {
-        let Some(seg) = speech.get_segment(i) else {
-            continue;
-        };
-        if !seg.start.is_finite() || !seg.end.is_finite() {
+    for i in 0..n_segments {
+        let seg_start =
+            unsafe { whisper_vad_segments_get_segment_t0(speech.0, i) };
+        let seg_end = unsafe { whisper_vad_segments_get_segment_t1(speech.0, i) };
+        let (start_f, end_f) = (seg_start as f64, seg_end as f64);
+        if !start_f.is_finite() || !end_f.is_finite() {
             continue;
         }
-        let start_i = (seg.start as f64 * 160.0).round();
-        let end_i = (seg.end as f64 * 160.0).round();
+        let start_i = (start_f * 160.0).round();
+        let end_i = (end_f * 160.0).round();
         if !start_i.is_finite() || !end_i.is_finite() {
             continue;
         }
@@ -409,6 +518,24 @@ fn transcribe_inner(
                         language: lang,
                     });
                 }
+                "prog" => {
+                    let percent = v.get("v").and_then(Value::as_f64).unwrap_or(0.0);
+                    let phase = v
+                        .get("p")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let window = v.get("i").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    let windows = v.get("n").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    let window_percent = v.get("w").and_then(Value::as_f64).unwrap_or(0.0);
+                    on_event(AsrEvent::Progress {
+                        percent,
+                        phase,
+                        window,
+                        windows,
+                        window_percent,
+                    });
+                }
                 "err" => {
                     child_err = Some(v.get("v").and_then(Value::as_str).unwrap_or("lỗi không rõ").to_string());
                 }
@@ -471,6 +598,17 @@ fn emit(v: Value) {
     let _ = out.flush();
 }
 
+fn emit_progress(phase: &str, percent: f64, window: usize, windows: usize, window_percent: f64) {
+    emit(json!({
+        "t": "prog",
+        "v": percent.clamp(0.0, 100.0),
+        "p": phase,
+        "i": window,
+        "n": windows,
+        "w": window_percent.clamp(0.0, 100.0),
+    }));
+}
+
 /// Entry của tiến trình con: `qcut --whisper-child <root> <model> <vad> <use_vad> <lang> <n_samples>`;
 /// nhận n_samples f32 little-endian qua stdin, in sự kiện JSON mỗi dòng ra stdout.
 pub fn child_main(args: &[String]) -> i32 {
@@ -509,6 +647,13 @@ pub fn child_main(args: &[String]) -> i32 {
 
     let mut on_event = |ev: AsrEvent| match ev {
         AsrEvent::Language(l) => emit(json!({"t": "lang", "v": l})),
+        AsrEvent::Progress {
+            percent,
+            phase,
+            window,
+            windows,
+            window_percent,
+        } => emit_progress(&phase, percent, window, windows, window_percent),
         AsrEvent::Segment {
             start,
             end,
@@ -642,9 +787,14 @@ fn run_whisper(
 
     // Silero VAD needs at least a second of audio to be meaningful; skip it for tiny clips.
     let use_vad = use_vad && samples.len() >= SAMPLE_RATE;
+    // Child progress scale: with VAD, VAD 0..15, model load 15..20, ASR 20..100;
+    // without VAD, model load 0..5, ASR 5..100.
+    let (load_base, asr_base) = if use_vad { (15.0, 20.0) } else { (0.0, 5.0) };
     let windows: Vec<usize> = if use_vad {
         trace(root, "vad begin");
-        let merged = speech_window_clips(vad_model_path, samples)?;
+        emit_progress("vad", 0.0, 0, 0, 0.0);
+        let merged = speech_window_clips(vad_model_path, samples, 0.0, 15.0)?;
+        emit_progress("vad", 15.0, 0, 0, 100.0);
         trace(root, &format!("vad done windows={}", merged.len()));
         if merged.is_empty() {
             on_event(AsrEvent::Language(raw_event));
@@ -667,6 +817,7 @@ fn run_whisper(
         return Ok(());
     }
 
+    emit_progress("load", load_base, 0, 0, 0.0);
     trace(root, "load whisper model");
     // GPU chỉ có tác dụng nếu whisper-rs được build với feature vulkan/cuda; nếu không sẽ tự dùng CPU.
     let mut cparams = WhisperContextParameters::default();
@@ -680,6 +831,7 @@ fn run_whisper(
         .create_state()
         .map_err(|e| format!("Không tạo được trạng thái Whisper: {}", e))?;
     trace(root, "state created");
+    emit_progress("load", asr_base, 0, 0, 100.0);
     let threads = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
@@ -692,6 +844,7 @@ fn run_whisper(
         language_emitted = true;
     }
     let mut prev_end: f64 = 0.0;
+    let total_windows = windows.len();
 
     for (win_idx, &window_start) in windows.iter().enumerate() {
         let mut window = vec![0.0f32; WINDOW_SAMPLES];
@@ -701,11 +854,25 @@ fn run_whisper(
             window[..n].copy_from_slice(&samples[window_start..end]);
         }
         let offset = window_start as f64 / SAMPLE_RATE as f64;
+        let win_num = win_idx + 1;
+        let win_span = (100.0 - asr_base) / total_windows as f64;
+        let win_base = asr_base + win_idx as f64 * win_span;
+        emit_progress("asr", win_base, win_num, total_windows, 0.0);
 
-        let mut params = FullParams::new(SamplingStrategy::BeamSearch {
-            beam_size: 5,
-            patience: 1.0,
-        });
+        // CPU (đặc biệt CPU cũ) dùng Greedy best_of=1 và tắt temperature
+        // fallback để tránh decode lặp nhiều lần; GPU vẫn giữ BeamSearch 5.
+        let strategy = if use_gpu {
+            SamplingStrategy::BeamSearch {
+                beam_size: 5,
+                patience: 1.0,
+            }
+        } else {
+            SamplingStrategy::Greedy { best_of: 1 }
+        };
+        let mut params = FullParams::new(strategy);
+        if !use_gpu {
+            params.set_temperature_inc(0.0);
+        }
         // Mỗi cửa sổ độc lập như trước (trước đây tạo state mới mỗi cửa sổ).
         params.set_no_context(true);
         params.set_n_threads(threads);
@@ -717,17 +884,39 @@ fn run_whisper(
         params.set_print_progress(false);
         params.set_print_realtime(false);
         params.set_print_timestamps(false);
+        let mut last_cb_percent = 0i32;
+        params.set_progress_callback_safe(move |progress: i32| {
+            let p = progress.clamp(0, 100);
+            if p > last_cb_percent {
+                last_cb_percent = p;
+                let wp = p as f64;
+                emit_progress(
+                    "asr",
+                    win_base + win_span * wp / 100.0,
+                    win_num,
+                    total_windows,
+                    wp,
+                );
+            }
+        });
         let lang_param: Option<&str> = if win_idx == 0 && explicit.is_none() {
             None
         } else {
             current_language.as_deref()
         };
         params.set_language(lang_param);
-        trace(root, &format!("window {}/{} full", win_idx + 1, windows.len()));
+        trace(root, &format!("window {}/{} full", win_num, total_windows));
         state
             .full(params, &window)
             .map_err(|e| format!("Whisper nhận dạng thất bại: {}", e))?;
-        trace(root, &format!("window {}/{} full done", win_idx + 1, windows.len()));
+        emit_progress(
+            "asr",
+            win_base + win_span,
+            win_num,
+            total_windows,
+            100.0,
+        );
+        trace(root, &format!("window {}/{} full done", win_num, total_windows));
 
         if win_idx == 0 && explicit.is_none() {
             let lang_id = state.full_lang_id_from_state();

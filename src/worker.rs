@@ -445,6 +445,11 @@ fn recognize(db: &Arc<Db>, job: &Job, p: &Project) -> Result<(), String> {
     let mut saved_at: Option<Instant> = None;
     let media_src = db.asset(&media.file)?;
     let mut slice: Option<PathBuf> = None;
+    let mut last_progress = if finished {
+        ((done_until / media.duration) * 100.0).clamp(0.0, 99.0)
+    } else {
+        ((start_at / media.duration) * 100.0).clamp(0.0, 99.0)
+    };
 
     let outcome: Result<(), String> = (|| {
         if finished {
@@ -460,7 +465,7 @@ fn recognize(db: &Arc<Db>, job: &Job, p: &Project) -> Result<(), String> {
                 update(
                     db,
                     &job.id,
-                    Some(((start_at / media.duration) * 100.0).min(99.0)),
+                    Some(last_progress),
                     format!("Tiếp tục nhận dạng từ {}", format_time(start_at)),
                 );
                 let slice_name = format!("{}.wav", new_id());
@@ -499,6 +504,7 @@ fn recognize(db: &Arc<Db>, job: &Job, p: &Project) -> Result<(), String> {
                         slice = None;
                         start_at = 0.0;
                         done_until = 0.0;
+                        last_progress = 0.0;
                         language = p.source.clone();
                         segments.clear();
                         update(
@@ -509,6 +515,13 @@ fn recognize(db: &Arc<Db>, job: &Job, p: &Project) -> Result<(), String> {
                         );
                     }
                 }
+            } else {
+                update(
+                    db,
+                    &job.id,
+                    Some(last_progress),
+                    "Đang giải mã âm thanh...",
+                );
             }
 
             let model_path = Path::new(&settings.whisper_model).to_path_buf();
@@ -520,6 +533,39 @@ fn recognize(db: &Arc<Db>, job: &Job, p: &Project) -> Result<(), String> {
                         if !l.is_empty() {
                             language = l;
                         }
+                    }
+                    crate::asr::AsrEvent::Progress {
+                        percent,
+                        phase,
+                        window,
+                        windows,
+                        window_percent,
+                    } => {
+                        if !percent.is_finite() || !window_percent.is_finite() {
+                            return;
+                        }
+                        let fraction = (percent / 100.0).clamp(0.0, 1.0);
+                        let mapped = if media.duration > 0.0 {
+                            let remaining = (media.duration - start_at).max(0.0);
+                            ((start_at + fraction * remaining) / media.duration * 100.0)
+                                .clamp(0.0, 99.0)
+                        } else {
+                            0.0
+                        };
+                        if mapped > last_progress {
+                            last_progress = mapped;
+                        }
+                        let wp = window_percent.clamp(0.0, 100.0);
+                        let status = match phase.as_str() {
+                            "vad" => format!("Đang quét VAD... {:.0}%", wp),
+                            "load" => "Đang tải model Whisper...".to_string(),
+                            "asr" if windows > 0 => format!(
+                                "Đang nhận diện đoạn {}/{} ({:.0}%)...",
+                                window, windows, wp
+                            ),
+                            _ => format!("Đang nhận dạng... {:.0}%", fraction * 100.0),
+                        };
+                        update(db, &job.id, Some(last_progress), status);
                     }
                     crate::asr::AsrEvent::Segment {
                         start: st,
@@ -557,10 +603,15 @@ fn recognize(db: &Arc<Db>, job: &Job, p: &Project) -> Result<(), String> {
                             ..Default::default()
                         };
                         segments.push(seg);
+                        let seg_progress =
+                            (((start_at + en) / media.duration) * 100.0).clamp(0.0, 99.0);
+                        if seg_progress > last_progress {
+                            last_progress = seg_progress;
+                        }
                         update(
                             db,
                             &job.id,
-                            Some((((start_at + en) / media.duration) * 100.0).min(99.0)),
+                            Some(last_progress),
                             format!("Nhận dạng {}: {} câu", language, segments.len()),
                         );
                         if !segments.is_empty() {

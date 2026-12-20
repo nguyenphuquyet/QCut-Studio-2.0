@@ -359,8 +359,10 @@ if (GGML_CPU_ALL_VARIANTS)
         ggml_add_cpu_backend_variant(x64)
         ggml_add_cpu_backend_variant(sse42              SSE42)
         ggml_add_cpu_backend_variant(sandybridge        SSE42 AVX)
-        if (NOT MSVC)
-            # __FMA__ and __F16C__ are not defined in MSVC, however they are implied with AVX2/AVX512
+        if (NOT MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            # Clang (including clang-cl) exposes __FMA__ and __F16C__ directly, so
+            # AVX+F16C (Ivy Bridge) and AVX+F16C+FMA (Piledriver) variants are usable.
+            # Real MSVC cannot enable F16C without AVX2 and skips these variants.
             ggml_add_cpu_backend_variant(ivybridge      SSE42 AVX F16C)
             ggml_add_cpu_backend_variant(piledriver     SSE42 AVX F16C FMA)
         endif()

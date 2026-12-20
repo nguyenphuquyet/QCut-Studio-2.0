@@ -106,6 +106,10 @@ fn main() {
     println!("cargo:rerun-if-env-changed=GGML_CPU_ALL_VARIANTS");
     println!("cargo:rerun-if-env-changed=GGML_NATIVE");
     println!("cargo:rerun-if-env-changed=BUILD_SHARED_LIBS");
+    println!("cargo:rerun-if-env-changed=LIBCLANG_PATH");
+    println!("cargo:rerun-if-env-changed=LLVMInstallDir");
+    println!("cargo:rerun-if-env-changed=CMAKE_C_COMPILER");
+    println!("cargo:rerun-if-env-changed=CMAKE_CXX_COMPILER");
 
     // Dynamic backend loading (GGML_BACKEND_DL=ON) requires shared ggml/whisper
     // core libraries and builds every backend (including ggml-cpu-* variants)
@@ -209,7 +213,10 @@ fn main() {
         .pic(true);
 
     if cfg!(target_os = "windows") {
-        config.cxxflag("/utf-8");
+        // /utf-8 is an MSVC/clang-cl flag; GNU/MinGW toolchains reject it.
+        if target.contains("msvc") {
+            config.cxxflag("/utf-8");
+        }
         println!("cargo:rustc-link-lib=advapi32");
     }
 
@@ -315,6 +322,55 @@ fn main() {
         config.define("CMAKE_CXX_COMPILER", "icpx");
     }
 
+    // On Windows MSVC targets, build whisper.cpp/ggml with clang-cl instead of
+    // the MSVC compiler. clang-cl emits proper AVX+F16C code, allowing the
+    // ivybridge/piledriver CPU backend variants (which real MSVC cannot build)
+    // and avoiding stack-spilled SIMD code in the older AVX-only variants.
+    // The Rust compiler target stays x86_64-pc-windows-msvc; only the native
+    // CMake C/C++ compiler changes.
+    if target.contains("msvc")
+        && cfg!(target_os = "windows")
+        && !cfg!(feature = "hipblas")
+        && !cfg!(feature = "intel-sycl")
+    {
+        let clang_cl = find_clang_cl();
+        config.generator_toolset("ClangCL");
+        if env::var_os("CMAKE_C_COMPILER").is_none() {
+            let compiler = clang_cl
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "clang-cl".to_string());
+            config.define("CMAKE_C_COMPILER", &compiler);
+        }
+        if env::var_os("CMAKE_CXX_COMPILER").is_none() {
+            let compiler = clang_cl
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "clang-cl".to_string());
+            config.define("CMAKE_CXX_COMPILER", &compiler);
+        }
+        if let Some(bin) = clang_cl.as_ref().and_then(|p| p.parent()) {
+            // VS generator uses the ClangCL toolset; keep clang-cl/LLVM tools
+            // on PATH for both CMake compiler probes and MSBuild.
+            let mut paths = vec![bin.to_path_buf()];
+            if let Some(existing) = env::var_os("PATH") {
+                paths.extend(env::split_paths(&existing));
+            }
+            if let Ok(joined) = env::join_paths(paths) {
+                env::set_var("PATH", joined);
+            }
+        }
+        match &clang_cl {
+            Some(path) => println!(
+                "cargo:warning=Using clang-cl for native whisper.cpp/ggml build: {}",
+                path.display()
+            ),
+            None => println!(
+                "cargo:warning=clang-cl not found in PATH/LLVM locations; relying on Visual Studio ClangCL toolset"
+            ),
+        }
+    }
+
     let destination = config.build();
 
     add_link_search_path(&out.join("build")).unwrap();
@@ -390,7 +446,11 @@ fn main() {
 fn is_shared_output(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     if cfg!(windows) {
-        lower.ends_with(".dll") && (lower.starts_with("whisper") || lower.starts_with("ggml"))
+        lower.ends_with(".dll")
+            && (lower.starts_with("whisper")
+                || lower.starts_with("libwhisper")
+                || lower.starts_with("ggml")
+                || lower.starts_with("libggml"))
     } else {
         (lower.starts_with("libwhisper") || lower.starts_with("libggml"))
             && (lower.ends_with(".dylib") || lower.contains(".so"))
@@ -466,11 +526,21 @@ fn copy_dynamic_libraries(out: &Path) -> std::io::Result<()> {
         });
     let has_ggml_base = has("ggml-base");
     let has_cpu_variant = has("ggml-cpu-");
+    let has_ivybridge = has("ggml-cpu-ivybridge");
     if !has_whisper || !has_ggml_base || !has_cpu_variant {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             format!(
                 "Incomplete dynamic ggml/whisper build (whisper={has_whisper}, ggml-base={has_ggml_base}, ggml-cpu-*={has_cpu_variant}); files={:?}",
+                files.keys().collect::<Vec<_>>()
+            ),
+        ));
+    }
+    if cfg!(target_os = "windows") && !has_ivybridge {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!(
+                "Dynamic Windows build is missing ggml-cpu-ivybridge.dll (requires clang-cl AVX+F16C CPU variant); files={:?}",
                 files.keys().collect::<Vec<_>>()
             ),
         ));
@@ -508,6 +578,65 @@ fn copy_dynamic_libraries(out: &Path) -> std::io::Result<()> {
         copied.join(", ")
     );
     Ok(())
+}
+
+fn find_clang_cl() -> Option<PathBuf> {
+    if let Ok(path) = env::var("CMAKE_C_COMPILER") {
+        let p = PathBuf::from(&path);
+        if p.is_file() {
+            return Some(p);
+        }
+        if let Some(found) = find_on_path(&path) {
+            return Some(found);
+        }
+    }
+    if let Ok(path) = env::var("LLVMInstallDir") {
+        let candidate = PathBuf::from(path).join("bin").join("clang-cl.exe");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    if let Ok(path) = env::var("LIBCLANG_PATH") {
+        let dir = PathBuf::from(path);
+        let candidate = if dir.is_file() {
+            dir.parent().map(|d| d.join("clang-cl.exe"))
+        } else {
+            Some(dir.join("clang-cl.exe"))
+        };
+        if let Some(candidate) = candidate {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    candidates_clang_cl().into_iter().find(|p| p.is_file())
+}
+
+fn candidates_clang_cl() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(found) = find_on_path("clang-cl.exe") {
+        candidates.push(found);
+    }
+    if let Some(program_files) = env::var_os("ProgramFiles") {
+        candidates.push(
+            PathBuf::from(program_files)
+                .join("LLVM")
+                .join("bin")
+                .join("clang-cl.exe"),
+        );
+    }
+    candidates
+}
+
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    let path = env::var_os("PATH")?;
+    for dir in env::split_paths(&path) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 // From https://github.com/alexcrichton/cc-rs/blob/fba7feded71ee4f63cfe885673ead6d7b4f2f454/src/lib.rs#L2462

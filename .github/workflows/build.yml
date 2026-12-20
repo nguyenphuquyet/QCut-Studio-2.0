@@ -53,7 +53,11 @@ jobs:
           }
           $llvmBin = "C:\Program Files\LLVM\bin"
           if (-not (Test-Path (Join-Path $llvmBin "libclang.dll"))) { throw "Thiếu libclang.dll trong $llvmBin" }
+          if (-not (Test-Path (Join-Path $llvmBin "clang-cl.exe"))) { throw "Thiếu clang-cl.exe trong $llvmBin" }
           "LIBCLANG_PATH=$llvmBin" >> $env:GITHUB_ENV
+          # whisper.cpp/ggml native build dùng clang-cl (toolset ClangCL) để có
+          # ggml-cpu-ivybridge.dll (AVX + F16C); đưa LLVM vào PATH cho CMake.
+          "$llvmBin" >> $env:GITHUB_PATH
 
       # Chỉ cache cargo registry, không cache target: cache target của rust-cache
       # có thể thiếu rlib/fingerprint hoặc xoá DLL/lib động whisper/ggml trong
@@ -84,6 +88,54 @@ jobs:
           cargo clean -p whisper-rs-sys
           cargo build --release --locked
 
+      - name: Verify clang-cl CPU backends
+        shell: pwsh
+        run: |
+          $out = Get-ChildItem "target\release\build" -Directory -Filter "whisper-rs-sys-*" |
+            ForEach-Object { Join-Path $_.FullName "out\build" } |
+            Where-Object { Test-Path $_ } |
+            Select-Object -First 1
+          if (-not $out) { throw "Không tìm thấy thư mục build CMake của whisper-rs-sys" }
+          $cache = Join-Path $out "CMakeCache.txt"
+          $cacheText = Get-Content $cache -Raw
+          if ($cacheText -notmatch "CMAKE_CXX_COMPILER:FILEPATH=.*clang-cl\.exe") {
+            throw "whisper.cpp/ggml không được cấu hình bằng clang-cl"
+          }
+          $ivyProj = Get-ChildItem $out -Recurse -Filter "ggml-cpu-ivybridge.vcxproj" -File | Select-Object -First 1
+          if (-not $ivyProj) { throw "Thiếu project ggml-cpu-ivybridge (CMake không tạo biến thể ivybridge)" }
+          $ivyText = Get-Content $ivyProj.FullName -Raw
+          if ($ivyText -notmatch "<PlatformToolset>ClangCL</PlatformToolset>") {
+            throw "ggml-cpu-ivybridge không dùng toolset ClangCL"
+          }
+          if ($ivyText -notmatch "/clang:-mavx(?!2)" -or $ivyText -notmatch "/clang:-mf16c") {
+            throw "ggml-cpu-ivybridge thiếu cờ -mavx/-mf16c"
+          }
+          if ($ivyText -match "/clang:-mavx2" -or $ivyText -match "/clang:-mbmi2") {
+            throw "ggml-cpu-ivybridge không được chứa AVX2/BMI2"
+          }
+          $releaseDir = "target\release"
+          $ivyDll = Join-Path $releaseDir "ggml-cpu-ivybridge.dll"
+          if (-not (Test-Path $ivyDll)) { throw "Thiếu $ivyDll sau khi build" }
+          $cpuDlls = @(Get-ChildItem $releaseDir -Filter "ggml-cpu-*.dll" -File | Sort-Object Name)
+          Write-Host ("CPU variants: " + (($cpuDlls | ForEach-Object { $_.Name }) -join ", "))
+          foreach ($need in @(
+            "ggml-cpu-x64.dll",
+            "ggml-cpu-sse42.dll",
+            "ggml-cpu-sandybridge.dll",
+            "ggml-cpu-ivybridge.dll",
+            "ggml-cpu-piledriver.dll",
+            "ggml-cpu-haswell.dll",
+            "ggml-cpu-skylakex.dll",
+            "ggml-cpu-cannonlake.dll",
+            "ggml-cpu-cascadelake.dll",
+            "ggml-cpu-icelake.dll",
+            "ggml-cpu-alderlake.dll"
+          )) {
+            if (-not ($cpuDlls | Where-Object { $_.Name -eq $need })) {
+              throw "Thiếu biến thể CPU $need trong $releaseDir"
+            }
+          }
+
       - name: Stage app and create portable zip
         id: package
         shell: pwsh
@@ -103,13 +155,20 @@ jobs:
               throw "Thiếu $dll động của whisper/ggml trong $releaseDir (cần GGML_BACKEND_DL=ON + BUILD_SHARED_LIBS=ON)"
             }
           }
-          $cpuDlls = @(Get-ChildItem $releaseDir -Filter "ggml-cpu-*.dll" -File)
+          $cpuDlls = @(Get-ChildItem $releaseDir -Filter "ggml-cpu-*.dll" -File | Sort-Object Name)
           if ($cpuDlls.Count -eq 0) {
             throw "Thiếu backend ggml-cpu-*.dll trong $releaseDir (cần GGML_CPU_ALL_VARIANTS=ON)"
+          }
+          if (-not ($cpuDlls | Where-Object { $_.Name -eq "ggml-cpu-ivybridge.dll" })) {
+            throw "Thiếu ggml-cpu-ivybridge.dll trong $releaseDir (cần build whisper.cpp bằng clang-cl)"
           }
           Copy-Item (Join-Path $releaseDir "whisper.dll") $folder -Force
           foreach ($dll in @(Get-ChildItem $releaseDir -Filter "ggml*.dll" -File)) {
             Copy-Item $dll.FullName $folder -Force
+          }
+          $stagedCpuDlls = @(Get-ChildItem $folder -Filter "ggml-cpu-*.dll" -File)
+          if ($stagedCpuDlls.Count -ne $cpuDlls.Count) {
+            throw "Số backend ggml-cpu-*.dll trong gói ($($stagedCpuDlls.Count)) không khớp build ($($cpuDlls.Count))"
           }
           Write-Host ("Dynamic ggml DLLs: " + (($cpuDlls | ForEach-Object { $_.Name }) -join ", "))
 

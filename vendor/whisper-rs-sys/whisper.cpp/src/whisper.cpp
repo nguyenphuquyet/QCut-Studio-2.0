@@ -5083,10 +5083,12 @@ struct whisper_vad_context * whisper_vad_init_with_params(
     return vctx;
 }
 
-bool whisper_vad_detect_speech(
+bool whisper_vad_detect_speech_with_progress(
         struct whisper_vad_context * vctx,
         const float * samples,
-        int n_samples) {
+        int n_samples,
+        whisper_vad_progress_callback progress_callback,
+        void * progress_callback_user_data) {
     int n_chunks = n_samples / vctx->n_window;
     if (n_samples % vctx->n_window != 0) {
         n_chunks += 1;  // Add one more chunk for remaining samples.
@@ -5094,6 +5096,10 @@ bool whisper_vad_detect_speech(
 
     WHISPER_LOG_INFO("%s: detecting speech in %d samples\n", __func__, n_samples);
     WHISPER_LOG_INFO("%s: n_chunks: %d\n", __func__, n_chunks);
+
+    if (progress_callback) {
+        progress_callback(0, progress_callback_user_data);
+    }
 
     // Reset LSTM hidden/cell states
     ggml_backend_buffer_clear(vctx->buffer, 0);
@@ -5117,6 +5123,7 @@ bool whisper_vad_detect_speech(
 
     // we are going to reuse the graph multiple times for each chunk
     const int64_t t_start_vad_us = ggml_time_us();
+    int last_progress = 0;
 
     for (int i = 0; i < n_chunks; i++) {
         const int idx_start = i * vctx->n_window;
@@ -5154,6 +5161,14 @@ bool whisper_vad_detect_speech(
         // Get the probability for this chunk.
         ggml_backend_tensor_get(prob, &vctx->probs[i], 0, sizeof(float));
 
+        if (progress_callback) {
+            const int progress = (int) ((int64_t) (i + 1) * 100 / n_chunks);
+            if (progress != last_progress) {
+                last_progress = progress;
+                progress_callback(progress, progress_callback_user_data);
+            }
+        }
+
         //WHISPER_LOG_DEBUG("chunk %d: p = %7.3f\n", i, probs[i]);
     }
 
@@ -5163,6 +5178,13 @@ bool whisper_vad_detect_speech(
     ggml_backend_sched_reset(sched);
 
     return true;
+}
+
+bool whisper_vad_detect_speech(
+        struct whisper_vad_context * vctx,
+        const float * samples,
+        int n_samples) {
+    return whisper_vad_detect_speech_with_progress(vctx, samples, n_samples, nullptr, nullptr);
 }
 
 int whisper_vad_segments_n_segments(struct whisper_vad_segments * segments) {
