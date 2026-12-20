@@ -324,9 +324,146 @@ fn paint_caption_icon(
     }
 }
 
+/// True on macOS builds, where the title bar uses native-style traffic lights on
+/// the left instead of Windows-style caption buttons on the right.
+pub(super) const fn is_macos() -> bool {
+    cfg!(target_os = "macos")
+}
+
+/// Width reserved at the left edge of a 48px header on macOS for the traffic lights.
+pub(super) const MAC_TITLE_INSET: f32 = 78.0;
+
+/// In-window tooltip used by the custom caption buttons, painted in its own
+/// unclipped layer and clamped to the viewport so it never spills outside the
+/// window border.
+fn caption_tooltip(ctx: &Context, text: &str, anchor: Rect) {
+    let viewport = ctx.content_rect();
+    let painter = ctx.layer_painter(LayerId::new(
+        Order::Tooltip,
+        Id::new("qcut_caption_tooltip"),
+    ));
+    let font = theme::font(12.0);
+    let galley = painter.layout_no_wrap(text.to_owned(), font, theme::text());
+    let pad = Vec2::new(8.0, 5.0);
+    let size = galley.size() + pad * 2.0;
+    let mut pos = Pos2::new(anchor.center().x - size.x * 0.5, anchor.bottom() + 6.0);
+    if pos.y + size.y > viewport.bottom() - 4.0 {
+        pos.y = anchor.top() - 6.0 - size.y;
+    }
+    pos.x = pos.x.clamp(
+        viewport.left() + 4.0,
+        (viewport.right() - 4.0 - size.x).max(viewport.left() + 4.0),
+    );
+    pos.y = pos.y.clamp(
+        viewport.top() + 4.0,
+        (viewport.bottom() - 4.0 - size.y).max(viewport.top() + 4.0),
+    );
+    let tip_rect = Rect::from_min_size(pos, size);
+    painter.rect(
+        tip_rect,
+        CornerRadius::same(6),
+        theme::panel2(),
+        Stroke::new(1.0, theme::line_strong()),
+        StrokeKind::Inside,
+    );
+    painter.galley(pos + pad, galley, theme::text());
+}
+
+/// macOS-style traffic-light buttons (close / minimize / zoom) drawn at the left
+/// edge of `area` (the 48px header). Coloured when the window is focused or the
+/// pointer hovers one of them, neutral grey otherwise.
+fn mac_window_controls(ui: &mut Ui, area: Rect) {
+    let ctx = ui.ctx().clone();
+    let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+    let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+    let diameter = 12.0_f32;
+    let gap = 8.0_f32;
+    let left = area.left() + 20.0;
+    let cy = (area.top() + 24.0).min(area.top() + area.height() * 0.5);
+    let specs: [(WinCtrl, [u8; 3], [u8; 3], &str); 3] = [
+        (WinCtrl::Close, [255, 95, 87], [224, 68, 62], "Đóng"),
+        (WinCtrl::Minimize, [254, 188, 46], [222, 161, 35], "Thu nhỏ"),
+        (
+            WinCtrl::Maximize,
+            [40, 200, 64],
+            [26, 171, 41],
+            if maximized { "Khôi phục" } else { "Phóng to" },
+        ),
+    ];
+    let mut tip: Option<(String, Rect)> = None;
+    for (i, (kind, fill, edge, tip_text)) in specs.iter().enumerate() {
+        let cx = left + diameter * 0.5 + (diameter + gap) * i as f32;
+        let center = Pos2::new(cx, cy);
+        let hit = Rect::from_center_size(center, Vec2::splat(diameter + 8.0));
+        let id = ui.id().with(("mac_traffic_light", i));
+        let resp = ui.interact(hit, id, Sense::click());
+        let hovered = resp.hovered();
+        let active = focused || hovered;
+        let fill_color = if active {
+            Color32::from_rgb(fill[0], fill[1], fill[2])
+        } else {
+            Color32::from_rgb(196, 196, 196)
+        };
+        let edge_color = if active {
+            Color32::from_rgb(edge[0], edge[1], edge[2])
+        } else {
+            Color32::from_rgb(178, 178, 178)
+        };
+        ui.painter()
+            .circle_filled(center, diameter * 0.5, fill_color);
+        ui.painter()
+            .circle_stroke(center, diameter * 0.5, Stroke::new(0.8, edge_color));
+        if hovered {
+            let glyph = Stroke::new(1.3, Color32::from_rgba_unmultiplied(0, 0, 0, 160));
+            let r = diameter * 0.5;
+            let p = |dx: f32, dy: f32| Pos2::new(cx + dx, cy + dy);
+            match kind {
+                WinCtrl::Close => {
+                    let d = r * 0.42;
+                    ui.painter().line_segment([p(-d, -d), p(d, d)], glyph);
+                    ui.painter().line_segment([p(d, -d), p(-d, d)], glyph);
+                }
+                WinCtrl::Minimize => {
+                    let d = r * 0.5;
+                    ui.painter().line_segment([p(-d, 0.0), p(d, 0.0)], glyph);
+                }
+                WinCtrl::Maximize => {
+                    let d = r * 0.42;
+                    ui.painter().line_segment([p(-d, 0.0), p(d, 0.0)], glyph);
+                    ui.painter().line_segment([p(0.0, -d), p(0.0, d)], glyph);
+                }
+            }
+        }
+        if hovered {
+            tip = Some(((*tip_text).to_string(), hit));
+        }
+        if resp.clicked() {
+            match kind {
+                WinCtrl::Minimize => {
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                }
+                WinCtrl::Maximize => {
+                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+                }
+                WinCtrl::Close => {
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+            }
+        }
+    }
+    if let Some((text, anchor)) = tip {
+        caption_tooltip(&ctx, &text, anchor);
+    }
+}
+
 /// Three custom caption buttons (minimize / maximize-restore / close), each 46px wide
 /// and spanning the full height of `area` (titlebar), flush to its right edge.
+/// On macOS the native-style traffic lights are drawn at the left edge instead.
 pub(super) fn window_controls(ui: &mut Ui, area: Rect) {
+    if is_macos() {
+        mac_window_controls(ui, area);
+        return;
+    }
     let ctx = ui.ctx().clone();
     let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
     let btn_w = 46.0_f32;
@@ -395,39 +532,8 @@ pub(super) fn window_controls(ui: &mut Ui, area: Rect) {
             }
         }
     }
-    // In-window caption tooltip: painted in its own unclipped layer and clamped to the
-    // viewport so it never spills outside the window border.
     if let Some((text, anchor)) = tip {
-        let viewport = ctx.content_rect();
-        let painter = ctx.layer_painter(LayerId::new(
-            Order::Tooltip,
-            Id::new("qcut_caption_tooltip"),
-        ));
-        let font = theme::font(12.0);
-        let galley = painter.layout_no_wrap(text, font, theme::text());
-        let pad = Vec2::new(8.0, 5.0);
-        let size = galley.size() + pad * 2.0;
-        let mut pos = Pos2::new(anchor.center().x - size.x * 0.5, anchor.bottom() + 6.0);
-        if pos.y + size.y > viewport.bottom() - 4.0 {
-            pos.y = anchor.top() - 6.0 - size.y;
-        }
-        pos.x = pos.x.clamp(
-            viewport.left() + 4.0,
-            (viewport.right() - 4.0 - size.x).max(viewport.left() + 4.0),
-        );
-        pos.y = pos.y.clamp(
-            viewport.top() + 4.0,
-            (viewport.bottom() - 4.0 - size.y).max(viewport.top() + 4.0),
-        );
-        let tip_rect = Rect::from_min_size(pos, size);
-        painter.rect(
-            tip_rect,
-            CornerRadius::same(6),
-            theme::panel2(),
-            Stroke::new(1.0, theme::line_strong()),
-            StrokeKind::Inside,
-        );
-        painter.galley(pos + pad, galley, theme::text());
+        caption_tooltip(&ctx, &text, anchor);
     }
 }
 
@@ -1367,7 +1473,9 @@ impl super::App {
                     .inner_margin(Margin {
                         left: 16,
                         right: 16,
-                        top: 20,
+                        // macOS: leave room at the top of the sidebar for the
+                        // traffic lights drawn over the window's top-left corner.
+                        top: if is_macos() { 40 } else { 20 },
                         bottom: 16,
                     }),
             )
@@ -1483,7 +1591,7 @@ impl super::App {
                     0,
                     theme::line(),
                 );
-                {
+                if !is_macos() {
                     let mut bar_ui = ui.new_child(
                         UiBuilder::new()
                             .max_rect(bar_rect)
@@ -1709,6 +1817,15 @@ impl super::App {
                     });
                     });
             });
+        // macOS: traffic lights over the top-left sidebar strip. Registered after
+        // the drag surface so clicks on the buttons win over window dragging.
+        if is_macos() {
+            let strip = Rect::from_min_size(
+                root_rect.min,
+                Vec2::new(MAC_TITLE_INSET, 48.0_f32.min(root_rect.height())),
+            );
+            window_controls(ui, strip);
+        }
         titlebar_drag_handle(ctx, &title_drag);
 
         // ---- actions ----

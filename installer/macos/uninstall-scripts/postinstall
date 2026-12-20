@@ -1,0 +1,28 @@
+#!/bin/bash
+# QCut Studio uninstaller: removes the application and its receipts/caches.
+# User projects stored in ~/Library/Application Support/QCut Studio/data are
+# intentionally kept (same behaviour as the Windows MSI uninstaller); delete
+# that folder manually if you also want to remove your projects.
+APP="/Applications/QCut Studio.app"
+BUNDLE_ID="com.qcutstudio.app"
+
+/usr/bin/pkill -x qcut-studio >/dev/null 2>&1 || true
+rm -rf "${APP}"
+rm -rf "/Library/Application Support/QCut Studio"
+
+CONSOLE_USER="$(/usr/bin/stat -f%Su /dev/console 2>/dev/null || true)"
+if [ -n "${CONSOLE_USER}" ] && [ "${CONSOLE_USER}" != "root" ] && [ "${CONSOLE_USER}" != "loginwindow" ]; then
+  USER_HOME="$(/usr/bin/dscl . -read "/Users/${CONSOLE_USER}" NFSHomeDirectory 2>/dev/null | /usr/bin/awk '{print $2}')"
+  if [ -n "${USER_HOME}" ] && [ -d "${USER_HOME}" ]; then
+    rm -rf "${USER_HOME}/Library/Caches/QCut Studio"
+    rm -rf "${USER_HOME}/Library/Caches/${BUNDLE_ID}"
+    rm -rf "${USER_HOME}/Library/Logs/QCut Studio"
+    rm -rf "${USER_HOME}/Library/Saved Application State/${BUNDLE_ID}.savedState"
+    rm -f "${USER_HOME}/Library/Preferences/${BUNDLE_ID}.plist"
+  fi
+fi
+
+# Forget package receipts so Installer no longer reports the app as installed.
+/usr/sbin/pkgutil --forget "${BUNDLE_ID}" >/dev/null 2>&1 || true
+/usr/sbin/pkgutil --forget "${BUNDLE_ID}.uninstall" >/dev/null 2>&1 || true
+exit 0

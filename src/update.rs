@@ -480,9 +480,12 @@ pub fn open_url(url: &str) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .spawn()
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.args(["/C", "start", "", url]);
+        // Never flash a console window next to the GUI app.
+        cmd.creation_flags(0x08000000);
+        cmd.spawn()
             .map(|_| ())
             .map_err(|e| format!("Không mở được trình duyệt: {}", e))
     }
@@ -569,6 +572,22 @@ pub fn launch_update(path: &Path) -> Result<(), String> {
                     .map_err(|e| format!("Không mở được bộ cài đặt: {}", e))
             }
             #[cfg(not(windows))]
+            {
+                open_folder_for(path)
+            }
+        }
+        // macOS installers: Installer.app handles .pkg, DiskImageMounter opens
+        // .dmg — both are launched through LaunchServices without a terminal.
+        "pkg" | "dmg" => {
+            #[cfg(target_os = "macos")]
+            {
+                std::process::Command::new("open")
+                    .arg(path)
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|e| format!("Không mở được bộ cài đặt: {}", e))
+            }
+            #[cfg(not(target_os = "macos"))]
             {
                 open_folder_for(path)
             }

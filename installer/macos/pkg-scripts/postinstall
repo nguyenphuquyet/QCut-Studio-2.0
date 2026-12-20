@@ -1,0 +1,10 @@
+#!/bin/bash
+# Installed into /Applications/QCut Studio.app: clear quarantine attributes and
+# make sure the main executable can be launched from Finder/LaunchServices.
+APP="/Applications/QCut Studio.app"
+if [ -d "${APP}" ]; then
+  /usr/bin/xattr -cr "${APP}" >/dev/null 2>&1 || true
+  chmod +x "${APP}/Contents/MacOS/qcut-studio" >/dev/null 2>&1 || true
+  /usr/bin/touch "${APP}" >/dev/null 2>&1 || true
+fi
+exit 0

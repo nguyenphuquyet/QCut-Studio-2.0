@@ -14,7 +14,7 @@
 - Quản lý phân đoạn, phụ đề, lồng tiếng (Piper), nhạc nền, overlay
 - Thiết kế layer trên preview, timeline nhiều track
 - Xuất video hoàn chỉnh bằng FFmpeg
-- Giao diện sáng/tối, cửa sổ tùy biến không viền
+- Giao diện sáng/tối, cửa sổ tùy biến không viền; trên macOS dùng nút điều khiển cửa sổ kiểu traffic lights (đỏ/vàng/xanh) ở góc trên bên trái như ứng dụng macOS bản địa và đóng gói thành `QCut Studio.app` (mở từ Finder/Launchpad, không mở kèm Terminal)
 
 ## Yêu cầu build
 
@@ -56,8 +56,9 @@ public/                  # logo, nhạc mẫu (public/music)
 licenses/                # giấy phép ONNX Runtime / VC++ runtime
 tools/
   ffmpeg/                # ffmpeg, ffprobe (bản static)
-  piper/                 # Piper TTS
-  python/                # python-build-standalone + faster-whisper (bản install_only_stripped)
+  piper/                 # Piper TTS: Windows dùng piper.exe; Linux/macOS dùng wrapper
+                         # `piper` (shell) + `piper_cli.py` gọi piper-tts trong tools/python/
+  python/                # python-build-standalone + faster-whisper + piper-tts (bản install_only_stripped)
                          # Windows: tools/python/python.exe · Linux/macOS: tools/python/bin/python3
   whisper/
     whisper_worker.py    # worker Python nhận dạng giọng nói (faster-whisper)
@@ -66,13 +67,16 @@ tools/
     rapidocr/            # model RapidOCR (.onnx) + từ điển (.txt)
 ```
 
-Khi chạy từ repo (`cargo run`), các thư mục được tìm ở thư mục gốc dự án. Với bản cài đặt/portable, ứng dụng tự tìm cạnh file exe nên chạy được từ lối tắt hoặc thư mục làm việc bất kỳ.
+Khi chạy từ repo (`cargo run`), các thư mục được tìm ở thư mục gốc dự án. Với bản cài đặt/portable, ứng dụng tự tìm cạnh file exe nên chạy được từ lối tắt hoặc thư mục làm việc bất kỳ. Trên macOS, bên trong `QCut Studio.app`, file thực thi và `libonnxruntime.dylib` nằm ở `Contents/MacOS/`, còn `assets/`, `public/`, `tools/`, `licenses/` nằm ở `Contents/Resources/`; dữ liệu người dùng được lưu tại `~/Library/Application Support/QCut Studio/data` (không ghi vào trong bundle `.app`).
+
+> Mở ứng dụng không kèm cửa sổ terminal: Windows build với subsystem `windows` (mọi tiến trình con như FFmpeg/Python/Piper đều chạy ẩn console), macOS đóng gói dạng `QCut Studio.app` (mở bằng Finder/Launchpad/Installer), Linux chạy trực tiếp file nhị phân.
 
 > `tools/python/` (Python + faster-whisper) được tạo trong bước đóng gói CI, không lưu trong git. Khi chạy dev từ repo chưa có `tools/python/`, ứng dụng có thể tải Python runtime + cài `faster-whisper` trong ứng dụng vào `<data_dir>/tools/python/`; bản cài đặt/portable luôn đi kèm sẵn `tools/python/`. Chỉ model Whisper mới được tải trong ứng dụng.
 
 ## Dữ liệu & công cụ
 
 - **Đã tích hợp sẵn** trong bộ cài/bản portable: FFmpeg/FFprobe, Piper cùng giọng tiếng Việt, model RapidOCR + từ điển, worker `tools/whisper/whisper_worker.py`, Python runtime độc lập (`python-build-standalone`, CPython 3.12) kèm `faster-whisper`/`CTranslate2` (chỉ CPU/CTranslate2, không cài `torch`), cùng thư viện ONNX Runtime động chính thức bản CPU-only (Windows kèm VC++ runtime app-local; Linux/macOS kèm `.so`/`.dylib`). Bước đóng gói xóa `pip`, `setuptools`, `wheel`, `ensurepip`, `__pycache__`, `*.pyc`/`*.pyo` và các thư mục `tests` trong `site-packages` để giảm dung lượng bộ cài.
+- **Piper đa nền tảng:** Windows dùng binary native `tools/piper/piper.exe` (bản Windows x64 lưu trong repo). Linux/macOS dùng gói `piper-tts==1.9.2` (wheel chính thức cho Linux x64, macOS arm64 và macOS x86_64) cài trong `tools/python/`, gọi qua wrapper `tools/piper/piper` + `tools/piper/piper_cli.py` với cùng giao diện dòng lệnh (`--model`, `--output_file`, `--length_scale`, text qua stdin) nên ứng dụng gọi Piper giống nhau trên mọi nền tảng. CI chạy thử tổng hợp giọng tiếng Việt thật trên cả Linux và macOS để xác nhận Piper hoạt động trước khi đóng gói.
 - **Chỉ model Whisper (faster-whisper)** được tải trong ứng dụng (mục Cài đặt → Model Whisper) và lưu ở `<dữ liệu>/models/faster-whisper/<id>/` (gồm `config.json`, `model.bin`, tokenizer/vocabulary). Các model có sẵn: `tiny`, `base`, `small`, `medium`, `large-v3-turbo` (tải từ repo Hugging Face faster-whisper tương ứng).
 - **Nhận dạng lời thoại** chạy worker Python ngoài (`tools/whisper/whisper_worker.py`) dùng `faster_whisper.WhisperModel`: CPU `device="cpu", compute_type="int8"`; GPU `device="cuda", compute_type="float16"` (tự fallback CPU `int8` khi không có CUDA); hỗ trợ bật/tắt VAD tích hợp (`vad_filter=True/False`). Audio được giải mã bằng FFmpeg sang 16 kHz mono float32 và truyền qua stdin; worker xuất sự kiện JSON từng dòng (`lang`, `prog`, `seg`, `done`, `err`) để UI cập nhật `%` và phụ đề theo thời gian thực.
 - **Cài lại / sửa lỗi môi trường Whisper:** mục Cài đặt → Model Whisper hiển thị trạng thái môi trường Python + faster-whisper và có nút **Cài lại / Sửa lỗi môi trường Whisper** (cài bản dự phòng vào `<dữ liệu>/tools/python/`) để khôi phục khi bản đóng gói bị thiếu/hỏng hoặc khi chạy dev.
@@ -136,11 +140,22 @@ Workflow `.github/workflows/build.yml` tự động build đa nền tảng:
 | Nền tảng | Runner | Đóng gói |
 | --- | --- | --- |
 | Windows x64 | `windows-latest` (MSVC) | Bộ cài MSI `QCut-Studio-<version>-win-x64.msi` (WiX v3, cài theo người dùng vào `%LOCALAPPDATA%\Programs\QCut Studio`) + bản portable `.zip`; đầy đủ exe + ONNX Runtime động CPU-only (`onnxruntime.dll`, `onnxruntime_providers_shared.dll`) + VC++ runtime + `assets/` + `public/` + `licenses/` + `tools/` (Piper, RapidOCR, FFmpeg/FFprobe, `python/` gồm python-build-standalone + faster-whisper, `whisper/whisper_worker.py`) |
-| Linux x64 | `ubuntu-latest` | Một file nén duy nhất `QCut-Studio-<version>-linux-x64.tar.gz` (nhị phân + `libonnxruntime.so` + `libonnxruntime_providers_shared.so` + `assets/` + `public/` + `licenses/` + `tools/` gồm model Piper/RapidOCR, FFmpeg/FFprobe, `python/` gồm python-build-standalone + faster-whisper và `whisper/whisper_worker.py`) |
-| macOS arm64 | `macos-latest` | Một file nén duy nhất `QCut-Studio-<version>-macos-arm64.zip` (nhị phân + `libonnxruntime.dylib` + `assets/` + `public/` + `licenses/` + `tools/` gồm model Piper/RapidOCR, FFmpeg/FFprobe, `python/` gồm python-build-standalone + faster-whisper và `whisper/whisper_worker.py`; ONNX Runtime 1.23.2 chính thức cho macOS arm64) |
-| macOS x86_64 (Intel) | `macos-15-intel` | Một file nén duy nhất `QCut-Studio-<version>-macos-x86_64.zip` (cấu trúc giống bản macOS arm64, dùng `libonnxruntime.dylib`, FFmpeg/FFprobe `darwin-x64`, Python `x86_64-apple-darwin` và `onnxruntime==1.23.2` cho faster-whisper; ONNX Runtime 1.23.2 là bản chính thức cuối cùng còn hỗ trợ macOS x86_64) |
+| Linux x64 | `ubuntu-latest` | Một file nén duy nhất `QCut-Studio-<version>-linux-x64.tar.gz` (nhị phân + `libonnxruntime.so` + `libonnxruntime_providers_shared.so` + `assets/` + `public/` + `licenses/` + `tools/` gồm model Piper/RapidOCR, Piper wrapper + `piper-tts` trong `python/`, FFmpeg/FFprobe, `python/` gồm python-build-standalone + faster-whisper và `whisper/whisper_worker.py`) |
+| macOS arm64 | `macos-latest` | `QCut Studio.app` đóng gói trong 4 định dạng: `QCut-Studio-<version>-macos-arm64.dmg` (kéo thả vào Applications), bộ cài `QCut-Studio-<version>-macos-arm64.pkg`, bộ gỡ cài đặt `QCut-Studio-<version>-macos-arm64-uninstall.pkg` và bản portable `QCut-Studio-<version>-macos-arm64.zip`; bên trong gồm nhị phân + `libonnxruntime.dylib` (trong `Contents/MacOS`) và `assets/`, `public/`, `licenses/`, `tools/` (Piper wrapper + `piper-tts`, model Piper/RapidOCR, FFmpeg/FFprobe, `python/` gồm python-build-standalone + faster-whisper, `whisper/whisper_worker.py`) trong `Contents/Resources`; ONNX Runtime 1.23.2 chính thức cho macOS arm64 |
+| macOS x86_64 (Intel) | `macos-15-intel` | Cùng 4 định dạng như bản macOS arm64 (`QCut-Studio-<version>-macos-x86_64.dmg/.pkg/-uninstall.pkg/.zip`), dùng `libonnxruntime.dylib`, FFmpeg/FFprobe `darwin-x64`, Python `x86_64-apple-darwin`, `onnxruntime==1.23.2` và `piper-tts==1.9.2` cho macOS x86_64; ONNX Runtime 1.23.2 là bản chính thức cuối cùng còn hỗ trợ macOS x86_64 |
 
 - Mọi lần push/PR hoặc chạy tay đều upload artifact build.
 - Khi push tag dạng `v*`, job `release` tạo GitHub Release và đính kèm toàn bộ gói của các nền tảng.
 - Không còn bước cài LLVM/CMake/clang-cl hay đóng gói `whisper.dll`/`ggml*.dll`/model VAD Silero. Model Whisper (faster-whisper) được tải trong ứng dụng vào `<data_dir>/models/faster-whisper/`.
-- Bộ Piper binary đóng gói sẵn trong repo là bản Windows x64 (`tools/piper/piper.exe`). Trên Linux/macOS, bản build kèm sẵn model Piper/RapidOCR; Piper có thể dùng binary cài trên hệ thống (`PATH` hoặc cấu hình trong Cài đặt).
+- Piper trên Linux/macOS được cài bằng `pip install piper-tts==1.9.2` vào `tools/python/` (wheel chính thức cho Linux x64 / macOS arm64 / macOS x86_64) và gọi qua wrapper `tools/piper/piper`; CI kiểm tra tổng hợp giọng tiếng Việt thật bằng chính wrapper này trên cả Linux và macOS. Bản Windows vẫn dùng `tools/piper/piper.exe` trong repo.
+
+### Gói cài đặt & gỡ cài đặt macOS
+
+Script `installer/macos/package.sh` (chạy trong CI trên runner macOS) dựng `QCut Studio.app`, sinh icon `.icns` từ `public/logo.png`, ký ad-hoc (`codesign --sign -`) và tạo:
+
+- **DMG**: `QCut-Studio-<version>-macos-<arch>.dmg` chứa `QCut Studio.app` + lối tắt `Applications` (kéo thả để cài).
+- **PKG cài đặt**: `QCut-Studio-<version>-macos-<arch>.pkg` — cài `QCut Studio.app` vào `/Applications`, script `postinstall` xóa cờ quarantine để ứng dụng mở được ngay.
+- **PKG gỡ cài đặt**: `QCut-Studio-<version>-macos-<arch>-uninstall.pkg` — xóa `/Applications/QCut Studio.app`, cache/log và receipt của gói; **giữ lại** dữ liệu dự án trong `~/Library/Application Support/QCut Studio/` (giống bộ gỡ MSI trên Windows giữ `data\`). Muốn xóa sạch dữ liệu, xóa thủ công thư mục đó sau khi gỡ.
+- **ZIP portable**: `QCut-Studio-<version>-macos-<arch>.zip` chứa `QCut Studio.app`.
+
+Vì bản build không có Developer ID (chưa notarize), khi tải qua trình duyệt macOS có thể cảnh báo "unidentified developer": bấm chuột phải → **Open** (hoặc `xattr -dr com.apple.quarantine "/Applications/QCut Studio.app"`). Ứng dụng cũng tự xóa cờ quarantine của bundle khi khởi động để các công cụ đi kèm (Python, FFmpeg, Piper) chạy được. Ứng dụng được mở dưới dạng `.app` qua Finder/Launchpad/Installer nên **không mở kèm cửa sổ Terminal**.

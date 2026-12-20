@@ -1,0 +1,5 @@
+#!/bin/bash
+# Close a running copy before replacing the app so the installer can overwrite
+# the bundle cleanly.
+/usr/bin/pkill -x qcut-studio >/dev/null 2>&1 || true
+exit 0

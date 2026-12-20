@@ -1,0 +1,19 @@
+#!/bin/sh
+# Unix launcher for the bundled Piper TTS runtime (piper-tts Python package).
+# Windows uses piper.exe instead. Locates the bundled Python in tools/python/
+# relative to this script and forwards all arguments plus stdin to piper_cli.py.
+set -e
+DIR="$(cd "$(dirname "$0")" && pwd)"
+for PY in \
+  "$DIR/../python/bin/python3" \
+  "$DIR/../python/bin/python3.12" \
+  "$DIR/../python/bin/python"; do
+  if [ -x "$PY" ]; then
+    exec "$PY" "$DIR/piper_cli.py" "$@"
+  fi
+done
+if command -v python3 >/dev/null 2>&1; then
+  exec python3 "$DIR/piper_cli.py" "$@"
+fi
+echo "piper: bundled Python runtime not found (expected tools/python/bin/python3)" >&2
+exit 127

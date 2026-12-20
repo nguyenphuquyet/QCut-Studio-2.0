@@ -19,6 +19,24 @@ use crate::model::{Settings, WHISPER_MODELS};
 pub fn base_root() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
+            // macOS .app bundle: the executable lives in Contents/MacOS while
+            // resources (tools/, assets/, public/, licenses/) live in
+            // Contents/Resources.
+            #[cfg(target_os = "macos")]
+            {
+                if dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy() == "MacOS")
+                    .unwrap_or(false)
+                {
+                    if let Some(contents) = dir.parent() {
+                        let resources = contents.join("Resources");
+                        if resources.is_dir() {
+                            return resources;
+                        }
+                    }
+                }
+            }
             let p = dir.to_string_lossy().replace('\\', "/").to_lowercase();
             if !p.contains("/target/debug") && !p.contains("/target/release") {
                 return dir.to_path_buf();
@@ -41,6 +59,20 @@ pub fn tools_root() -> PathBuf {
 /// Per-user writable data directory used when the app lives in a read-only
 /// location such as `C:\Program Files\QCut Studio`.
 fn user_data_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.trim().is_empty() {
+                return Some(
+                    PathBuf::from(home)
+                        .join("Library")
+                        .join("Application Support")
+                        .join("QCut Studio")
+                        .join("data"),
+                );
+            }
+        }
+    }
     for key in ["LOCALAPPDATA", "APPDATA"] {
         if let Ok(v) = std::env::var(key) {
             if !v.trim().is_empty() {
@@ -92,6 +124,14 @@ fn dir_writable(dir: &Path) -> bool {
 
 fn default_data_root() -> PathBuf {
     let base = base_root();
+    // macOS: keep user data in ~/Library/Application Support. The .app bundle
+    // is replaced on update and read-only when Gatekeeper translocates it.
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(dir) = user_data_dir() {
+            return dir;
+        }
+    }
     // Installed under Program Files (or any read-only folder): keep user data
     // in %LOCALAPPDATA%\QCut Studio\data. Portable/dev builds keep data next
     // to the executable when that folder is writable.
@@ -513,6 +553,28 @@ pub fn hidden_command(exe: &str) -> Command {
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
+    }
+    // Unix: let bundled helpers (e.g. Piper) find shared libraries shipped next
+    // to the executable instead of relying on the user's environment.
+    #[cfg(unix)]
+    {
+        if let Some(dir) = Path::new(exe).parent() {
+            if !dir.as_os_str().is_empty() && dir.is_dir() {
+                let key = if cfg!(target_os = "macos") {
+                    "DYLD_LIBRARY_PATH"
+                } else {
+                    "LD_LIBRARY_PATH"
+                };
+                let mut value = dir.to_string_lossy().to_string();
+                if let Ok(existing) = std::env::var(key) {
+                    if !existing.is_empty() {
+                        value.push(':');
+                        value.push_str(&existing);
+                    }
+                }
+                cmd.env(key, value);
+            }
+        }
     }
     cmd
 }

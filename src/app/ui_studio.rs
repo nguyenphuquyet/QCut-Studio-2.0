@@ -1003,12 +1003,27 @@ impl App {
         let compact_tabs = rect.width() < 1200.0;
 
         // ---- caption buttons: 3 x 46x32, flush right, vertically centered ----
+        // On macOS the native-style traffic lights live on the left instead, so
+        // the right tool cluster can use the full width of the header.
+        let mac = sh::is_macos();
         const WIN_W: f32 = 138.0;
         let win_rect = Rect::from_min_max(
             Pos2::new(rect.right() - WIN_W, rect.top()),
             rect.right_bottom(),
         );
-        {
+        if mac {
+            let lights_rect = Rect::from_min_size(
+                rect.min,
+                Vec2::new(sh::MAC_TITLE_INSET, rect.height()),
+            );
+            let mut lights_ui = region_ui(
+                ui,
+                lights_rect,
+                "hdr_mac_traffic_lights",
+                Layout::left_to_right(Align::Center),
+            );
+            sh::window_controls(&mut lights_ui, lights_rect);
+        } else {
             let mut win_ui = region_ui(
                 ui,
                 win_rect,
@@ -1020,20 +1035,23 @@ impl App {
 
         // Thin vertical divider (20px tall, centered) between app tools and window buttons.
         let sep_gap = if narrow { 5.0 } else { 7.0 };
-        let sep_x = rect.right() - WIN_W - sep_gap;
-        let sep_h = 20.0_f32.min(rect.height());
-        ui.painter().rect_filled(
-            Rect::from_min_size(
-                Pos2::new(sep_x, rect.center().y - sep_h * 0.5),
-                Vec2::new(1.0, sep_h),
-            ),
-            0,
-            theme::line(),
-        );
+        let win_w = if mac { 0.0 } else { WIN_W };
+        let sep_x = rect.right() - win_w - sep_gap;
+        if !mac {
+            let sep_h = 20.0_f32.min(rect.height());
+            ui.painter().rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(sep_x, rect.center().y - sep_h * 0.5),
+                    Vec2::new(1.0, sep_h),
+                ),
+                0,
+                theme::line(),
+            );
+        }
 
         // ---- right tool cluster (fixed budget, packed right-to-left) ----
         let tools_w = if narrow { 278.0 } else { 304.0 };
-        let tools_right = sep_x - sep_gap;
+        let tools_right = sep_x - if mac { 0.0 } else { sep_gap };
         let tools_left = tools_right - tools_w;
         let right_rect = Rect::from_min_max(
             Pos2::new(tools_left.max(rect.left()), rect.top()),
@@ -1099,7 +1117,12 @@ impl App {
                 self.show_versions = true;
             }
             sh::v_divider(&mut rt);
-            if icons::icon_btn(&mut rt, Ic::Save, icon_sz, false, true, "Lưu dự án (Ctrl+S)") {
+            let save_tip = if mac {
+                "Lưu dự án (⌘S)"
+            } else {
+                "Lưu dự án (Ctrl+S)"
+            };
+            if icons::icon_btn(&mut rt, Ic::Save, icon_sz, false, true, save_tip) {
                 if self.save_current(p, true) {
                     self.toast("Đã lưu dự án");
                 }
@@ -1157,7 +1180,13 @@ impl App {
             32.0 * steps.len() as f32 + 6.0 * (steps.len().saturating_sub(1)) as f32;
 
         // ---- left cluster geometry ----
-        let pad_l = if narrow { 10.0 } else { 12.0 };
+        let pad_l = if mac {
+            sh::MAC_TITLE_INSET + if narrow { 10.0 } else { 12.0 }
+        } else if narrow {
+            10.0
+        } else {
+            12.0
+        };
         let gap = if narrow { 6.0 } else { 8.0 };
         let right_edge = right_rect.left() - 8.0;
         let back_w = 31.0_f32;

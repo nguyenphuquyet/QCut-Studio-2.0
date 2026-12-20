@@ -45,6 +45,14 @@ fn find_font(file: &str) -> Option<PathBuf> {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("assets").join("fonts").join(file));
             candidates.push(dir.join("resources").join("assets").join("fonts").join(file));
+            // macOS .app bundle: Contents/MacOS -> Contents/Resources.
+            candidates.push(
+                dir.join("..")
+                    .join("Resources")
+                    .join("assets")
+                    .join("fonts")
+                    .join(file),
+            );
         }
     }
     candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets").join("fonts").join(file));
@@ -153,7 +161,41 @@ fn app_icon() -> Option<Arc<egui::IconData>> {
     }))
 }
 
+/// macOS: ad-hoc signed builds carry no Developer ID, so a downloaded bundle
+/// keeps the com.apple.quarantine attribute. Clear it from the whole .app in
+/// the background so bundled helpers (Python, FFmpeg, Piper) can be spawned
+/// without Gatekeeper blocking them.
+#[cfg(target_os = "macos")]
+fn clear_bundle_quarantine() {
+    std::thread::spawn(|| {
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let mut cur: Option<&std::path::Path> = exe.parent();
+        let mut bundle: Option<PathBuf> = None;
+        while let Some(dir) = cur {
+            if dir.extension().and_then(|e| e.to_str()) == Some("app") {
+                bundle = Some(dir.to_path_buf());
+                break;
+            }
+            cur = dir.parent();
+        }
+        let Some(app) = bundle else {
+            return;
+        };
+        let _ = process::hidden_command("/usr/bin/xattr")
+            .arg("-dr")
+            .arg("com.apple.quarantine")
+            .arg(&app)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    });
+}
+
 fn main() -> eframe::Result {
+    #[cfg(target_os = "macos")]
+    clear_bundle_quarantine();
     let root = process::data_root();
     let _ = std::fs::create_dir_all(&root);
     diag::init(&root, "app");

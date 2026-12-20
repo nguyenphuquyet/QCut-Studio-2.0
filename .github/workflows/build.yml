@@ -342,6 +342,14 @@ jobs:
           chmod +x "dist/${NAME}/qcut-studio"
           cp -R assets public tools "dist/${NAME}/"
           cp README.md LICENSE "dist/${NAME}/"
+          # Unix packages use the bundled Python Piper runtime (tools/piper/piper
+          # wrapper + piper-tts in tools/python/); drop the Windows-only binaries
+          # tracked in the repo.
+          rm -f "dist/${NAME}/tools/piper/piper.exe" "dist/${NAME}/tools/piper/"*.dll
+          rm -rf "dist/${NAME}/tools/piper/espeak-ng-data" "dist/${NAME}/tools/piper/libtashkeel_model.ort"
+          chmod +x "dist/${NAME}/tools/piper/piper" "dist/${NAME}/tools/piper/piper_cli.py"
+          test -x "dist/${NAME}/tools/piper/piper" || { echo "Thiếu tools/piper/piper"; exit 1; }
+          test -f "dist/${NAME}/tools/piper/piper_cli.py" || { echo "Thiếu tools/piper/piper_cli.py"; exit 1; }
           for need in \
             "tools/models/piper/CapcutNuHoatNgon.onnx" \
             "tools/models/piper/CapcutNamTuTin.onnx" \
@@ -405,8 +413,17 @@ jobs:
           PY_BIN="$PY_ROOT/bin/python3"
           export PYTHONNOUSERSITE=1
           export PIP_DISABLE_PIP_VERSION_CHECK=1
-          "$PY_BIN" -m pip install --no-cache-dir --disable-pip-version-check --no-warn-script-location --progress-bar off faster-whisper
+          "$PY_BIN" -m pip install --no-cache-dir --disable-pip-version-check --no-warn-script-location --progress-bar off faster-whisper "piper-tts==1.9.2"
           "$PY_BIN" -c "import faster_whisper, ctranslate2; print('faster-whisper', faster_whisper.__version__, 'ctranslate2', ctranslate2.__version__)"
+          "$PY_BIN" -c "from piper_tts import PiperVoice, SynthesisConfig; print('piper-tts ok')"
+          # End-to-end Piper check with the bundled Vietnamese voice (runs through
+          # the same tools/piper/piper wrapper the app spawns).
+          "dist/${NAME}/tools/piper/piper" --help >/dev/null
+          echo "Xin chào, đây là kiểm tra giọng nói Piper." | PYTHONDONTWRITEBYTECODE=1 "dist/${NAME}/tools/piper/piper" \
+            --model "dist/${NAME}/tools/models/piper/CapcutNuHoatNgon.onnx" \
+            --output_file ".tmp/piper-test-linux.wav" --length_scale 1
+          test "$(stat -c%s .tmp/piper-test-linux.wav)" -gt 4000 || { echo "Piper TTS trên Linux thất bại"; exit 1; }
+          echo "Piper TTS test WAV: $(stat -c%s .tmp/piper-test-linux.wav) bytes"
           # Trim archive size: remove pip/setuptools/wheel, ensurepip, __pycache__,
           # *.pyc and tests directories inside site-packages.
           SITE=$(echo "$PY_ROOT"/lib/python*/site-packages)
@@ -475,6 +492,14 @@ jobs:
           chmod +x "dist/${NAME}/qcut-studio"
           cp -R assets public tools "dist/${NAME}/"
           cp README.md LICENSE "dist/${NAME}/"
+          # Unix packages use the bundled Python Piper runtime (tools/piper/piper
+          # wrapper + piper-tts in tools/python/); drop the Windows-only binaries
+          # tracked in the repo.
+          rm -f "dist/${NAME}/tools/piper/piper.exe" "dist/${NAME}/tools/piper/"*.dll
+          rm -rf "dist/${NAME}/tools/piper/espeak-ng-data" "dist/${NAME}/tools/piper/libtashkeel_model.ort"
+          chmod +x "dist/${NAME}/tools/piper/piper" "dist/${NAME}/tools/piper/piper_cli.py"
+          test -x "dist/${NAME}/tools/piper/piper" || { echo "Thiếu tools/piper/piper"; exit 1; }
+          test -f "dist/${NAME}/tools/piper/piper_cli.py" || { echo "Thiếu tools/piper/piper_cli.py"; exit 1; }
           for need in \
             "tools/models/piper/CapcutNuHoatNgon.onnx" \
             "tools/models/piper/CapcutNamTuTin.onnx" \
@@ -556,11 +581,20 @@ jobs:
           # release that still ships macosx x86_64 wheels to avoid a long
           # backtracking resolution.
           if [ "$ARCH" = "x86_64" ]; then
-            "$PY_BIN" -m pip install --no-cache-dir --disable-pip-version-check --no-warn-script-location --progress-bar off "onnxruntime==1.23.2" faster-whisper
+            "$PY_BIN" -m pip install --no-cache-dir --disable-pip-version-check --no-warn-script-location --progress-bar off "onnxruntime==1.23.2" faster-whisper "piper-tts==1.9.2"
           else
-            "$PY_BIN" -m pip install --no-cache-dir --disable-pip-version-check --no-warn-script-location --progress-bar off faster-whisper
+            "$PY_BIN" -m pip install --no-cache-dir --disable-pip-version-check --no-warn-script-location --progress-bar off faster-whisper "piper-tts==1.9.2"
           fi
           "$PY_BIN" -c "import faster_whisper, ctranslate2; print('faster-whisper', faster_whisper.__version__, 'ctranslate2', ctranslate2.__version__)"
+          "$PY_BIN" -c "from piper_tts import PiperVoice, SynthesisConfig; print('piper-tts ok')"
+          # End-to-end Piper check with the bundled Vietnamese voice (runs through
+          # the same tools/piper/piper wrapper the app spawns).
+          "dist/${NAME}/tools/piper/piper" --help >/dev/null
+          echo "Xin chào, đây là kiểm tra giọng nói Piper." | PYTHONDONTWRITEBYTECODE=1 "dist/${NAME}/tools/piper/piper" \
+            --model "dist/${NAME}/tools/models/piper/CapcutNuHoatNgon.onnx" \
+            --output_file ".tmp/piper-test-macos.wav" --length_scale 1
+          test "$(stat -f%z .tmp/piper-test-macos.wav)" -gt 4000 || { echo "Piper TTS trên macOS thất bại"; exit 1; }
+          echo "Piper TTS test WAV: $(stat -f%z .tmp/piper-test-macos.wav) bytes"
           # Trim archive size: remove pip/setuptools/wheel, ensurepip, __pycache__,
           # *.pyc and tests directories inside site-packages.
           SITE=$(echo "$PY_ROOT"/lib/python*/site-packages)
@@ -571,19 +605,39 @@ jobs:
           find "$PY_ROOT" -type d -name __pycache__ -prune -exec rm -rf {} +
           find "$PY_ROOT" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
           PYTHONDONTWRITEBYTECODE=1 "$PY_BIN" -c "import faster_whisper, ctranslate2; print('bundled python ok')"
+          PYTHONDONTWRITEBYTECODE=1 "$PY_BIN" -c "from piper_tts import PiperVoice, SynthesisConfig; print('bundled piper-tts ok')"
           du -sh "$PY_ROOT"
-          ditto -c -k --keepParent "dist/${NAME}" "dist/${NAME}.zip"
+          # Build QCut Studio.app, DMG, installer .pkg and uninstaller .pkg.
+          bash installer/macos/package.sh "$VERSION" "$ARCH"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "archive=dist/${NAME}.zip" >> "$GITHUB_OUTPUT"
-          ls -lh "dist/${NAME}.zip"
+          echo "zip=dist/${NAME}.zip" >> "$GITHUB_OUTPUT"
+          echo "dmg=dist/${NAME}.dmg" >> "$GITHUB_OUTPUT"
+          echo "pkg=dist/${NAME}.pkg" >> "$GITHUB_OUTPUT"
+          echo "uninstall_pkg=dist/${NAME}-uninstall.pkg" >> "$GITHUB_OUTPUT"
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
         with:
           name: QCut-Studio-${{ steps.package.outputs.version }}-macos-${{ matrix.arch }}
-          path: ${{ steps.package.outputs.archive }}
+          path: |
+            ${{ steps.package.outputs.zip }}
+            ${{ steps.package.outputs.dmg }}
+            ${{ steps.package.outputs.pkg }}
+            ${{ steps.package.outputs.uninstall_pkg }}
           if-no-files-found: error
           retention-days: 14
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### macOS ${{ matrix.arch }}"
+            echo "- DMG (kéo thả vào Applications): \`${{ steps.package.outputs.dmg }}\`"
+            echo "- PKG cài đặt (vào /Applications): \`${{ steps.package.outputs.pkg }}\`"
+            echo "- PKG gỡ cài đặt: \`${{ steps.package.outputs.uninstall_pkg }}\`"
+            echo "- ZIP portable (QCut Studio.app): \`${{ steps.package.outputs.zip }}\`"
+            echo "- Ứng dụng mở dạng .app, không kèm cửa sổ Terminal; Piper trên macOS dùng piper-tts trong tools/python/ qua wrapper tools/piper/piper (đã test tổng hợp giọng tiếng Việt trong CI)."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   release:
     name: GitHub Release
