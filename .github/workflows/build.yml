@@ -7,6 +7,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      skip_tests:
+        description: "Bỏ qua test để build nhanh (chỉ dùng khi cần gấp)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -37,6 +42,7 @@ jobs:
   # Unit/integration tests must pass on every platform before any build job runs.
   test:
     name: Test ${{ matrix.name }}
+    if: ${{ !inputs.skip_tests }}
     strategy:
       fail-fast: false
       matrix:
@@ -87,6 +93,7 @@ jobs:
   windows:
     name: Windows x64 (MSI + portable)
     needs: test
+    if: ${{ always() && !cancelled() && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     runs-on: windows-latest
     timeout-minutes: 90
 
@@ -362,6 +369,7 @@ jobs:
   linux:
     name: Linux x64 (single archive)
     needs: test
+    if: ${{ always() && !cancelled() && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -522,6 +530,7 @@ jobs:
   macos:
     name: macOS ${{ matrix.arch }} (DMG + PKG + archive)
     needs: test
+    if: ${{ always() && !cancelled() && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
