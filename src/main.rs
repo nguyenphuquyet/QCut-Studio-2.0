@@ -153,13 +153,6 @@ fn app_icon() -> Option<Arc<egui::IconData>> {
 }
 
 fn main() -> eframe::Result {
-    // Whisper chạy trong tiến trình con để crash native của whisper.cpp không giết cả app.
-    {
-        let args: Vec<String> = std::env::args().collect();
-        if args.get(1).map(|s| s.as_str()) == Some("--whisper-child") {
-            std::process::exit(asr::child_main(&args[2..]));
-        }
-    }
     let root = process::data_root();
     let _ = std::fs::create_dir_all(&root);
     diag::init(&root, "app");

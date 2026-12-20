@@ -1408,47 +1408,98 @@ pub struct Job {
     pub payload: Value,
 }
 
-// ---------- Whisper catalog ----------
+// ---------- Whisper catalog (faster-whisper / CTranslate2) ----------
+pub struct WhisperModelFile {
+    pub name: &'static str,
+    pub bytes: u64,
+}
 pub struct WhisperModelDef {
     pub id: &'static str,
     pub label: &'static str,
     pub description: &'static str,
     pub repo: &'static str,
+    pub files: &'static [WhisperModelFile],
     pub bytes: u64,
     pub recommended: bool,
 }
-pub const WHISPER_MODELS: [WhisperModelDef; 4] = [
+
+const FS_TINY: [WhisperModelFile; 4] = [
+    WhisperModelFile { name: "config.json", bytes: 2_249 },
+    WhisperModelFile { name: "model.bin", bytes: 75_538_270 },
+    WhisperModelFile { name: "tokenizer.json", bytes: 2_203_239 },
+    WhisperModelFile { name: "vocabulary.txt", bytes: 459_861 },
+];
+const FS_BASE: [WhisperModelFile; 4] = [
+    WhisperModelFile { name: "config.json", bytes: 2_309 },
+    WhisperModelFile { name: "model.bin", bytes: 145_217_532 },
+    WhisperModelFile { name: "tokenizer.json", bytes: 2_203_239 },
+    WhisperModelFile { name: "vocabulary.txt", bytes: 459_861 },
+];
+const FS_SMALL: [WhisperModelFile; 4] = [
+    WhisperModelFile { name: "config.json", bytes: 2_370 },
+    WhisperModelFile { name: "model.bin", bytes: 483_546_902 },
+    WhisperModelFile { name: "tokenizer.json", bytes: 2_203_239 },
+    WhisperModelFile { name: "vocabulary.txt", bytes: 459_861 },
+];
+const FS_MEDIUM: [WhisperModelFile; 4] = [
+    WhisperModelFile { name: "config.json", bytes: 2_257 },
+    WhisperModelFile { name: "model.bin", bytes: 1_527_906_378 },
+    WhisperModelFile { name: "tokenizer.json", bytes: 2_203_239 },
+    WhisperModelFile { name: "vocabulary.txt", bytes: 459_861 },
+];
+const FS_LARGE_V3_TURBO: [WhisperModelFile; 5] = [
+    WhisperModelFile { name: "config.json", bytes: 2_263 },
+    WhisperModelFile { name: "model.bin", bytes: 1_617_884_929 },
+    WhisperModelFile { name: "preprocessor_config.json", bytes: 340 },
+    WhisperModelFile { name: "tokenizer.json", bytes: 2_710_337 },
+    WhisperModelFile { name: "vocabulary.json", bytes: 1_068_114 },
+];
+
+pub const WHISPER_MODELS: [WhisperModelDef; 5] = [
     WhisperModelDef {
         id: "tiny",
         label: "Tiny",
         description: "Nhẹ nhất, tải nhanh, độ chính xác thấp. Phù hợp máy yếu.",
-        repo: "ggerganov/whisper.cpp",
-        bytes: 77_691_713,
+        repo: "Systran/faster-whisper-tiny",
+        files: &FS_TINY,
+        bytes: 78_203_619,
+        recommended: false,
+    },
+    WhisperModelDef {
+        id: "base",
+        label: "Base",
+        description: "Nhẹ, nhanh và cân bằng hơn Tiny. Phù hợp CPU phổ thông.",
+        repo: "Systran/faster-whisper-base",
+        files: &FS_BASE,
+        bytes: 147_882_941,
         recommended: false,
     },
     WhisperModelDef {
         id: "small",
         label: "Small",
         description: "Cân bằng tốc độ và độ chính xác. Chạy tốt trên CPU.",
-        repo: "ggerganov/whisper.cpp",
-        bytes: 487_601_967,
+        repo: "Systran/faster-whisper-small",
+        files: &FS_SMALL,
+        bytes: 486_212_372,
+        recommended: false,
+    },
+    WhisperModelDef {
+        id: "medium",
+        label: "Medium",
+        description: "Chính xác cao hơn Small nhưng nặng và chậm hơn trên CPU.",
+        repo: "Systran/faster-whisper-medium",
+        files: &FS_MEDIUM,
+        bytes: 1_530_571_735,
         recommended: false,
     },
     WhisperModelDef {
         id: "large-v3-turbo",
         label: "Large-v3 Turbo",
         description: "Gần bằng large-v3 nhưng nhanh hơn nhiều. Khuyến nghị cho đa số video.",
-        repo: "ggerganov/whisper.cpp",
-        bytes: 1_624_555_275,
+        repo: "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+        files: &FS_LARGE_V3_TURBO,
+        bytes: 1_621_665_983,
         recommended: true,
-    },
-    WhisperModelDef {
-        id: "large-v3",
-        label: "Large-v3",
-        description: "Chính xác nhất nhưng nặng và chậm; phù hợp với máy cấu hình mạnh.",
-        repo: "ggerganov/whisper.cpp",
-        bytes: 3_095_033_483,
-        recommended: false,
     },
 ];
 pub fn whisper_model_id(value: &str) -> String {

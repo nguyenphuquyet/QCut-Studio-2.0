@@ -2741,20 +2741,23 @@ impl App {
 
     fn settings_tools_ui(&mut self, ui: &mut Ui) {
         card(ui, "Đường dẫn công cụ", |ui| {
-            field(ui, "Whisper model", |ui| {
+            field(ui, "Model faster-whisper", |ui| {
                 ui.add(
                     TextEdit::singleline(&mut self.settings.whisper_model).desired_width(520.0),
                 );
             });
-            ui.checkbox(&mut self.settings.whisper_vad, "Dùng VAD Silero lọc khoảng lặng");
+            ui.checkbox(
+                &mut self.settings.whisper_vad,
+                "Dùng VAD lọc khoảng lặng (faster-whisper)",
+            );
             field(ui, "Thiết bị Whisper", |ui| {
                 combo_pairs(
                     ui,
                     "settings_whisper_device",
                     &mut self.settings.whisper_device,
                     &[
-                        ("cpu", "CPU"),
-                        ("gpu", "GPU (cần bản build Vulkan/CUDA, không có thì tự dùng CPU)"),
+                        ("cpu", "CPU (int8, tương thích mọi CPU)"),
+                        ("gpu", "GPU (CUDA float16, tự quay về CPU nếu không có)"),
                     ],
                 );
             });
@@ -2767,7 +2770,7 @@ impl App {
                 );
             });
             ui.label(
-                RichText::new("Whisper.cpp chạy native trên CPU; RapidOCR dùng ONNX Runtime động, mặc định bản CPU-only tương thích mọi phần cứng. GPU khả dụng khi thư viện runtime GPU được đặt trong thư mục onnxruntime-gpu/ cạnh exe (hoặc QCUT_ORT_GPU_DIR/QCUT_ORT_GPU_LIB); nếu không khả dụng sẽ tự quay về CPU.")
+                RichText::new("Whisper dùng Python runtime + faster-whisper (CTranslate2): CPU chạy int8 trên mọi CPU (kể cả CPU cũ không có AVX2), GPU dùng CUDA float16 nếu máy có CUDA và tự quay về CPU khi không khả dụng. RapidOCR dùng ONNX Runtime động, mặc định bản CPU-only tương thích mọi phần cứng; GPU khả dụng khi thư viện runtime GPU được đặt trong thư mục onnxruntime-gpu/ cạnh exe (hoặc QCUT_ORT_GPU_DIR/QCUT_ORT_GPU_LIB).")
                     .size(11.5)
                     .color(theme::muted()),
             );
@@ -2817,7 +2820,7 @@ impl App {
                 for (key, label) in [
                     ("ffmpeg", "FFmpeg"),
                     ("ffprobe", "FFprobe"),
-                    ("whisper", "Whisper (Whisper.cpp + model GGML)"),
+                    ("whisper", "Whisper (Python + faster-whisper + model)"),
                     ("rapidocr", "RapidOCR + ONNX Runtime động"),
                     ("piper", "Piper TTS + voice"),
                     ("local", "Kết nối AI (Base URL)"),
@@ -2896,6 +2899,16 @@ impl App {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
+        card(ui, "Môi trường nhận diện giọng nói (Python + faster-whisper)", |ui| {
+            ui.label(
+                RichText::new("Whisper dùng Python runtime độc lập + faster-whisper đi kèm bộ cài trong tools/python; nếu thiếu có thể tải và cài lại ngay trong ứng dụng, không cần cài Python hay LLVM thủ công.")
+                    .size(12.0)
+                    .color(theme::muted()),
+            );
+            ui.add_space(6.0);
+            self.whisper_env_card(ui, ctx, true);
+        });
+        ui.add_space(8.0);
         card(ui, "Thư mục model Whisper", |ui| {
             ui.label(
                 RichText::new(format!("Lưu tại: {}", root))
@@ -2903,7 +2916,7 @@ impl App {
                     .color(theme::muted()),
             );
             ui.label(
-                RichText::new("Tải model GGML về máy để nhận dạng giọng nói bằng Whisper.cpp. Có thể chọn model đang dùng cho dự án.")
+                RichText::new("Tải model faster-whisper (CTranslate2) về máy để nhận dạng giọng nói. Có thể chọn model đang dùng cho dự án.")
                     .size(12.0)
                     .color(theme::muted()),
             );
@@ -2916,12 +2929,15 @@ impl App {
                     ui,
                     "models_whisper_device",
                     &mut self.settings.whisper_device,
-                    &[("cpu", "CPU"), ("gpu", "GPU")],
-                    160.0,
+                    &[
+                        ("cpu", "CPU (int8)"),
+                        ("gpu", "GPU (CUDA float16)"),
+                    ],
+                    200.0,
                 );
             });
             ui.label(
-                RichText::new("GPU chỉ có tác dụng khi app được build với Vulkan/CUDA và máy có card hỗ trợ; nếu không sẽ tự chạy bằng CPU. CPU luôn dùng được nhưng chậm hơn, nên chọn model tiny/base/small.")
+                RichText::new("CPU dùng int8 nên chạy nhanh và tương thích mọi CPU (kể cả CPU cũ không có AVX2); model tiny/base/small phù hợp CPU phổ thông. GPU dùng CUDA float16 khi máy có CUDA, nếu không sẽ tự quay về CPU; model large-v3-turbo khuyến nghị khi có GPU hoặc CPU mạnh.")
                     .size(12.0)
                     .color(theme::muted()),
             );

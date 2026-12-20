@@ -1137,12 +1137,19 @@ impl App {
             }
         }
 
-        // Whisper model download status polling
-        if self.show_settings && self.settings_tab == SettingsTab::Models {
+        // Whisper model/runtime status polling (Settings → Model Whisper and Recognition tab)
+        let want_models = (self.show_settings && self.settings_tab == SettingsTab::Models)
+            || (self.project.is_some() && self.tab == Tab::Recognition);
+        if want_models {
+            let busy = self.model_status_busy();
+            let interval = if busy { 250 } else { 700 };
             if self.model_status.is_none()
-                || self.last_model_poll.elapsed() >= Duration::from_millis(700)
+                || self.last_model_poll.elapsed() >= Duration::from_millis(interval)
             {
                 self.load_model_status();
+            }
+            if self.model_status_busy() {
+                ctx.request_repaint_after(Duration::from_millis(300));
             }
         }
     }
@@ -1150,6 +1157,217 @@ impl App {
     fn load_model_status(&mut self) {
         self.model_status = Some(whisper_download::whisper_model_status(&self.db.root));
         self.last_model_poll = Instant::now();
+    }
+
+    fn model_status_busy(&self) -> bool {
+        let Some(v) = self.model_status.as_ref() else {
+            return false;
+        };
+        let env_installing = v
+            .get("env")
+            .and_then(|e| e.get("status"))
+            .and_then(Value::as_str)
+            == Some("installing");
+        let model_downloading = v
+            .get("models")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter().any(|m| {
+                    m.get("download")
+                        .and_then(|d| d.get("status"))
+                        .and_then(Value::as_str)
+                        == Some("downloading")
+                })
+            })
+            .unwrap_or(false);
+        env_installing || model_downloading
+    }
+
+    fn whisper_env_json(&self) -> Value {
+        self.model_status
+            .as_ref()
+            .and_then(|v| v.get("env"))
+            .cloned()
+            .unwrap_or_else(|| whisper_download::whisper_env_status(&self.db.root))
+    }
+
+    fn whisper_env_card(&mut self, ui: &mut Ui, ctx: &Context, show_reinstall: bool) {
+        let env = self.whisper_env_json();
+        let status = env
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("idle")
+            .to_string();
+        let installed = env
+            .get("installed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let installing = status == "installing";
+        let progress = env
+            .get("progress")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            .clamp(0.0, 100.0);
+        let detail = env
+            .get("detail")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let error = env
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let python = env
+            .get("python")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+
+        ui.push_id("whisper_env_card", |ui| {
+            Frame::new()
+                .fill(theme::panel2())
+                .stroke(Stroke::new(
+                    1.0,
+                    if status == "error" {
+                        theme::err()
+                    } else if installed {
+                        theme::ok()
+                    } else {
+                        theme::line()
+                    },
+                ))
+                .corner_radius(8)
+                .inner_margin(10)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        let (title, color) = if installed {
+                            ("Môi trường Whisper đã sẵn sàng", theme::ok())
+                        } else if installing {
+                            ("Đang cài đặt môi trường Whisper", theme::warn())
+                        } else if status == "error" {
+                            ("Môi trường Whisper gặp lỗi", theme::err())
+                        } else {
+                            ("Chưa cài đặt môi trường Whisper", theme::warn())
+                        };
+                        ui.label(
+                            RichText::new(title)
+                                .strong()
+                                .size(13.0)
+                                .color(color),
+                        );
+                        if installing {
+                            ui.spinner();
+                        }
+                    });
+                    if installing {
+                        ui.add_space(4.0);
+                        ui.add(
+                            ProgressBar::new((progress / 100.0) as f32)
+                                .desired_width(ui.available_width())
+                                .fill(theme::accent2()),
+                        );
+                        ui.label(
+                            RichText::new(format!("{:.0}% · {}", progress, detail))
+                                .size(12.0)
+                                .color(theme::text()),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "Đang tải Python runtime độc lập và cài faster-whisper (không cần cài Python thủ công).",
+                            )
+                            .size(11.5)
+                            .color(theme::muted()),
+                        );
+                    } else {
+                        if !detail.is_empty() && status != "done" {
+                            ui.label(
+                                RichText::new(detail)
+                                    .size(12.0)
+                                    .color(theme::muted()),
+                            );
+                        }
+                        if status == "error" && !error.is_empty() {
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new(format!("Lỗi: {}", error))
+                                    .size(12.0)
+                                    .color(theme::err()),
+                            );
+                        }
+                        if installed {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Python + faster-whisper: {}",
+                                    python
+                                ))
+                                .size(11.5)
+                                .color(theme::muted()),
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new(
+                                    "Bộ nhận diện giọng nói dùng Python + faster-whisper (~150 MB), đi kèm trong bộ cài; nếu thiếu có thể tải và cài ngay trong ứng dụng.",
+                                )
+                                .size(11.5)
+                                .color(theme::muted()),
+                            );
+                        }
+                    }
+                    ui.add_space(6.0);
+                    if installing {
+                        ui.label(
+                            RichText::new("Vui lòng chờ, quá trình cài đặt chạy nền...")
+                                .size(11.5)
+                                .color(theme::muted()),
+                        );
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            if !installed {
+                                if action_button(
+                                    ui,
+                                    "Tải & Cài đặt bộ nhận diện giọng nói (~150 MB)",
+                                ) {
+                                    match whisper_download::start_whisper_env_install(
+                                        &self.db.root,
+                                    ) {
+                                        Ok(_) => {
+                                            self.load_model_status();
+                                            self.toast(
+                                                "Đã bắt đầu tải & cài đặt bộ nhận diện giọng nói",
+                                            );
+                                        }
+                                        Err(e) => self.toast_err(e),
+                                    }
+                                }
+                            }
+                            if show_reinstall || installed || status == "error" {
+                                let label = "Cài lại / Sửa lỗi môi trường Whisper";
+                                let clicked = if installed {
+                                    soft_button(ui, label)
+                                } else {
+                                    ui.button(label).clicked()
+                                };
+                                if clicked {
+                                    match whisper_download::reinstall_whisper_env(&self.db.root) {
+                                        Ok(_) => {
+                                            self.load_model_status();
+                                            self.toast(
+                                                "Đã bắt đầu cài lại môi trường Whisper",
+                                            );
+                                        }
+                                        Err(e) => self.toast_err(e),
+                                    }
+                                }
+                            }
+                        });
+                    }
+                });
+        });
+        if installing {
+            ctx.request_repaint_after(Duration::from_millis(300));
+        }
     }
 
     fn post_frame(&mut self) {
@@ -2002,7 +2220,7 @@ impl App {
 
     // ---------- tab: Recognition ----------
 
-    fn tab_recognition(&mut self, ui: &mut Ui, _ctx: &Context, p: &mut Project) {
+    fn tab_recognition(&mut self, ui: &mut Ui, ctx: &Context, p: &mut Project) {
         let media = p.media.clone();
         let settings_info = self.settings.whisper_model.clone();
         card(ui, "Media nguồn", |ui| {
@@ -2181,10 +2399,12 @@ impl App {
                 }
                 let _ = &settings_info;
             } else {
+                self.whisper_env_card(ui, ctx, false);
+                ui.add_space(4.0);
                 note(
                     ui,
                     &format!(
-                        "Model Whisper (Whisper.cpp GGML): {}",
+                        "Model faster-whisper: {}",
                         if settings_info.is_empty() {
                             "(chưa chọn)".to_string()
                         } else {
@@ -2196,7 +2416,7 @@ impl App {
                 );
                 note(
                     ui,
-                    "Whisper.cpp chạy native trên CPU, tự lọc khoảng lặng bằng VAD Silero khi bật trong Cài đặt.",
+                    "Whisper dùng faster-whisper / CTranslate2 qua Python runtime đi kèm bộ cài (hoặc cài trong ứng dụng); CPU dùng int8 chạy trên mọi CPU, GPU dùng CUDA float16 nếu khả dụng và tự quay về CPU khi không có. VAD lọc khoảng lặng khi bật trong Cài đặt.",
                     theme::muted(),
                     12.0,
                 );
@@ -2207,7 +2427,10 @@ impl App {
                             ui,
                             "rec_whisper_device",
                             &mut self.settings.whisper_device,
-                            &[("cpu", "CPU"), ("gpu", "GPU")],
+                            &[
+                                ("cpu", "CPU (int8)"),
+                                ("gpu", "GPU (CUDA float16, tự quay về CPU)"),
+                            ],
                         );
                     });
                     if self.settings.whisper_device != before {
@@ -2217,7 +2440,7 @@ impl App {
                 if settings_info.is_empty() {
                     note(
                         ui,
-                        "Chưa có model Whisper. Hãy vào Cài đặt → Quản lý model để tải model trước.",
+                        "Chưa có model faster-whisper. Hãy vào Cài đặt → Model Whisper để tải model trước.",
                         theme::warn(),
                         12.0,
                     );
@@ -2238,8 +2461,41 @@ impl App {
             ) {
                 if p.media.is_none() {
                     self.toast_err("Hãy nhập media trước khi nhận dạng.");
-                } else {
+                } else if p.recognition_engine == "rapidocr" {
                     self.enqueue_for(p, "recognition", json!({}));
+                } else {
+                    let env = self.whisper_env_json();
+                    let env_status = env
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("idle");
+                    let env_installed = env
+                        .get("installed")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if env_status == "installing" {
+                        self.toast(
+                            "Đang tải & cài đặt bộ nhận diện giọng nói, vui lòng chờ hoàn tất.",
+                        );
+                        ctx.request_repaint_after(Duration::from_millis(300));
+                    } else if !env_installed {
+                        match whisper_download::start_whisper_env_install(&self.db.root) {
+                            Ok(_) => {
+                                self.load_model_status();
+                                self.toast(
+                                    "Đã bắt đầu tải & cài đặt bộ nhận diện giọng nói (~150 MB). Bấm lại sau khi cài xong để nhận dạng.",
+                                );
+                                ctx.request_repaint_after(Duration::from_millis(300));
+                            }
+                            Err(e) => self.toast_err(e),
+                        }
+                    } else if self.settings.whisper_model.trim().is_empty() {
+                        self.toast_err(
+                            "Chưa có model faster-whisper. Vào Cài đặt → Model Whisper để tải model trước.",
+                        );
+                    } else {
+                        self.enqueue_for(p, "recognition", json!({}));
+                    }
                 }
             }
             note(

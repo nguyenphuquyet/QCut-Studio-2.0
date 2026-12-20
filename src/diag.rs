@@ -1,7 +1,6 @@
-//! Chẩn đoán crash native (whisper.cpp / ggml abort, access violation, illegal instruction...).
+//! Chẩn đoán crash native / lỗi tiến trình con (access violation, abort, illegal instruction...).
 //!
-//! App chạy `windows_subsystem = "windows"` nên stderr bị mất; ggml_abort() chỉ in ra stderr rồi abort()
-//! nên trước đây không có dòng log nào. Module này:
+//! App chạy `windows_subsystem = "windows"` nên stderr bị mất. Module này:
 //!   - chuyển stderr (CRT) sang `<data>/stderr.log` khi không có console,
 //!   - bắt SIGABRT / exception nghiêm trọng và ghi vào `<data>/crash.log` kèm các dòng cuối của asr-trace.log,
 //!   - nếu lần chạy trước chết giữa chừng khi nhận dạng, ghi chú vào crash.log lúc khởi động.
@@ -52,13 +51,19 @@ fn report(kind: &str) {
             msg.push('\n');
         }
     }
-    let native = tail_lines(&root.join("whisper-native.log"), 12);
-    if !native.is_empty() {
-        msg.push_str("whisper-native.log (dòng cuối):\n");
-        for l in native {
-            msg.push_str("  ");
-            msg.push_str(&l);
-            msg.push('\n');
+    for log_name in [
+        "whisper-worker-stderr.log",
+        "whisper-env-install.log",
+        "stderr.log",
+    ] {
+        let lines = tail_lines(&root.join(log_name), 12);
+        if !lines.is_empty() {
+            msg.push_str(&format!("{} (dòng cuối):\n", log_name));
+            for l in lines {
+                msg.push_str("  ");
+                msg.push_str(&l);
+                msg.push('\n');
+            }
         }
     }
     crash_log(root, &msg);
@@ -69,12 +74,12 @@ pub fn describe_exit_code(code: i64) -> String {
     let u = code as u32;
     let name = match u {
         0xC000_0005 => "ACCESS_VIOLATION (truy cập bộ nhớ sai)",
-        0xC000_001D => "ILLEGAL_INSTRUCTION (CPU không hỗ trợ lệnh mà bản build whisper.cpp dùng, ví dụ AVX2/AVX512)",
+        0xC000_001D => "ILLEGAL_INSTRUCTION (CPU không hỗ trợ lệnh mà thư viện native dùng, ví dụ AVX2/AVX512)",
         0xC000_0409 => "STACK_BUFFER_OVERRUN / fail-fast (abort)",
         0xC000_00FD => "STACK_OVERFLOW",
         0xC000_0374 => "HEAP_CORRUPTION",
         0xC000_0094 => "INT_DIVIDE_BY_ZERO",
-        3 => "abort() (ggml_abort / GGML_ASSERT)",
+        3 => "abort()",
         134 => "SIGABRT (abort)",
         139 => "SIGSEGV",
         132 => "SIGILL (illegal instruction)",
@@ -204,7 +209,7 @@ mod platform {
     }
 
     unsafe extern "C" fn on_abort(_sig: i32) {
-        super::report("SIGABRT: abort() được gọi (thường là ggml_abort/GGML_ASSERT trong whisper.cpp). Chi tiết ở stderr.log.");
+        super::report("SIGABRT: abort() được gọi. Chi tiết ở stderr.log và các log tiến trình con.");
     }
 
     pub fn install_handlers() {

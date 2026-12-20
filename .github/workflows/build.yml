@@ -26,12 +26,15 @@ env:
   ORT_WIN_X64_SHA256: "3958d8a44984160692c1b4ffd0de3cb48f8c39f9d34bb31e433db06e30b82195"
   ORT_LINUX_X64_SHA256: "cc5c72baf5ae5c8238a6841f0897227be2d02826b9cf98eaf02fdefaeeb03a57"
   ORT_OSX_ARM64_SHA256: "1031b36dd3bdaa8d976a6130d9cf2a05e9be320b93ae804f8427b91dc3432afc"
+  # Standalone Python bundled into tools/python/ with faster-whisper.
+  PYTHON_STANDALONE_RELEASE: "20261215"
+  PYTHON_STANDALONE_VERSION: "3.12.16"
 
 jobs:
   windows:
-    name: Windows x64 (NSIS + portable)
+    name: Windows x64 (MSI + portable)
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
       - name: Checkout
@@ -42,26 +45,8 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
-      - name: Install LLVM / CMake
-        shell: pwsh
-        run: |
-          if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
-            choco install cmake -y --no-progress
-          }
-          if (-not (Test-Path "C:\Program Files\LLVM\bin\libclang.dll")) {
-            choco install llvm -y --no-progress
-          }
-          $llvmBin = "C:\Program Files\LLVM\bin"
-          if (-not (Test-Path (Join-Path $llvmBin "libclang.dll"))) { throw "Thiếu libclang.dll trong $llvmBin" }
-          if (-not (Test-Path (Join-Path $llvmBin "clang-cl.exe"))) { throw "Thiếu clang-cl.exe trong $llvmBin" }
-          "LIBCLANG_PATH=$llvmBin" >> $env:GITHUB_ENV
-          # whisper.cpp/ggml native build dùng clang-cl (toolset ClangCL) để có
-          # ggml-cpu-ivybridge.dll (AVX + F16C); đưa LLVM vào PATH cho CMake.
-          "$llvmBin" >> $env:GITHUB_PATH
-
-      # Chỉ cache cargo registry, không cache target: cache target của rust-cache
-      # có thể thiếu rlib/fingerprint hoặc xoá DLL/lib động whisper/ggml trong
-      # target/release, khiến build sau lỗi E0463 hoặc thiếu thư viện động.
+      # Chỉ cache cargo registry, không cache target để tránh fingerprint/rlib
+      # lỗi thời giữa các lần build.
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
@@ -84,57 +69,7 @@ jobs:
           Write-Host "QCut Studio version: $version ($version4)"
 
       - name: Build release
-        run: |
-          cargo clean -p whisper-rs-sys
-          cargo build --release --locked
-
-      - name: Verify clang-cl CPU backends
-        shell: pwsh
-        run: |
-          $out = Get-ChildItem "target\release\build" -Recurse -Filter "CMakeCache.txt" -File |
-            Where-Object { $_.FullName -match "whisper-rs-sys" } |
-            ForEach-Object { $_.DirectoryName } |
-            Select-Object -First 1
-          if (-not $out) { throw "Không tìm thấy thư mục build CMake của whisper-rs-sys" }
-          $cache = Join-Path $out "CMakeCache.txt"
-          $cacheText = Get-Content $cache -Raw
-          if ($cacheText -notmatch "CMAKE_CXX_COMPILER:FILEPATH=.*clang-cl\.exe") {
-            throw "whisper.cpp/ggml không được cấu hình bằng clang-cl"
-          }
-          $ivyProj = Get-ChildItem $out -Recurse -Filter "ggml-cpu-ivybridge.vcxproj" -File | Select-Object -First 1
-          if (-not $ivyProj) { throw "Thiếu project ggml-cpu-ivybridge (CMake không tạo biến thể ivybridge)" }
-          $ivyText = Get-Content $ivyProj.FullName -Raw
-          if ($ivyText -notmatch "<PlatformToolset>ClangCL</PlatformToolset>") {
-            throw "ggml-cpu-ivybridge không dùng toolset ClangCL"
-          }
-          if ($ivyText -notmatch "/clang:-mavx(?!2)" -or $ivyText -notmatch "/clang:-mf16c") {
-            throw "ggml-cpu-ivybridge thiếu cờ -mavx/-mf16c"
-          }
-          if ($ivyText -match "/clang:-mavx2" -or $ivyText -match "/clang:-mbmi2") {
-            throw "ggml-cpu-ivybridge không được chứa AVX2/BMI2"
-          }
-          $releaseDir = "target\release"
-          $ivyDll = Join-Path $releaseDir "ggml-cpu-ivybridge.dll"
-          if (-not (Test-Path $ivyDll)) { throw "Thiếu $ivyDll sau khi build" }
-          $cpuDlls = @(Get-ChildItem $releaseDir -Filter "ggml-cpu-*.dll" -File | Sort-Object Name)
-          Write-Host ("CPU variants: " + (($cpuDlls | ForEach-Object { $_.Name }) -join ", "))
-          foreach ($need in @(
-            "ggml-cpu-x64.dll",
-            "ggml-cpu-sse42.dll",
-            "ggml-cpu-sandybridge.dll",
-            "ggml-cpu-ivybridge.dll",
-            "ggml-cpu-piledriver.dll",
-            "ggml-cpu-haswell.dll",
-            "ggml-cpu-skylakex.dll",
-            "ggml-cpu-cannonlake.dll",
-            "ggml-cpu-cascadelake.dll",
-            "ggml-cpu-icelake.dll",
-            "ggml-cpu-alderlake.dll"
-          )) {
-            if (-not ($cpuDlls | Where-Object { $_.Name -eq $need })) {
-              throw "Thiếu biến thể CPU $need trong $releaseDir"
-            }
-          }
+        run: cargo build --release --locked
 
       - name: Stage app and create portable zip
         id: package
@@ -147,37 +82,13 @@ jobs:
           New-Item -ItemType Directory -Force -Path $folder | Out-Null
           Copy-Item "target\release\qcut-studio.exe" "$folder\qcut-studio.exe" -Force
 
-          # Dynamic ggml/whisper libraries: core DLLs + all ggml-cpu-* variants
-          # (ggml_backend_load_all_from_path picks the best CPU backend at runtime).
-          $releaseDir = "target\release"
-          foreach ($dll in @("whisper.dll", "ggml.dll", "ggml-base.dll")) {
-            if (-not (Test-Path (Join-Path $releaseDir $dll))) {
-              throw "Thiếu $dll động của whisper/ggml trong $releaseDir (cần GGML_BACKEND_DL=ON + BUILD_SHARED_LIBS=ON)"
-            }
-          }
-          $cpuDlls = @(Get-ChildItem $releaseDir -Filter "ggml-cpu-*.dll" -File | Sort-Object Name)
-          if ($cpuDlls.Count -eq 0) {
-            throw "Thiếu backend ggml-cpu-*.dll trong $releaseDir (cần GGML_CPU_ALL_VARIANTS=ON)"
-          }
-          if (-not ($cpuDlls | Where-Object { $_.Name -eq "ggml-cpu-ivybridge.dll" })) {
-            throw "Thiếu ggml-cpu-ivybridge.dll trong $releaseDir (cần build whisper.cpp bằng clang-cl)"
-          }
-          Copy-Item (Join-Path $releaseDir "whisper.dll") $folder -Force
-          foreach ($dll in @(Get-ChildItem $releaseDir -Filter "ggml*.dll" -File)) {
-            Copy-Item $dll.FullName $folder -Force
-          }
-          $stagedCpuDlls = @(Get-ChildItem $folder -Filter "ggml-cpu-*.dll" -File)
-          if ($stagedCpuDlls.Count -ne $cpuDlls.Count) {
-            throw "Số backend ggml-cpu-*.dll trong gói ($($stagedCpuDlls.Count)) không khớp build ($($cpuDlls.Count))"
-          }
-          Write-Host ("Dynamic ggml DLLs: " + (($cpuDlls | ForEach-Object { $_.Name }) -join ", "))
-
           Copy-Item "assets" "$folder\assets" -Recurse -Force
           Copy-Item "public" "$folder\public" -Recurse -Force
           Copy-Item "README.md", "LICENSE" "$folder\" -Force
 
           # Bundle runtime tools tracked in git (Piper + voices, RapidOCR models +
-          # dictionaries, Silero VAD). Only Whisper GGML models are downloaded in-app.
+          # dictionaries, Python Whisper worker). Python + faster-whisper are added
+          # below; only Whisper models are downloaded in-app.
           $toolsDir = "$folder\tools"
           Copy-Item "tools" $toolsDir -Recurse -Force
           foreach ($need in @(
@@ -193,7 +104,7 @@ jobs:
             "models\rapidocr\ppocrv5_en_dict.txt",
             "models\rapidocr\ppocrv5_latin_dict.txt",
             "models\rapidocr\ppocrv5_korean_dict.txt",
-            "models\vad\ggml-silero-v5.1.2.bin"
+            "whisper\whisper_worker.py"
           )) {
             if (-not (Test-Path (Join-Path $toolsDir $need))) { throw "Thiếu $need trong thư mục tools" }
           }
@@ -258,6 +169,68 @@ jobs:
           }
           & "$ffDir\ffmpeg.exe" -hide_banner -version | Select-Object -First 1
 
+          # Bundle standalone Python + faster-whisper (CPU/CTranslate2, no torch)
+          # into tools\python\.
+          $pyRelease = $env:PYTHON_STANDALONE_RELEASE
+          $pyVersion = $env:PYTHON_STANDALONE_VERSION
+          $pyTriple = "x86_64-pc-windows-msvc"
+          $pyCache = ".tmp\python-standalone"
+          New-Item -ItemType Directory -Force -Path $pyCache | Out-Null
+          $pyArchive = "$pyCache\cpython-$pyVersion+$pyRelease-$pyTriple-install_only_stripped.tar.gz"
+          if (-not (Test-Path $pyArchive) -or (Get-Item $pyArchive).Length -lt 10MB) {
+            $pyUrl = "https://github.com/astral-sh/python-build-standalone/releases/download/$pyRelease/cpython-$pyVersion%2B$pyRelease-$pyTriple-install_only_stripped.tar.gz"
+            curl.exe -L --fail --retry 5 --retry-all-errors --silent --show-error -o $pyArchive $pyUrl
+            if ($LASTEXITCODE -ne 0) { throw "Không tải được python-build-standalone ($pyTriple)" }
+          }
+          if ((Get-Item $pyArchive).Length -lt 10MB) { throw "Gói python-build-standalone không hợp lệ" }
+          $pyExtract = "$pyCache\extract-win"
+          if (Test-Path $pyExtract) { Remove-Item $pyExtract -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $pyExtract | Out-Null
+          tar -xzf $pyArchive -C $pyExtract
+          if ($LASTEXITCODE -ne 0) { throw "Không giải nén được python-build-standalone" }
+          $pyRoot = "$toolsDir\python"
+          if (Test-Path $pyRoot) { Remove-Item $pyRoot -Recurse -Force }
+          if (-not (Test-Path "$pyExtract\python\python.exe")) { throw "Gói Python thiếu python.exe" }
+          Move-Item "$pyExtract\python" $pyRoot
+          $pyExe = Join-Path $pyRoot "python.exe"
+          $env:PYTHONNOUSERSITE = "1"
+          $env:PIP_DISABLE_PIP_VERSION_CHECK = "1"
+          & $pyExe -m pip install --no-cache-dir --disable-pip-version-check --no-warn-script-location --progress-bar off faster-whisper
+          if ($LASTEXITCODE -ne 0) { throw "pip install faster-whisper thất bại (mã $LASTEXITCODE)" }
+          & $pyExe -c "import faster_whisper, ctranslate2; print('faster-whisper', faster_whisper.__version__, 'ctranslate2', ctranslate2.__version__)"
+          if ($LASTEXITCODE -ne 0) { throw "Không import được faster-whisper sau khi cài" }
+
+          # Trim installer size: remove pip/setuptools/wheel, ensurepip, __pycache__,
+          # *.pyc and tests directories inside site-packages.
+          $site = Join-Path $pyRoot "Lib\site-packages"
+          foreach ($pattern in @("pip", "pip-*.dist-info", "setuptools", "setuptools-*.dist-info", "wheel", "wheel-*.dist-info", "_distutils_hack", "distutils-precedence.pth")) {
+            Get-ChildItem -LiteralPath $site -Filter $pattern -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          $ensurepip = Join-Path $pyRoot "Lib\ensurepip"
+          if (Test-Path $ensurepip) { Remove-Item -LiteralPath $ensurepip -Recurse -Force }
+          $scriptsDir = Join-Path $pyRoot "Scripts"
+          if (Test-Path $scriptsDir) {
+            Get-ChildItem -LiteralPath $scriptsDir -Filter "pip*" -Force -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+          }
+          $testDirs = @(Get-ChildItem -LiteralPath $site -Recurse -Directory -Filter "tests" -Force -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length } -Descending)
+          foreach ($d in $testDirs) {
+            if (Test-Path -LiteralPath $d.FullName) { Remove-Item -LiteralPath $d.FullName -Recurse -Force }
+          }
+          $cacheDirs = @(Get-ChildItem -LiteralPath $pyRoot -Recurse -Directory -Filter "__pycache__" -Force -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length } -Descending)
+          foreach ($d in $cacheDirs) {
+            if (Test-Path -LiteralPath $d.FullName) { Remove-Item -LiteralPath $d.FullName -Recurse -Force }
+          }
+          $compiled = @(Get-ChildItem -LiteralPath $pyRoot -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Extension -eq ".pyc" -or $_.Extension -eq ".pyo" })
+          foreach ($f in $compiled) {
+            if (Test-Path -LiteralPath $f.FullName) { Remove-Item -LiteralPath $f.FullName -Force }
+          }
+          $env:PYTHONDONTWRITEBYTECODE = "1"
+          & $pyExe -c "import faster_whisper, ctranslate2; print('bundled python ok')"
+          if ($LASTEXITCODE -ne 0) { throw "faster-whisper hỏng sau khi tối ưu dung lượng" }
+          Remove-Item Env:PYTHONDONTWRITEBYTECODE -ErrorAction SilentlyContinue
+          $pyMb = [math]::Round(((Get-ChildItem $pyRoot -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1)
+          Write-Host "Bundled Python + faster-whisper: $pyMb MB"
+
           $zip = "dist\$name-portable.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Push-Location "dist"
@@ -269,42 +242,30 @@ jobs:
           if (-not (Test-Path $zip)) { throw "Không tạo được $zip" }
           "zip=dist/$name-portable.zip" >> $env:GITHUB_OUTPUT
 
-      - name: Build Vietnamese NSIS installer
+      - name: Build Windows MSI installer
         shell: pwsh
         run: |
-          $nsisDir = "${env:ProgramFiles(x86)}\NSIS"
-          $makensis = Join-Path $nsisDir "makensis.exe"
-          if (-not (Test-Path $makensis)) {
-            choco install nsis -y --no-progress
-            $makensis = Join-Path $nsisDir "makensis.exe"
+          if (-not (Get-Command candle.exe -ErrorAction SilentlyContinue) -or -not (Get-Command light.exe -ErrorAction SilentlyContinue)) {
+            choco install wixtoolset -y --no-progress
           }
-          if (-not (Test-Path $makensis)) { throw "Không tìm thấy NSIS (makensis.exe)" }
-          & $makensis /VERSION
-
-          $root = (Get-Location).Path
           $version = "${{ steps.version.outputs.value }}"
-          $version4 = "${{ steps.version.outputs.value4 }}"
-          $outfile = Join-Path $root "dist\QCut-Studio-$version-win-x64-setup.exe"
-          if (Test-Path $outfile) { Remove-Item $outfile -Force }
-
-          & $makensis `
-            "/DVERSION=$version" `
-            "/DVERSION4=$version4" `
-            "/DSTAGE_DIR=$root\dist\QCut-Studio" `
-            "/DICON_FILE=$root\public\logo.ico" `
-            "/DLICENSE_FILE=$root\LICENSE" `
-            "/DOUTFILE=$outfile" `
-            "$root\installer\windows.nsi"
-          if ($LASTEXITCODE -ne 0) { throw "NSIS thất bại (mã $LASTEXITCODE)" }
-          if (-not (Test-Path $outfile)) { throw "Không tạo được installer: $outfile" }
-          Get-Item $outfile | Select-Object Name, Length
+          $msi = "dist\QCut-Studio-$version-win-x64.msi"
+          & pwsh -NoProfile -File "installer\build_msi.ps1" `
+            -Version $version `
+            -StageDir "dist\QCut-Studio" `
+            -IconFile "public\logo.ico" `
+            -LicenseFile "LICENSE" `
+            -Output $msi
+          if ($LASTEXITCODE -ne 0) { throw "Tạo MSI thất bại (mã $LASTEXITCODE)" }
+          if (-not (Test-Path $msi)) { throw "Không tạo được MSI: $msi" }
+          Get-Item $msi | Select-Object Name, Length
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
           name: QCut-Studio-${{ steps.version.outputs.value }}-win-x64
           path: |
-            dist/QCut-Studio-${{ steps.version.outputs.value }}-win-x64-setup.exe
+            dist/QCut-Studio-${{ steps.version.outputs.value }}-win-x64.msi
             ${{ steps.package.outputs.zip }}
           if-no-files-found: error
           retention-days: 14
@@ -314,21 +275,21 @@ jobs:
         shell: pwsh
         run: |
           $version = "${{ steps.version.outputs.value }}"
-          $setup = "dist/QCut-Studio-$version-win-x64-setup.exe"
+          $msi = "dist/QCut-Studio-$version-win-x64.msi"
           $zip = "dist/QCut-Studio-$version-win-x64-portable.zip"
           "### Windows x64" >> $env:GITHUB_STEP_SUMMARY
-          if (Test-Path $setup) {
-            $mb = [math]::Round((Get-Item $setup).Length / 1MB, 1)
-            "- Bộ cài NSIS tiếng Việt: ``$setup`` ($mb MB)" >> $env:GITHUB_STEP_SUMMARY
+          if (Test-Path $msi) {
+            $mb = [math]::Round((Get-Item $msi).Length / 1MB, 1)
+            "- Bộ cài MSI (per-user, không cần quyền admin): ``$msi`` ($mb MB)" >> $env:GITHUB_STEP_SUMMARY
           }
           if (Test-Path $zip) {
             $mb = [math]::Round((Get-Item $zip).Length / 1MB, 1)
             "- Bản portable: ``$zip`` ($mb MB)" >> $env:GITHUB_STEP_SUMMARY
           }
-          "- Bộ cài NSIS cài theo người dùng vào ``%LOCALAPPDATA%\Programs\QCut Studio`` (không cần quyền admin)." >> $env:GITHUB_STEP_SUMMARY
-          "- Thư viện (``assets/``, ``public/``), công cụ (``tools/``: Piper + giọng, RapidOCR + từ điển, VAD Silero, FFmpeg/FFprobe) được đặt cùng cấp với ``qcut-studio.exe``. ONNX Runtime động chính thức (bản CPU-only mặc định: ``onnxruntime.dll`` + ``onnxruntime_providers_shared.dll``), VC++ runtime app-local và thư viện động whisper/ggml (``whisper.dll``, ``ggml.dll``, ``ggml-base.dll``, các backend ``ggml-cpu-*.dll``) đặt cạnh exe; có thể thêm thư mục ``onnxruntime-gpu/`` để bật GPU." >> $env:GITHUB_STEP_SUMMARY
-          "- Chỉ model Whisper (GGML) được tải trong ứng dụng." >> $env:GITHUB_STEP_SUMMARY
-          "- Không có cửa sổ console/PowerShell; icon đã nhúng vào exe." >> $env:GITHUB_STEP_SUMMARY
+          "- MSI cài vào ``%LOCALAPPDATA%\Programs\QCut Studio``, tạo lối tắt Desktop/Start Menu và giữ lại dữ liệu trong ``data\`` khi gỡ cài đặt." >> $env:GITHUB_STEP_SUMMARY
+          "- Thư viện (``assets/``, ``public/``), công cụ (``tools/``: Piper + giọng, RapidOCR + từ điển, FFmpeg/FFprobe, ``whisper/whisper_worker.py``) và môi trường ``tools/python/`` (python-build-standalone + faster-whisper/CTranslate2, không có torch) được đặt cùng cấp với ``qcut-studio.exe``. ONNX Runtime động chính thức (bản CPU-only mặc định: ``onnxruntime.dll`` + ``onnxruntime_providers_shared.dll``) và VC++ runtime app-local đặt cạnh exe; có thể thêm thư mục ``onnxruntime-gpu/`` để bật GPU." >> $env:GITHUB_STEP_SUMMARY
+          "- Chỉ model faster-whisper (tiny/base/small/medium/large-v3-turbo) được tải trong ứng dụng vào ``<dữ liệu>/models/faster-whisper/``." >> $env:GITHUB_STEP_SUMMARY
+          "- Không còn whisper-rs/whisper.cpp/ggml/LLVM; không có cửa sổ console/PowerShell." >> $env:GITHUB_STEP_SUMMARY
 
   linux:
     name: Linux x64 (single archive)
@@ -343,7 +304,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config cmake clang llvm libclang-dev \
+            build-essential pkg-config \
             libasound2-dev \
             libgl1-mesa-dev libegl1-mesa-dev \
             libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
@@ -351,16 +312,12 @@ jobs:
             libwayland-dev \
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libfontconfig1-dev libfreetype6-dev
-          LIBCLANG_DIR=$(dirname "$(find /usr/lib -name 'libclang.so*' -print -quit)")
-          if [ -z "$LIBCLANG_DIR" ] || [ "$LIBCLANG_DIR" = "." ]; then echo "Không tìm thấy libclang"; exit 1; fi
-          echo "LIBCLANG_PATH=$LIBCLANG_DIR" >> "$GITHUB_ENV"
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
-      # Chỉ cache cargo registry, không cache target: cache target của rust-cache
-      # có thể thiếu rlib/fingerprint hoặc xoá DLL/lib động whisper/ggml trong
-      # target/release, khiến build sau lỗi E0463 hoặc thiếu thư viện động.
+      # Chỉ cache cargo registry, không cache target để tránh fingerprint/rlib
+      # lỗi thời giữa các lần build.
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
@@ -369,9 +326,7 @@ jobs:
           cache-targets: false
 
       - name: Build release
-        run: |
-          cargo clean -p whisper-rs-sys
-          cargo build --release --locked
+        run: cargo build --release --locked
 
       - name: Package single archive
         id: package
@@ -382,16 +337,6 @@ jobs:
           mkdir -p "dist/${NAME}"
           cp "target/release/qcut-studio" "dist/${NAME}/qcut-studio"
           chmod +x "dist/${NAME}/qcut-studio"
-          # Dynamic ggml/whisper core libraries + all ggml-cpu-* backend modules
-          # loaded at runtime from next to the executable.
-          for lib in target/release/libwhisper.so* target/release/libggml*.so*; do
-            if [ -e "$lib" ]; then cp -a "$lib" "dist/${NAME}/"; fi
-          done
-          for need in libwhisper.so libggml.so libggml-base.so; do
-            test -e "dist/${NAME}/${need}" || { echo "Thiếu ${need} động của whisper/ggml"; exit 1; }
-          done
-          compgen -G "dist/${NAME}/libggml-cpu-*.so" >/dev/null || { echo "Thiếu backend ggml-cpu-*.so"; exit 1; }
-          echo "Dynamic ggml libraries:"; ls -1 "dist/${NAME}"/libggml-cpu-*.so | xargs -n1 basename
           cp -R assets public tools "dist/${NAME}/"
           cp README.md LICENSE "dist/${NAME}/"
           for need in \
@@ -405,7 +350,7 @@ jobs:
             "tools/models/rapidocr/ppocrv5_en_dict.txt" \
             "tools/models/rapidocr/ppocrv5_latin_dict.txt" \
             "tools/models/rapidocr/ppocrv5_korean_dict.txt" \
-            "tools/models/vad/ggml-silero-v5.1.2.bin"; do
+            "tools/whisper/whisper_worker.py"; do
             test -f "dist/${NAME}/${need}" || { echo "Thiếu ${need}"; exit 1; }
           done
           # Official Microsoft ONNX Runtime dynamic library (CPU-only default;
@@ -434,6 +379,41 @@ jobs:
           curl -fsSL --retry 5 --retry-all-errors -o "dist/${NAME}/tools/ffmpeg/FFMPEG_README.txt" "${FFMPEG_STATIC_BASE}/linux-x64.README"
           chmod +x "dist/${NAME}/tools/ffmpeg/ffmpeg" "dist/${NAME}/tools/ffmpeg/ffprobe"
           "dist/${NAME}/tools/ffmpeg/ffmpeg" -hide_banner -version | head -n 1
+          # Bundle standalone Python + faster-whisper (CPU/CTranslate2, no torch)
+          # into tools/python/.
+          PY_TRIPLE="x86_64-unknown-linux-gnu"
+          PY_CACHE=".tmp/python-standalone"
+          mkdir -p "$PY_CACHE"
+          PY_ARCHIVE="$PY_CACHE/cpython-${PYTHON_STANDALONE_VERSION}+${PYTHON_STANDALONE_RELEASE}-${PY_TRIPLE}-install_only_stripped.tar.gz"
+          if [ ! -s "$PY_ARCHIVE" ] || [ "$(stat -c%s "$PY_ARCHIVE")" -lt 10485760 ]; then
+            curl -fsSL --retry 5 --retry-all-errors -o "$PY_ARCHIVE" \
+              "https://github.com/astral-sh/python-build-standalone/releases/download/${PYTHON_STANDALONE_RELEASE}/cpython-${PYTHON_STANDALONE_VERSION}%2B${PYTHON_STANDALONE_RELEASE}-${PY_TRIPLE}-install_only_stripped.tar.gz"
+          fi
+          test "$(stat -c%s "$PY_ARCHIVE")" -ge 10485760 || { echo "Gói python-build-standalone không hợp lệ"; exit 1; }
+          PY_EXTRACT="$PY_CACHE/extract-${NAME}"
+          rm -rf "$PY_EXTRACT"
+          mkdir -p "$PY_EXTRACT"
+          tar -xzf "$PY_ARCHIVE" -C "$PY_EXTRACT"
+          test -x "$PY_EXTRACT/python/bin/python3" || { echo "Thiếu bin/python3 trong python-build-standalone"; exit 1; }
+          rm -rf "dist/${NAME}/tools/python"
+          mv "$PY_EXTRACT/python" "dist/${NAME}/tools/python"
+          PY_ROOT="dist/${NAME}/tools/python"
+          PY_BIN="$PY_ROOT/bin/python3"
+          export PYTHONNOUSERSITE=1
+          export PIP_DISABLE_PIP_VERSION_CHECK=1
+          "$PY_BIN" -m pip install --no-cache-dir --disable-pip-version-check --no-warn-script-location --progress-bar off faster-whisper
+          "$PY_BIN" -c "import faster_whisper, ctranslate2; print('faster-whisper', faster_whisper.__version__, 'ctranslate2', ctranslate2.__version__)"
+          # Trim archive size: remove pip/setuptools/wheel, ensurepip, __pycache__,
+          # *.pyc and tests directories inside site-packages.
+          SITE=$(echo "$PY_ROOT"/lib/python*/site-packages)
+          rm -rf "$SITE"/pip "$SITE"/pip-*.dist-info "$SITE"/setuptools "$SITE"/setuptools-*.dist-info "$SITE"/wheel "$SITE"/wheel-*.dist-info "$SITE"/_distutils_hack "$SITE"/distutils-precedence.pth
+          rm -rf "$PY_ROOT"/lib/python*/ensurepip
+          rm -f "$PY_ROOT"/bin/pip*
+          find "$SITE" -type d -name tests -prune -exec rm -rf {} +
+          find "$PY_ROOT" -type d -name __pycache__ -prune -exec rm -rf {} +
+          find "$PY_ROOT" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
+          PYTHONDONTWRITEBYTECODE=1 "$PY_BIN" -c "import faster_whisper, ctranslate2; print('bundled python ok')"
+          du -sh "$PY_ROOT"
           tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "archive=dist/${NAME}.tar.gz" >> "$GITHUB_OUTPUT"
@@ -459,14 +439,8 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install LLVM / CMake
-        run: |
-          brew install llvm cmake
-          echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
-
-      # Chỉ cache cargo registry, không cache target: cache target của rust-cache
-      # có thể thiếu rlib/fingerprint hoặc xoá DLL/lib động whisper/ggml trong
-      # target/release, khiến build sau lỗi E0463 hoặc thiếu thư viện động.
+      # Chỉ cache cargo registry, không cache target để tránh fingerprint/rlib
+      # lỗi thời giữa các lần build.
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
@@ -475,9 +449,7 @@ jobs:
           cache-targets: false
 
       - name: Build release
-        run: |
-          cargo clean -p whisper-rs-sys
-          cargo build --release --locked
+        run: cargo build --release --locked
 
       - name: Package single archive
         id: package
@@ -489,15 +461,6 @@ jobs:
           mkdir -p "dist/${NAME}"
           cp "target/release/qcut-studio" "dist/${NAME}/qcut-studio"
           chmod +x "dist/${NAME}/qcut-studio"
-          # Dynamic ggml/whisper core dylibs + CPU backend modules (.so on macOS).
-          for lib in target/release/libwhisper*.dylib target/release/libggml*.dylib target/release/libggml-cpu-*.so; do
-            if [ -e "$lib" ]; then cp -a "$lib" "dist/${NAME}/"; fi
-          done
-          compgen -G "dist/${NAME}/libwhisper*.dylib" >/dev/null || { echo "Thiếu libwhisper*.dylib"; exit 1; }
-          compgen -G "dist/${NAME}/libggml*.dylib" >/dev/null || { echo "Thiếu libggml*.dylib"; exit 1; }
-          compgen -G "dist/${NAME}/libggml-base*.dylib" >/dev/null || { echo "Thiếu libggml-base*.dylib"; exit 1; }
-          compgen -G "dist/${NAME}/libggml-cpu-*.so" >/dev/null || { echo "Thiếu backend libggml-cpu-*.so"; exit 1; }
-          echo "Dynamic ggml libraries:"; ls -1 "dist/${NAME}"/libggml-cpu-*.so | xargs -n1 basename
           cp -R assets public tools "dist/${NAME}/"
           cp README.md LICENSE "dist/${NAME}/"
           for need in \
@@ -511,7 +474,7 @@ jobs:
             "tools/models/rapidocr/ppocrv5_en_dict.txt" \
             "tools/models/rapidocr/ppocrv5_latin_dict.txt" \
             "tools/models/rapidocr/ppocrv5_korean_dict.txt" \
-            "tools/models/vad/ggml-silero-v5.1.2.bin"; do
+            "tools/whisper/whisper_worker.py"; do
             test -f "dist/${NAME}/${need}" || { echo "Thiếu ${need}"; exit 1; }
           done
           # Official Microsoft ONNX Runtime dynamic library. v1.31.0 only ships
@@ -544,6 +507,41 @@ jobs:
           curl -fsSL --retry 5 --retry-all-errors -o "dist/${NAME}/tools/ffmpeg/FFMPEG_README.txt" "${FFMPEG_STATIC_BASE}/${FF_ARCH}.README"
           chmod +x "dist/${NAME}/tools/ffmpeg/ffmpeg" "dist/${NAME}/tools/ffmpeg/ffprobe"
           "dist/${NAME}/tools/ffmpeg/ffmpeg" -hide_banner -version | head -n 1
+          # Bundle standalone Python + faster-whisper (CPU/CTranslate2, no torch)
+          # into tools/python/ for both macOS arm64 and x64 runners.
+          if [ "$ARCH" = "arm64" ]; then PY_TRIPLE="aarch64-apple-darwin"; else PY_TRIPLE="x86_64-apple-darwin"; fi
+          PY_CACHE=".tmp/python-standalone"
+          mkdir -p "$PY_CACHE"
+          PY_ARCHIVE="$PY_CACHE/cpython-${PYTHON_STANDALONE_VERSION}+${PYTHON_STANDALONE_RELEASE}-${PY_TRIPLE}-install_only_stripped.tar.gz"
+          if [ ! -s "$PY_ARCHIVE" ] || [ "$(stat -f%z "$PY_ARCHIVE")" -lt 10485760 ]; then
+            curl -fsSL --retry 5 --retry-all-errors -o "$PY_ARCHIVE" \
+              "https://github.com/astral-sh/python-build-standalone/releases/download/${PYTHON_STANDALONE_RELEASE}/cpython-${PYTHON_STANDALONE_VERSION}%2B${PYTHON_STANDALONE_RELEASE}-${PY_TRIPLE}-install_only_stripped.tar.gz"
+          fi
+          test "$(stat -f%z "$PY_ARCHIVE")" -ge 10485760 || { echo "Gói python-build-standalone không hợp lệ"; exit 1; }
+          PY_EXTRACT="$PY_CACHE/extract-${NAME}"
+          rm -rf "$PY_EXTRACT"
+          mkdir -p "$PY_EXTRACT"
+          tar -xzf "$PY_ARCHIVE" -C "$PY_EXTRACT"
+          test -x "$PY_EXTRACT/python/bin/python3" || { echo "Thiếu bin/python3 trong python-build-standalone"; exit 1; }
+          rm -rf "dist/${NAME}/tools/python"
+          mv "$PY_EXTRACT/python" "dist/${NAME}/tools/python"
+          PY_ROOT="dist/${NAME}/tools/python"
+          PY_BIN="$PY_ROOT/bin/python3"
+          export PYTHONNOUSERSITE=1
+          export PIP_DISABLE_PIP_VERSION_CHECK=1
+          "$PY_BIN" -m pip install --no-cache-dir --disable-pip-version-check --no-warn-script-location --progress-bar off faster-whisper
+          "$PY_BIN" -c "import faster_whisper, ctranslate2; print('faster-whisper', faster_whisper.__version__, 'ctranslate2', ctranslate2.__version__)"
+          # Trim archive size: remove pip/setuptools/wheel, ensurepip, __pycache__,
+          # *.pyc and tests directories inside site-packages.
+          SITE=$(echo "$PY_ROOT"/lib/python*/site-packages)
+          rm -rf "$SITE"/pip "$SITE"/pip-*.dist-info "$SITE"/setuptools "$SITE"/setuptools-*.dist-info "$SITE"/wheel "$SITE"/wheel-*.dist-info "$SITE"/_distutils_hack "$SITE"/distutils-precedence.pth
+          rm -rf "$PY_ROOT"/lib/python*/ensurepip
+          rm -f "$PY_ROOT"/bin/pip*
+          find "$SITE" -type d -name tests -prune -exec rm -rf {} +
+          find "$PY_ROOT" -type d -name __pycache__ -prune -exec rm -rf {} +
+          find "$PY_ROOT" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
+          PYTHONDONTWRITEBYTECODE=1 "$PY_BIN" -c "import faster_whisper, ctranslate2; print('bundled python ok')"
+          du -sh "$PY_ROOT"
           ditto -c -k --keepParent "dist/${NAME}" "dist/${NAME}.zip"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "archive=dist/${NAME}.zip" >> "$GITHUB_OUTPUT"

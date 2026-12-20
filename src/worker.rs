@@ -423,9 +423,18 @@ fn recognize(db: &Arc<Db>, job: &Job, p: &Project) -> Result<(), String> {
     if rec.engine == "rapidocr" {
         return recognize_ocr(db, job, p, &rec.ocr);
     }
+    if !process::whisper_env_ready(&db.root) {
+        return Err(
+            "Thiếu môi trường Whisper (Python + faster-whisper trong tools/python). Vào Cài đặt → Model Whisper để cài lại hoặc cài lại ứng dụng."
+                .into(),
+        );
+    }
     let settings = resolve_tools(db.get_settings(false)?, &db.root);
     if settings.whisper_model.trim().is_empty() {
-        return Err("Chưa có model Whisper. Vào Cài đặt → Quản lý model để tải model trước khi nhận dạng.".into());
+        return Err(
+            "Chưa có model faster-whisper. Vào Cài đặt → Model Whisper để tải model trước khi nhận dạng."
+                .into(),
+        );
     }
     let mut job = job.clone();
     let cp = load_checkpoint(&job, "asr");
@@ -525,7 +534,6 @@ fn recognize(db: &Arc<Db>, job: &Job, p: &Project) -> Result<(), String> {
             }
 
             let model_path = Path::new(&settings.whisper_model).to_path_buf();
-            let vad_path = process::vad_model_file();
             let mut checkpoint_job = job.clone();
             let run_result = {
                 let mut on_event = |event: crate::asr::AsrEvent| match event {
@@ -557,8 +565,8 @@ fn recognize(db: &Arc<Db>, job: &Job, p: &Project) -> Result<(), String> {
                         }
                         let wp = window_percent.clamp(0.0, 100.0);
                         let status = match phase.as_str() {
-                            "vad" => format!("Đang quét VAD... {:.0}%", wp),
-                            "load" => "Đang tải model Whisper...".to_string(),
+                            "vad" => format!("Đang lọc khoảng lặng (VAD)... {:.0}%", wp),
+                            "load" => "Đang tải model faster-whisper...".to_string(),
                             "asr" if windows > 0 => format!(
                                 "Đang nhận diện đoạn {}/{} ({:.0}%)...",
                                 window, windows, wp
@@ -641,7 +649,6 @@ fn recognize(db: &Arc<Db>, job: &Job, p: &Project) -> Result<(), String> {
                     &input,
                     &settings.ffmpeg,
                     &model_path,
-                    &vad_path,
                     settings.whisper_vad,
                     &rec.source,
                     &settings.whisper_device,
@@ -1102,7 +1109,7 @@ fn redact(db: &Db, message: &str) -> String {
 
 pub fn start_worker(db: Arc<Db>) {
     let _ = db.fail_interrupted_jobs();
-    // Big stack: whisper.cpp / ggml use deep native frames; the 2 MiB default can overflow and kill the app.
+    // Big stack: giữ an toàn cho worker xử lý media/FFmpeg và các thư viện native.
     let _ = std::thread::Builder::new()
         .name("qcut-worker".into())
         .stack_size(128 * 1024 * 1024)

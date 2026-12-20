@@ -1,17 +1,5 @@
-# Dynamic Backend Loading cho whisper.cpp / ggml.
-#
-# ggml được build dạng thư viện động (BUILD_SHARED_LIBS=ON) với mọi biến thể
-# backend CPU (ggml-cpu-x64, -sse42, -sandybridge, -haswell, -avx512, ...).
-# Lúc chạy, ggml_backend_load_all_from_path() quét thư mục chứa file thực thi
-# và nạp biến thể có điểm cao nhất mà CPU hiện tại hỗ trợ; máy cũ tự lùi về
-# x64/SSE4.2/AVX, không cần build tĩnh tắt AVX2/FMA/AVX512.
-[env]
-GGML_NATIVE = "OFF"
-GGML_BACKEND_DL = "ON"
-GGML_CPU_ALL_VARIANTS = "ON"
-
-# Các thư viện whisper/ggml nằm cạnh file thực thi: thêm RPATH tương đối để
-# bản portable/chạy từ thư mục bất kỳ luôn tìm thấy libwhisper/libggml.
+# Resolve bundled dynamic libraries (ONNX Runtime, etc.) next to the executable
+# on portable/installed builds regardless of the working directory.
 [target.'cfg(target_os = "linux")']
 rustflags = ["-C", "link-arg=-Wl,-rpath,$ORIGIN"]
 

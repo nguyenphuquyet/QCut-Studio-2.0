@@ -119,16 +119,88 @@ pub fn library_root() -> PathBuf {
 }
 
 pub fn whisper_models_root(data_root: &Path) -> PathBuf {
-    data_root.join("models").join("whisper")
+    data_root.join("models").join("faster-whisper")
 }
-pub fn whisper_model_file(data_root: &Path, id: &str) -> PathBuf {
-    whisper_models_root(data_root).join(format!("ggml-{}.bin", id))
+pub fn whisper_model_dir(data_root: &Path, id: &str) -> PathBuf {
+    whisper_models_root(data_root).join(id)
 }
-pub fn vad_model_file() -> PathBuf {
-    tools_root()
-        .join("models")
-        .join("vad")
-        .join("ggml-silero-v5.1.2.bin")
+pub fn whisper_worker_script() -> PathBuf {
+    tools_root().join("whisper").join("whisper_worker.py")
+}
+/// Python runtime bundled with the installer/package under `tools/python/`.
+pub fn whisper_bundled_python_root() -> PathBuf {
+    tools_root().join("python")
+}
+/// Fallback location used when the app downloads/repairs the Python runtime
+/// itself (dev builds without bundled `tools/python/` or recovery installs).
+pub fn whisper_python_root(data_root: &Path) -> PathBuf {
+    data_root.join("tools").join("python")
+}
+pub fn whisper_python_exe_in(root: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        root.join("python.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        for name in ["python3", "python3.12", "python"] {
+            let candidate = root.join("bin").join(name);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+        root.join("bin").join("python3")
+    }
+}
+pub fn whisper_python_exe(data_root: &Path) -> PathBuf {
+    whisper_python_exe_in(&whisper_python_root_active(data_root))
+}
+fn whisper_site_packages_has(root: &Path, pkg: &str) -> bool {
+    let mut dirs = vec![root.join("Lib").join("site-packages")];
+    if let Ok(rd) = std::fs::read_dir(root.join("lib")) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("python") {
+                dirs.push(entry.path().join("site-packages"));
+            }
+        }
+    }
+    dirs.into_iter()
+        .any(|dir| dir.join(pkg).join("__init__.py").is_file())
+}
+fn whisper_env_root_ready(root: &Path) -> bool {
+    whisper_python_exe_in(root).is_file()
+        && whisper_site_packages_has(root, "faster_whisper")
+        && whisper_site_packages_has(root, "ctranslate2")
+}
+/// Active runtime root: a repaired/downloaded runtime in the data directory
+/// overrides the bundled one; otherwise use `tools/python/` shipped with the app.
+pub fn whisper_python_root_active(data_root: &Path) -> PathBuf {
+    let fallback = whisper_python_root(data_root);
+    if whisper_env_root_ready(&fallback) {
+        fallback
+    } else {
+        whisper_bundled_python_root()
+    }
+}
+pub fn whisper_env_ready(data_root: &Path) -> bool {
+    whisper_env_root_ready(&whisper_python_root(data_root))
+        || whisper_env_root_ready(&whisper_bundled_python_root())
+}
+pub fn whisper_env_bundled(data_root: &Path) -> bool {
+    !whisper_env_root_ready(&whisper_python_root(data_root))
+        && whisper_env_root_ready(&whisper_bundled_python_root())
+}
+fn whisper_model_dir_size(def: &crate::model::WhisperModelDef, dir: &Path) -> Option<u64> {
+    let mut total = 0u64;
+    for file in def.files {
+        let meta = std::fs::metadata(dir.join(file.name)).ok()?;
+        if !meta.is_file() || meta.len() < (file.bytes as f64 * 0.97) as u64 {
+            return None;
+        }
+        total += meta.len();
+    }
+    Some(total)
 }
 
 fn is_path(v: &str) -> bool {
@@ -258,17 +330,14 @@ pub struct InstalledWhisperModel {
 pub fn installed_whisper_models(data_root: &Path) -> Vec<InstalledWhisperModel> {
     let mut out = Vec::new();
     for m in &WHISPER_MODELS {
-        let file = whisper_model_file(data_root, m.id);
-        if let Ok(meta) = std::fs::metadata(&file) {
-            // Partial / truncated downloads are not "installed" (they crash whisper.cpp when loaded).
-            if meta.is_file() && meta.len() >= (m.bytes as f64 * 0.97) as u64 {
-                out.push(InstalledWhisperModel {
-                    id: m.id.to_string(),
-                    label: m.label.to_string(),
-                    path: file.to_string_lossy().to_string(),
-                    bytes: meta.len(),
-                });
-            }
+        let dir = whisper_model_dir(data_root, m.id);
+        if let Some(bytes) = whisper_model_dir_size(m, &dir) {
+            out.push(InstalledWhisperModel {
+                id: m.id.to_string(),
+                label: m.label.to_string(),
+                path: dir.to_string_lossy().to_string(),
+                bytes,
+            });
         }
     }
     out
@@ -281,18 +350,23 @@ pub fn resolve_whisper_model(value: &str, data_root: &Path) -> String {
         if is_path(v) {
             let candidate = from_root(v);
             let inside_legacy = candidate.starts_with(&legacy_root);
-            if !inside_legacy && candidate.is_file() {
+            if !inside_legacy
+                && candidate.is_dir()
+                && candidate.join("config.json").is_file()
+                && candidate.join("model.bin").is_file()
+            {
                 return candidate.to_string_lossy().to_string();
             }
         }
         let id = crate::model::whisper_model_id(v);
         if !id.is_empty() {
-            let file = whisper_model_file(data_root, &id);
-            return if file.is_file() {
-                file.to_string_lossy().to_string()
-            } else {
-                String::new()
-            };
+            let dir = whisper_model_dir(data_root, &id);
+            if let Some(def) = WHISPER_MODELS.iter().find(|m| m.id == id) {
+                if whisper_model_dir_size(def, &dir).is_some() {
+                    return dir.to_string_lossy().to_string();
+                }
+            }
+            return String::new();
         }
         return String::new();
     }
@@ -756,7 +830,7 @@ fn check_result(f: impl FnOnce() -> Result<(), String>) -> Value {
     }
 }
 
-pub fn dependencies(_db: &Db, s: &Settings) -> Value {
+pub fn dependencies(db: &Db, s: &Settings) -> Value {
     let ffmpeg = check_result(|| {
         run_plain(&s.ffmpeg, &["-version".into()], None, Some(Duration::from_secs(15)))?;
         Ok(())
@@ -766,14 +840,24 @@ pub fn dependencies(_db: &Db, s: &Settings) -> Value {
         Ok(())
     });
     let whisper = check_result(|| {
-        if s.whisper_model.is_empty() || !Path::new(&s.whisper_model).is_file() {
-            return Err("Chưa tải model Whisper. Vào Cài đặt → Quản lý model.".into());
+        if !whisper_env_ready(&db.root) {
+            return Err(
+                "Thiếu môi trường Whisper (Python + faster-whisper trong tools/python). Vào Cài đặt → Model Whisper để cài lại hoặc cài lại ứng dụng."
+                    .into(),
+            );
         }
-        let vad = vad_model_file();
-        if !vad.is_file() {
+        let model_dir = Path::new(&s.whisper_model);
+        if s.whisper_model.is_empty()
+            || !model_dir.is_dir()
+            || !model_dir.join("config.json").is_file()
+            || !model_dir.join("model.bin").is_file()
+        {
+            return Err("Chưa tải model faster-whisper. Vào Cài đặt → Model Whisper.".into());
+        }
+        if !whisper_worker_script().is_file() {
             return Err(format!(
-                "Thiếu model VAD Silero: {} (trong tools/models/vad).",
-                vad.display()
+                "Thiếu script worker: {}",
+                whisper_worker_script().display()
             ));
         }
         Ok(())

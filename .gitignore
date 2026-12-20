@@ -9,6 +9,10 @@
 # Whisper models are downloaded in-app and never stored in the repository
 /tools/models/whisper/
 
+# Python bytecode (bundled tools/python is generated in CI, not committed)
+__pycache__/
+*.py[cod]
+
 # Local env / editor files
 .env*
 *.log
