@@ -22,10 +22,13 @@ env:
   FFMPEG_STATIC_BASE: https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1
   # Official Microsoft ONNX Runtime dynamic library, CPU-only default
   # (compatible with older CPUs lacking AVX2/BMI2 and GPU-less VMs).
-  ORT_VERSION: "1.31.0"
-  ORT_WIN_X64_SHA256: "3958d8a44984160692c1b4ffd0de3cb48f8c39f9d34bb31e433db06e30b82195"
-  ORT_LINUX_X64_SHA256: "cc5c72baf5ae5c8238a6841f0897227be2d02826b9cf98eaf02fdefaeeb03a57"
-  ORT_OSX_ARM64_SHA256: "1031b36dd3bdaa8d976a6130d9cf2a05e9be320b93ae804f8427b91dc3432afc"
+  # 1.23.2 is the last release that ships an official macOS x86_64 binary;
+  # newer versions (1.24+) only publish macOS arm64 archives.
+  ORT_VERSION: "1.23.2"
+  ORT_WIN_X64_SHA256: "0b38df9af21834e41e73d602d90db5cb06dbd1ca618948b8f1d66d607ac9f3cd"
+  ORT_LINUX_X64_SHA256: "1fa4dcaef22f6f7d5cd81b28c2800414350c10116f5fdd46a2160082551c5f9b"
+  ORT_OSX_ARM64_SHA256: "b4d513ab2b26f088c66891dbbc1408166708773d7cc4163de7bdca0e9bbb7856"
+  ORT_OSX_X64_SHA256: "d10359e16347b57d9959f7e80a225a5b4a66ed7d7e007274a15cae86836485a6"
   # Standalone Python bundled into tools/python/ with faster-whisper.
   PYTHON_STANDALONE_RELEASE: "20261215"
   PYTHON_STANDALONE_VERSION: "3.12.16"
@@ -340,6 +343,7 @@ jobs:
           cp -R assets public tools "dist/${NAME}/"
           cp README.md LICENSE "dist/${NAME}/"
           for need in \
+            "tools/models/piper/CapcutNuHoatNgon.onnx" \
             "tools/models/piper/CapcutNamTuTin.onnx" \
             "tools/models/rapidocr/ch_PP-OCRv5_mobile_det.onnx" \
             "tools/models/rapidocr/ch_PP-OCRv5_rec_mobile_infer.onnx" \
@@ -428,8 +432,16 @@ jobs:
           retention-days: 14
 
   macos:
-    name: macOS (single archive)
-    runs-on: macos-latest
+    name: macOS ${{ matrix.arch }} (single archive)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
 
     steps:
@@ -445,7 +457,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
-          prefix-key: v1-rust
+          prefix-key: v1-rust-macos-${{ matrix.arch }}
           cache-targets: false
 
       - name: Build release
@@ -464,6 +476,7 @@ jobs:
           cp -R assets public tools "dist/${NAME}/"
           cp README.md LICENSE "dist/${NAME}/"
           for need in \
+            "tools/models/piper/CapcutNuHoatNgon.onnx" \
             "tools/models/piper/CapcutNamTuTin.onnx" \
             "tools/models/rapidocr/ch_PP-OCRv5_mobile_det.onnx" \
             "tools/models/rapidocr/ch_PP-OCRv5_rec_mobile_infer.onnx" \
@@ -477,22 +490,32 @@ jobs:
             "tools/whisper/whisper_worker.py"; do
             test -f "dist/${NAME}/${need}" || { echo "Thiếu ${need}"; exit 1; }
           done
-          # Official Microsoft ONNX Runtime dynamic library. v1.31.0 only ships
-          # a macOS arm64 archive, so the runner must be arm64.
-          if [ "$ARCH" != "arm64" ]; then
-            echo "ONNX Runtime ${ORT_VERSION} chính thức chỉ có bản macOS arm64; cần runner macos arm64 (hiện tại: ${ARCH})"
-            exit 1
-          fi
+          # Official Microsoft ONNX Runtime dynamic library. v1.23.2 is the
+          # last release with official macOS x86_64 and arm64 archives.
+          case "$ARCH" in
+            arm64)
+              ORT_ARCH="arm64"
+              ORT_SHA="${ORT_OSX_ARM64_SHA256}"
+              ;;
+            x86_64)
+              ORT_ARCH="x86_64"
+              ORT_SHA="${ORT_OSX_X64_SHA256}"
+              ;;
+            *)
+              echo "Kiến trúc macOS không hỗ trợ: ${ARCH}"
+              exit 1
+              ;;
+          esac
           ORT_DIR=".tmp/ort-official"
-          ORT_TGZ="$ORT_DIR/onnxruntime-osx-arm64-${ORT_VERSION}.tgz"
+          ORT_TGZ="$ORT_DIR/onnxruntime-osx-${ORT_ARCH}-${ORT_VERSION}.tgz"
           mkdir -p "$ORT_DIR"
-          curl -fsSL --retry 5 --retry-all-errors -o "$ORT_TGZ" "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-osx-arm64-${ORT_VERSION}.tgz"
-          echo "${ORT_OSX_ARM64_SHA256}  ${ORT_TGZ}" | shasum -a 256 -c -
+          curl -fsSL --retry 5 --retry-all-errors -o "$ORT_TGZ" "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-osx-${ORT_ARCH}-${ORT_VERSION}.tgz"
+          echo "${ORT_SHA}  ${ORT_TGZ}" | shasum -a 256 -c -
           rm -rf "$ORT_DIR/mac"
           mkdir -p "$ORT_DIR/mac"
           tar -xzf "$ORT_TGZ" -C "$ORT_DIR/mac"
-          ORT_ROOT="$ORT_DIR/mac/onnxruntime-osx-arm64-${ORT_VERSION}"
-          cp "$ORT_ROOT/lib/libonnxruntime.dylib" "dist/${NAME}/libonnxruntime.dylib"
+          ORT_ROOT="$ORT_DIR/mac/onnxruntime-osx-${ORT_ARCH}-${ORT_VERSION}"
+          cp -L "$ORT_ROOT/lib/libonnxruntime.dylib" "dist/${NAME}/libonnxruntime.dylib"
           mkdir -p "dist/${NAME}/licenses/onnxruntime"
           for doc in LICENSE ThirdPartyNotices.txt VERSION_NUMBER GIT_COMMIT_ID README.md Privacy.md; do
             if [ -f "$ORT_ROOT/$doc" ]; then cp "$ORT_ROOT/$doc" "dist/${NAME}/licenses/onnxruntime/$doc"; fi
@@ -529,7 +552,14 @@ jobs:
           PY_BIN="$PY_ROOT/bin/python3"
           export PYTHONNOUSERSITE=1
           export PIP_DISABLE_PIP_VERSION_CHECK=1
-          "$PY_BIN" -m pip install --no-cache-dir --disable-pip-version-check --no-warn-script-location --progress-bar off faster-whisper
+          # Intel macOS has no onnxruntime wheel after 1.23.2; pin the last
+          # release that still ships macosx x86_64 wheels to avoid a long
+          # backtracking resolution.
+          if [ "$ARCH" = "x86_64" ]; then
+            "$PY_BIN" -m pip install --no-cache-dir --disable-pip-version-check --no-warn-script-location --progress-bar off "onnxruntime==1.23.2" faster-whisper
+          else
+            "$PY_BIN" -m pip install --no-cache-dir --disable-pip-version-check --no-warn-script-location --progress-bar off faster-whisper
+          fi
           "$PY_BIN" -c "import faster_whisper, ctranslate2; print('faster-whisper', faster_whisper.__version__, 'ctranslate2', ctranslate2.__version__)"
           # Trim archive size: remove pip/setuptools/wheel, ensurepip, __pycache__,
           # *.pyc and tests directories inside site-packages.
@@ -550,7 +580,7 @@ jobs:
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
         with:
-          name: QCut-Studio-${{ steps.package.outputs.version }}-macos
+          name: QCut-Studio-${{ steps.package.outputs.version }}-macos-${{ matrix.arch }}
           path: ${{ steps.package.outputs.archive }}
           if-no-files-found: error
           retention-days: 14

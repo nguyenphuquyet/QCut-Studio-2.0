@@ -397,6 +397,58 @@ a {
   margin-bottom: 16px;
 }
 
+.platform-card {
+  height: 100%;
+  border-radius: 14px !important;
+  border: 1px solid #e2e8f0 !important;
+  background: #fbfdff !important;
+  box-shadow: none !important;
+}
+
+.platform-card.unavailable {
+  opacity: 0.72;
+}
+
+.platform-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  color: #1d4ed8;
+  background: #eff6ff;
+  border: 1px solid #dbeafe;
+  flex: none;
+}
+
+.platform-icon.small {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  font-size: 15px;
+}
+
+.platform-file {
+  word-break: break-all;
+  line-height: 1.5;
+}
+
+.admin-platform-card {
+  border-radius: 10px !important;
+  background: #fbfdff !important;
+  border: 1px solid #e8edf5 !important;
+  box-shadow: none !important;
+}
+
+.admin-download-row {
+  padding: 8px 10px;
+  border: 1px solid #eef2f7;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
 .requirement-list {
   list-style: none;
   margin: 0;

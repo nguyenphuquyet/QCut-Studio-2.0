@@ -18,6 +18,7 @@ import {
 } from 'antd';
 import {
   ApiOutlined,
+  AppleOutlined,
   ArrowRightOutlined,
   AudioOutlined,
   CheckCircleFilled,
@@ -29,6 +30,7 @@ import {
   FileTextOutlined,
   FundProjectionScreenOutlined,
   InfoCircleOutlined,
+  LinuxOutlined,
   PlayCircleOutlined,
   RocketOutlined,
   ScanOutlined,
@@ -37,10 +39,19 @@ import {
   ThunderboltOutlined,
   TranslationOutlined,
   VideoCameraOutlined,
+  WindowsOutlined,
 } from '@ant-design/icons';
+import { PLATFORMS, defaultFileName, type PlatformId } from '@/lib/platforms';
 
 const { Header, Content, Footer } = Layout;
 const { Title, Paragraph, Text } = Typography;
+
+export interface ReleaseDownloadInfo {
+  platform: PlatformId;
+  downloadUrl: string;
+  fileName: string;
+  sha256: string;
+}
 
 export interface ReleaseInfo {
   version: string;
@@ -50,6 +61,13 @@ export interface ReleaseInfo {
   sha256: string;
   mandatory: boolean;
   publishedAt: string;
+  downloads: ReleaseDownloadInfo[];
+}
+
+function platformIcon(platform: PlatformId) {
+  if (platform === 'windows-x64') return <WindowsOutlined />;
+  if (platform === 'linux-x64') return <LinuxOutlined />;
+  return <AppleOutlined />;
 }
 
 function formatDate(value: string): string {
@@ -156,8 +174,10 @@ export default function LandingPage({
   latest: ReleaseInfo | null;
   error: string;
 }) {
-  const downloadUrl = latest?.downloadUrl ?? '';
   const published = latest ? formatDate(latest.publishedAt) : '';
+  const downloadByPlatform = new Map(
+    (latest?.downloads ?? []).map((item) => [item.platform, item])
+  );
 
   return (
     <Layout style={{ minHeight: '100vh' }}>
@@ -184,21 +204,9 @@ export default function LandingPage({
             ]}
           />
           <div className="landing-actions">
-            {latest ? (
-              <Button
-                type="primary"
-                href={downloadUrl}
-                target="_blank"
-                rel="noreferrer"
-                icon={<DownloadOutlined />}
-              >
-                Tải ứng dụng
-              </Button>
-            ) : (
-              <Button type="primary" disabled icon={<DownloadOutlined />}>
-                Tải ứng dụng
-              </Button>
-            )}
+            <Button type="primary" href="#download" icon={<DownloadOutlined />}>
+              Tải ứng dụng
+            </Button>
           </div>
         </div>
       </Header>
@@ -208,7 +216,7 @@ export default function LandingPage({
           <div>
             <span className="hero-eyebrow">
               <RocketOutlined />
-              QCut Studio 2.0 · Rust + egui/eframe
+              QCut Studio 1.0.0 · Rust + egui/eframe
             </span>
             <Title level={1}>
               Dựng video, phụ đề và <span className="hero-highlight">lồng tiếng AI</span> trong một
@@ -477,28 +485,13 @@ export default function LandingPage({
                       tra bản mới khi khởi động và hỗ trợ cập nhật ngay bên trong ứng dụng.
                     </Paragraph>
                     <Flex wrap gap={12} align="center">
-                      <Button
-                        type="primary"
-                        size="large"
-                        href={downloadUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        icon={<DownloadOutlined />}
-                      >
-                        Tải xuống v{latest.version}
-                      </Button>
                       <Button size="large" href="/api/latest" target="_blank" icon={<ApiOutlined />}>
                         Xem API
                       </Button>
                     </Flex>
-                    <div style={{ marginTop: 14 }}>
-                      <Text type="secondary" style={{ fontSize: 12.5 }}>
-                        Tệp:{' '}
-                        <Text className="file-name" style={{ fontSize: 12.5 }}>
-                          {latest.fileName || '(không rõ)'}
-                        </Text>
-                      </Text>
-                    </div>
+                    <Paragraph style={{ color: '#64748b', fontSize: 13.5, margin: '14px 0 0' }}>
+                      Chọn đúng nền tảng bên dưới để tải bộ cài đặt qua máy chủ QCut Studio.
+                    </Paragraph>
                   </>
                 ) : (
                   <>
@@ -525,8 +518,8 @@ export default function LandingPage({
                     <li>
                       <CheckCircleFilled />
                       <span>
-                        Windows 10/11 64-bit (MSI hoặc bản portable), Linux x64 và macOS Apple
-                        Silicon
+                        Windows 10/11 64-bit (MSI hoặc bản portable), Linux x64 và macOS Intel
+                        x86_64 / Apple Silicon
                       </span>
                     </li>
                     <li>
@@ -555,6 +548,93 @@ export default function LandingPage({
                 </Card>
               </Col>
             </Row>
+
+            <Divider style={{ margin: '28px 0 22px' }} />
+
+            <Flex
+              align="center"
+              justify="space-between"
+              wrap
+              gap={10}
+              style={{ marginBottom: 14 }}
+            >
+              <div>
+                <Text strong style={{ display: 'block', fontSize: 15.5 }}>
+                  Chọn nền tảng
+                </Text>
+                <Text type="secondary" style={{ fontSize: 13 }}>
+                  Bản cài đặt tương ứng cho từng hệ điều hành và kiến trúc CPU.
+                </Text>
+              </div>
+              <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                {latest ? `Phiên bản ${latest.version}` : 'Chưa có bản phát hành'}
+              </Tag>
+            </Flex>
+
+            <Row gutter={[16, 16]}>
+              {PLATFORMS.map((platform) => {
+                const download = downloadByPlatform.get(platform.id);
+                const fileName = latest
+                  ? download?.fileName || defaultFileName(latest.version, platform.id)
+                  : platform.fileHint;
+                return (
+                  <Col xs={24} sm={12} lg={6} key={platform.id}>
+                    <Card
+                      className={`platform-card${download ? '' : ' unavailable'}`}
+                      styles={{
+                        body: {
+                          padding: 18,
+                          height: '100%',
+                          display: 'flex',
+                          flexDirection: 'column',
+                        },
+                      }}
+                    >
+                      <Flex align="center" gap={10} style={{ marginBottom: 12 }}>
+                        <span className="platform-icon">{platformIcon(platform.id)}</span>
+                        <div>
+                          <Text strong style={{ display: 'block', fontSize: 14.5 }}>
+                            {platform.label}
+                          </Text>
+                          <Text type="secondary" style={{ fontSize: 12 }}>
+                            {platform.hint}
+                          </Text>
+                        </div>
+                      </Flex>
+                      <Text
+                        type="secondary"
+                        className="file-name platform-file"
+                        style={{ fontSize: 12, marginBottom: 14, flex: 1 }}
+                      >
+                        {fileName}
+                      </Text>
+                      {download ? (
+                        <Button
+                          type="primary"
+                          block
+                          href={download.downloadUrl}
+                          icon={<DownloadOutlined />}
+                        >
+                          Tải cho {platform.buttonLabel}
+                        </Button>
+                      ) : (
+                        <Button block disabled icon={<DownloadOutlined />}>
+                          Chưa có bản phát hành
+                        </Button>
+                      )}
+                    </Card>
+                  </Col>
+                );
+              })}
+            </Row>
+            {latest ? (
+              <Text
+                type="secondary"
+                style={{ display: 'block', marginTop: 14, fontSize: 12.5 }}
+              >
+                Tệp được tải qua máy chủ QCut Studio và ứng dụng kiểm tra SHA-256 sau khi tải.
+              </Text>
+            ) : null}
           </Card>
         </section>
 
@@ -583,9 +663,7 @@ export default function LandingPage({
                   </Space>
                   <Button
                     type="link"
-                    href={downloadUrl}
-                    target="_blank"
-                    rel="noreferrer"
+                    href="#download"
                     icon={<DownloadOutlined />}
                     style={{ paddingInline: 0 }}
                   >

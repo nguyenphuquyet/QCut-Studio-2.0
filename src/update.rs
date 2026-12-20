@@ -23,6 +23,18 @@ pub fn default_update_url() -> String {
         .to_string()
 }
 
+/// One platform-specific installer entry from `GET /api/latest`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UpdateDownload {
+    pub platform: String,
+    #[serde(alias = "downloadUrl", alias = "url")]
+    pub download_url: String,
+    #[serde(alias = "fileName", alias = "filename")]
+    pub file_name: String,
+    pub sha256: String,
+}
+
 /// Release metadata returned by `GET /api/latest` on the update server.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default, rename_all = "camelCase")]
@@ -36,6 +48,58 @@ pub struct UpdateInfo {
     pub sha256: String,
     pub mandatory: bool,
     pub published_at: String,
+    pub downloads: Vec<UpdateDownload>,
+}
+
+/// Platform identifier used by the update server for this executable.
+pub fn current_platform() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        if cfg!(target_arch = "aarch64") {
+            "macos-arm64"
+        } else {
+            "macos-x86_64"
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "windows-x64"
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        "linux-x64"
+    }
+}
+
+/// Pick the installer that matches the running OS/CPU from `downloads`.
+/// Older servers without `downloads` keep using the top-level fields.
+fn apply_platform_download(info: &mut UpdateInfo) -> Result<(), String> {
+    if info.downloads.is_empty() {
+        return Ok(());
+    }
+    let target = current_platform();
+    let Some(selected) = info
+        .downloads
+        .iter()
+        .find(|item| item.platform.trim().eq_ignore_ascii_case(target))
+    else {
+        return Err(format!(
+            "Phiên bản v{} chưa có bản cài cho nền tảng {}",
+            info.version, target
+        ));
+    };
+    if selected.download_url.trim().is_empty() {
+        return Err(format!(
+            "Phiên bản v{} thiếu liên kết tải cho nền tảng {}",
+            info.version, target
+        ));
+    }
+    info.download_url = selected.download_url.clone();
+    if !selected.file_name.trim().is_empty() {
+        info.file_name = selected.file_name.clone();
+    }
+    info.sha256 = selected.sha256.clone();
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,11 +219,12 @@ fn fetch_latest(endpoint: &str) -> Result<UpdateInfo, String> {
         return Err(format!("Máy chủ cập nhật: {}", err));
     }
     let obj = value.get("release").unwrap_or(&value);
-    let info: UpdateInfo = serde_json::from_value(obj.clone())
+    let mut info: UpdateInfo = serde_json::from_value(obj.clone())
         .map_err(|e| format!("Dữ liệu cập nhật không hợp lệ: {}", e))?;
     if info.version.trim().is_empty() {
         return Err("Máy chủ cập nhật chưa có phiên bản nào".into());
     }
+    apply_platform_download(&mut info)?;
     Ok(info)
 }
 
@@ -658,24 +723,73 @@ mod tests {
 
     #[test]
     fn version_comparison_handles_prefix_and_lengths() {
-        assert!(is_newer("2.4.0", "2.3.1"));
-        assert!(is_newer("v2.3.2", "2.3.1"));
-        assert!(is_newer("2.3.10", "2.3.9"));
-        assert!(is_newer("3.0", "2.9.9"));
-        assert!(!is_newer("2.3.1", "2.3.1"));
-        assert!(!is_newer("2.3.0", "2.3.1"));
-        assert!(!is_newer("", "2.3.1"));
+        assert!(is_newer("1.0.1", "1.0.0"));
+        assert!(is_newer("v1.0.2", "1.0.0"));
+        assert!(is_newer("1.0.10", "1.0.9"));
+        assert!(is_newer("2.0", "1.9.9"));
+        assert!(!is_newer("1.0.0", "1.0.0"));
+        assert!(!is_newer("0.9.9", "1.0.0"));
+        assert!(!is_newer("", "1.0.0"));
+    }
+
+    #[test]
+    fn platform_download_is_selected_for_running_target() {
+        let target = current_platform();
+        let other = if target == "windows-x64" {
+            "linux-x64"
+        } else {
+            "windows-x64"
+        };
+        let mut info = UpdateInfo {
+            version: "1.0.0".into(),
+            download_url: "https://example.test/legacy".into(),
+            file_name: "legacy.msi".into(),
+            sha256: "legacy".into(),
+            downloads: vec![
+                UpdateDownload {
+                    platform: other.into(),
+                    download_url: "https://example.test/other".into(),
+                    file_name: "other.bin".into(),
+                    sha256: "other".into(),
+                },
+                UpdateDownload {
+                    platform: target.into(),
+                    download_url: "https://example.test/proxy".into(),
+                    file_name: "target.zip".into(),
+                    sha256: "target-sha".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        apply_platform_download(&mut info).expect("select platform");
+        assert_eq!(info.download_url, "https://example.test/proxy");
+        assert_eq!(info.file_name, "target.zip");
+        assert_eq!(info.sha256, "target-sha");
+    }
+
+    #[test]
+    fn legacy_payload_without_downloads_keeps_top_level_fields() {
+        let mut info = UpdateInfo {
+            version: "1.0.0".into(),
+            download_url: "https://example.test/legacy".into(),
+            file_name: "legacy.msi".into(),
+            sha256: "legacy".into(),
+            ..Default::default()
+        };
+        apply_platform_download(&mut info).expect("legacy allowed");
+        assert_eq!(info.download_url, "https://example.test/legacy");
+        assert_eq!(info.file_name, "legacy.msi");
     }
 
     #[test]
     fn sanitize_download_name_strips_paths() {
         assert_eq!(
-            sanitize_file_name("..\\evil/QCut Studio 2.4.0.msi", "2.4.0"),
-            "QCut_Studio_2.4.0.msi"
+            sanitize_file_name("..\\evil/QCut Studio 1.0.0.msi", "1.0.0"),
+            "QCut_Studio_1.0.0.msi"
         );
         assert_eq!(
-            sanitize_file_name("", "v2.4.0"),
-            "QCut-Studio-2.4.0-win-x64.msi"
+            sanitize_file_name("", "v1.0.0"),
+            "QCut-Studio-1.0.0-win-x64.msi"
         );
     }
 

@@ -2,6 +2,15 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { list, put } from '@vercel/blob';
+import {
+  PLATFORM_IDS,
+  defaultFileName,
+  inferPlatform,
+  isPlatformId,
+  platformDownloadPath,
+  type PlatformDownload,
+  type PlatformId,
+} from './platforms';
 
 export interface Release {
   id: string;
@@ -10,6 +19,7 @@ export interface Release {
   downloadUrl: string;
   fileName: string;
   sha256: string;
+  downloads: PlatformDownload[];
   mandatory: boolean;
   publishedAt: string;
 }
@@ -69,17 +79,85 @@ export function sanitizeFileName(input: string): string {
     .slice(0, 180);
 }
 
+function platformRank(platform: PlatformId): number {
+  return PLATFORM_IDS.indexOf(platform);
+}
+
+function sortDownloads(downloads: PlatformDownload[]): PlatformDownload[] {
+  return [...downloads].sort((a, b) => platformRank(a.platform) - platformRank(b.platform));
+}
+
+function pickPrimaryDownload(downloads: PlatformDownload[]): PlatformDownload | null {
+  return downloads.find((item) => item.platform === 'windows-x64') ?? downloads[0] ?? null;
+}
+
+function fileNameFromUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return sanitizeFileName(decodeURIComponent(parsed.pathname.split('/').pop() ?? ''));
+  } catch {
+    return '';
+  }
+}
+
+function normalizeDownload(
+  raw: unknown,
+  version: string
+): PlatformDownload | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const item = raw as Record<string, unknown>;
+  const downloadUrl = String(item.downloadUrl ?? item.url ?? '').trim();
+  if (!/^https?:\/\//i.test(downloadUrl)) return null;
+  const platform = isPlatformId(item.platform)
+    ? item.platform
+    : inferPlatform(String(item.fileName ?? item.filename ?? ''), downloadUrl);
+  const fileName =
+    sanitizeFileName(String(item.fileName ?? item.filename ?? '')) ||
+    fileNameFromUrl(downloadUrl) ||
+    defaultFileName(version, platform);
+  const rawSha = String(item.sha256 ?? '').trim().toLowerCase();
+  const sha256 = /^[a-f0-9]{64}$/.test(rawSha) ? rawSha : '';
+  return { platform, downloadUrl, fileName, sha256 };
+}
+
 function normalizeRelease(raw: Partial<Release>): Release | null {
   if (!raw || typeof raw !== 'object') return null;
   const version = normalizeVersion(String(raw.version ?? ''));
   if (!version) return null;
+  const rawDownloads = Array.isArray(raw.downloads) ? raw.downloads : [];
+  const seen = new Set<PlatformId>();
+  const downloads: PlatformDownload[] = [];
+  for (const item of rawDownloads) {
+    const download = normalizeDownload(item, version);
+    if (!download || seen.has(download.platform)) continue;
+    seen.add(download.platform);
+    downloads.push(download);
+  }
+  if (downloads.length === 0) {
+    const legacyUrl = String(raw.downloadUrl ?? '').trim();
+    if (/^https?:\/\//i.test(legacyUrl)) {
+      const legacy = normalizeDownload(
+        {
+          platform: inferPlatform(String(raw.fileName ?? ''), legacyUrl),
+          downloadUrl: legacyUrl,
+          fileName: raw.fileName,
+          sha256: raw.sha256,
+        },
+        version
+      );
+      if (legacy) downloads.push(legacy);
+    }
+  }
+  const ordered = sortDownloads(downloads);
+  const primary = pickPrimaryDownload(ordered);
   return {
     id: String(raw.id ?? crypto.randomUUID()),
     version,
     notes: String(raw.notes ?? ''),
-    downloadUrl: String(raw.downloadUrl ?? ''),
-    fileName: String(raw.fileName ?? ''),
-    sha256: String(raw.sha256 ?? '').toLowerCase(),
+    downloadUrl: primary?.downloadUrl ?? String(raw.downloadUrl ?? ''),
+    fileName: primary?.fileName ?? String(raw.fileName ?? ''),
+    sha256: primary?.sha256 ?? String(raw.sha256 ?? '').toLowerCase(),
+    downloads: ordered,
     mandatory: Boolean(raw.mandatory),
     publishedAt: String(raw.publishedAt ?? new Date().toISOString()),
   };
@@ -170,47 +248,108 @@ export async function latestRelease(): Promise<Release | null> {
   return items[0] ?? null;
 }
 
+export async function findReleaseDownload(
+  version: string,
+  platform: PlatformId
+): Promise<{ release: Release; download: PlatformDownload } | null> {
+  const wanted = normalizeVersion(version);
+  const items = await readReleases();
+  const release = items.find((item) => normalizeVersion(item.version) === wanted);
+  if (!release) return null;
+  const download = release.downloads.find((item) => item.platform === platform);
+  if (!download) return null;
+  return { release, download };
+}
+
 export interface ReleaseInput {
   version?: unknown;
   notes?: unknown;
   downloadUrl?: unknown;
   fileName?: unknown;
   sha256?: unknown;
+  downloads?: unknown;
   mandatory?: unknown;
 }
 
 export function buildRelease(input: ReleaseInput): Release {
   const version = normalizeVersion(String(input.version ?? ''));
   if (!version || !isValidVersion(version)) {
-    throw new Error('Phiên bản không hợp lệ (ví dụ: 2.4.0)');
+    throw new Error('Phiên bản không hợp lệ (ví dụ: 1.0.0)');
   }
-  const downloadUrl = String(input.downloadUrl ?? '').trim();
-  if (!/^https?:\/\//i.test(downloadUrl)) {
-    throw new Error('URL tải xuống phải bắt đầu bằng http:// hoặc https://');
-  }
-  const sha256 = String(input.sha256 ?? '').trim().toLowerCase();
-  if (sha256 && !/^[a-f0-9]{64}$/.test(sha256)) {
-    throw new Error('SHA-256 phải gồm đúng 64 ký tự hex (hoặc để trống)');
-  }
-  let fileName = sanitizeFileName(String(input.fileName ?? ''));
-  if (!fileName) {
-    try {
-      const url = new URL(downloadUrl);
-      fileName = sanitizeFileName(decodeURIComponent(url.pathname.split('/').pop() ?? ''));
-    } catch {
-      fileName = '';
+
+  const rawDownloads = Array.isArray(input.downloads) ? input.downloads : [];
+  const downloads: PlatformDownload[] = [];
+  const seen = new Set<PlatformId>();
+
+  for (const raw of rawDownloads) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as Record<string, unknown>;
+    const rawUrl = String(item.downloadUrl ?? item.url ?? '').trim();
+    const rawFileName = String(item.fileName ?? item.filename ?? '').trim();
+    const rawPlatform = item.platform;
+    const rawPlatformText = rawPlatform === undefined || rawPlatform === null ? '' : String(rawPlatform).trim();
+    const rawSha = String(item.sha256 ?? '').trim().toLowerCase();
+
+    // Ignore completely empty rows left by the admin form.
+    if (!rawUrl && !rawFileName && !rawSha && !rawPlatformText) continue;
+    if (!/^https?:\/\//i.test(rawUrl)) {
+      throw new Error('URL tải xuống phải bắt đầu bằng http:// hoặc https://');
     }
+    if (rawPlatformText && !isPlatformId(rawPlatform)) {
+      throw new Error('Nền tảng tải xuống không hợp lệ');
+    }
+    const platform = isPlatformId(rawPlatform)
+      ? rawPlatform
+      : inferPlatform(rawFileName, rawUrl);
+    if (seen.has(platform)) {
+      throw new Error(`Nền tảng ${platform} bị trùng trong danh sách tải xuống`);
+    }
+    if (rawSha && !/^[a-f0-9]{64}$/.test(rawSha)) {
+      throw new Error('SHA-256 phải gồm đúng 64 ký tự hex (hoặc để trống)');
+    }
+    const fileName =
+      sanitizeFileName(rawFileName) || fileNameFromUrl(rawUrl) || defaultFileName(version, platform);
+    seen.add(platform);
+    downloads.push({
+      platform,
+      downloadUrl: rawUrl,
+      fileName,
+      sha256: rawSha,
+    });
   }
-  if (!fileName) {
-    fileName = `QCut-Studio-${version}-win-x64.msi`;
+
+  if (downloads.length === 0) {
+    // Backward compatibility for an old single-URL admin payload.
+    const downloadUrl = String(input.downloadUrl ?? '').trim();
+    if (!/^https?:\/\//i.test(downloadUrl)) {
+      throw new Error(
+        'Cần ít nhất một tệp tải xuống (URL phải bắt đầu bằng http:// hoặc https://)'
+      );
+    }
+    const sha256 = String(input.sha256 ?? '').trim().toLowerCase();
+    if (sha256 && !/^[a-f0-9]{64}$/.test(sha256)) {
+      throw new Error('SHA-256 phải gồm đúng 64 ký tự hex (hoặc để trống)');
+    }
+    const inputName = sanitizeFileName(String(input.fileName ?? ''));
+    const platform = inferPlatform(inputName, downloadUrl);
+    const fileName = inputName || fileNameFromUrl(downloadUrl) || defaultFileName(version, platform);
+    downloads.push({ platform, downloadUrl, fileName, sha256 });
   }
+
+  const ordered = sortDownloads(downloads);
+  const primary = pickPrimaryDownload(ordered);
+  if (!primary) {
+    throw new Error('Cần ít nhất một tệp tải xuống');
+  }
+
   return {
     id: crypto.randomUUID(),
     version,
     notes: String(input.notes ?? '').trim(),
-    downloadUrl,
-    fileName,
-    sha256,
+    downloadUrl: primary.downloadUrl,
+    fileName: primary.fileName,
+    sha256: primary.sha256,
+    downloads: ordered,
     mandatory: Boolean(input.mandatory),
     publishedAt: new Date().toISOString(),
   };
@@ -233,14 +372,31 @@ export async function removeRelease(id: string): Promise<boolean> {
   return true;
 }
 
-export function releaseJson(release: Release) {
+function publicDownloadUrl(version: string, platform: PlatformId, baseUrl: string): string {
+  const prefix = baseUrl.trim().replace(/\/+$/, '');
+  return `${prefix}${platformDownloadPath(version, platform)}`;
+}
+
+export function releaseJson(release: Release, baseUrl = '') {
+  const ordered = sortDownloads(release.downloads);
+  const downloads = ordered.map((item) => ({
+    platform: item.platform,
+    downloadUrl: publicDownloadUrl(release.version, item.platform, baseUrl),
+    fileName: item.fileName,
+    sha256: item.sha256,
+  }));
+  const primarySource = pickPrimaryDownload(ordered);
+  const primary = primarySource
+    ? downloads.find((item) => item.platform === primarySource.platform) ?? downloads[0]
+    : undefined;
   return {
     version: release.version,
     notes: release.notes,
-    downloadUrl: release.downloadUrl,
-    fileName: release.fileName,
-    sha256: release.sha256,
+    downloadUrl: primary?.downloadUrl ?? '',
+    fileName: primary?.fileName ?? release.fileName,
+    sha256: primary?.sha256 ?? release.sha256,
     mandatory: release.mandatory,
     publishedAt: release.publishedAt,
+    downloads,
   };
 }

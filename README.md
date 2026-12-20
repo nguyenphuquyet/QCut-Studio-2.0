@@ -1,6 +1,6 @@
-# QCut Studio 2.0 (Rust)
+# QCut Studio 1.0.0 (Rust)
 
-Ứng dụng dựng video, phụ đề, dịch, lồng tiếng và xuất bản viết hoàn toàn bằng **Rust + egui/eframe**, hỗ trợ Windows, Linux và macOS. Quét phụ đề cứng dùng **RapidOCR + ONNX Runtime** native. Nhận dạng giọng nói dùng **Python + faster-whisper (CTranslate2)**: bộ cài đóng gói sẵn `python-build-standalone` và `faster-whisper` trong `tools/python/`, không còn `whisper-rs` / `whisper.cpp` / `ggml` / LLVM.
+Ứng dụng dựng video, phụ đề, dịch, lồng tiếng và xuất bản viết hoàn toàn bằng **Rust + egui/eframe**, hỗ trợ Windows, Linux và macOS (Apple Silicon & Intel x86_64). Quét phụ đề cứng dùng **RapidOCR + ONNX Runtime** native. Nhận dạng giọng nói dùng **Python + faster-whisper (CTranslate2)**: bộ cài đóng gói sẵn `python-build-standalone` và `faster-whisper` trong `tools/python/`, không còn `whisper-rs` / `whisper.cpp` / `ggml` / LLVM.
 
 ## Tính năng
 
@@ -32,7 +32,7 @@ File exe nằm tại `target\release\qcut-studio.exe`.
 - Icon và thông tin phiên bản được nhúng vào exe qua `build.rs` (`public/logo.ico`).
 - Ứng dụng cũng đặt icon cửa sổ/taskbar từ `public/logo.png`.
 - ONNX Runtime được **nạp động lúc chạy** (`ort` dùng feature `load-dynamic`), không liên kết tĩnh và không biên dịch ONNX Runtime từ mã nguồn. Bước build không cần tải hay liên kết ONNX Runtime; thư viện động chính thức của Microsoft được CI đóng gói cạnh file thực thi.
-- Mặc định dùng gói **CPU-only chính thức ONNX Runtime v1.31.0** để tương thích mọi phần cứng, kể cả CPU đời cũ thiếu AVX2/BMI2/FMA (như Xeon E3-1220 V2 Ivy Bridge) và VM không GPU. Giao diện vẫn cho chọn CPU / Tự động / GPU (CUDA, DirectML, CoreML, ROCm, TensorRT); nếu thiếu thư viện GPU hoặc EP không khả dụng, ứng dụng tự quay về CPU thay vì lỗi.
+- Mặc định dùng gói **CPU-only chính thức ONNX Runtime v1.23.2** để tương thích mọi phần cứng, kể cả CPU đời cũ thiếu AVX2/BMI2/FMA (như Xeon E3-1220 V2 Ivy Bridge) và VM không GPU. Đây là bản ONNX Runtime cuối cùng còn phát hành gói chính thức cho macOS Intel x86_64 (các bản 1.24+ chỉ còn macOS arm64). Giao diện vẫn cho chọn CPU / Tự động / GPU (CUDA, DirectML, CoreML, ROCm, TensorRT); nếu thiếu thư viện GPU hoặc EP không khả dụng, ứng dụng tự quay về CPU thay vì lỗi.
 
 ## Chạy thử
 
@@ -109,16 +109,16 @@ Build thủ công trên Windows (sau khi đã chuẩn bị `dist\QCut-Studio` nh
 choco install wixtoolset -y --no-progress
 
 pwsh -NoProfile -File installer\build_msi.ps1 `
-  -Version 2.3.1 `
+  -Version 1.0.0 `
   -StageDir "dist\QCut-Studio" `
   -IconFile "public\logo.ico" `
   -LicenseFile "LICENSE" `
-  -Output "dist\QCut-Studio-2.3.1-win-x64.msi"
+  -Output "dist\QCut-Studio-1.0.0-win-x64.msi"
 ```
 
 Script tự sinh `AppFiles.wxs` từ cây `dist\QCut-Studio` (mỗi thư mục một component với GUID ổn định theo đường dẫn), tạo file RTF cho trang giấy phép từ `LICENSE`, rồi gọi `candle` + `light` (extension `WixUIExtension`). Bộ cài dùng `WixUI_InstallDir` với `WIXUI_INSTALLDIR=INSTALLDIR` để người dùng có thể đổi thư mục cài đặt.
 
-Bộ runtime tools (`tools/piper/`, `tools/models/`, `tools/whisper/`) được lưu trực tiếp trong repo và CI sao chép vào gói build; FFmpeg/FFprobe static được CI tải từ `eugeneware/ffmpeg-static` release `b6.1.1` vào `tools/ffmpeg/`. Python runtime được CI tải từ `astral-sh/python-build-standalone` (CPython 3.12, bản `install_only_stripped`) giải nén vào `tools/python/`, sau đó chạy `<python> -m pip install --no-cache-dir faster-whisper` (không cài `torch`) và tối ưu dung lượng trước khi đóng gói. ONNX Runtime là thư viện động chính thức của Microsoft (`v1.31.0`, bản CPU-only cho Windows/Linux/macOS arm64, có kiểm tra SHA256) được CI tải và đặt cạnh file thực thi; không còn liên kết tĩnh hay biên dịch ONNX Runtime từ mã nguồn.
+Bộ runtime tools (`tools/piper/`, `tools/models/`, `tools/whisper/`) được lưu trực tiếp trong repo và CI sao chép vào gói build; FFmpeg/FFprobe static được CI tải từ `eugeneware/ffmpeg-static` release `b6.1.1` vào `tools/ffmpeg/`. Python runtime được CI tải từ `astral-sh/python-build-standalone` (CPython 3.12, bản `install_only_stripped`) giải nén vào `tools/python/`, sau đó chạy `<python> -m pip install --no-cache-dir faster-whisper` (không cài `torch`) và tối ưu dung lượng trước khi đóng gói. ONNX Runtime là thư viện động chính thức của Microsoft (`v1.23.2`, bản CPU-only cho Windows x64/Linux x64/macOS arm64 và macOS x86_64, có kiểm tra SHA256) được CI tải và đặt cạnh file thực thi; không còn liên kết tĩnh hay biên dịch ONNX Runtime từ mã nguồn.
 
 ## Máy chủ cập nhật (Next.js + Vercel)
 
@@ -137,7 +137,8 @@ Workflow `.github/workflows/build.yml` tự động build đa nền tảng:
 | --- | --- | --- |
 | Windows x64 | `windows-latest` (MSVC) | Bộ cài MSI `QCut-Studio-<version>-win-x64.msi` (WiX v3, cài theo người dùng vào `%LOCALAPPDATA%\Programs\QCut Studio`) + bản portable `.zip`; đầy đủ exe + ONNX Runtime động CPU-only (`onnxruntime.dll`, `onnxruntime_providers_shared.dll`) + VC++ runtime + `assets/` + `public/` + `licenses/` + `tools/` (Piper, RapidOCR, FFmpeg/FFprobe, `python/` gồm python-build-standalone + faster-whisper, `whisper/whisper_worker.py`) |
 | Linux x64 | `ubuntu-latest` | Một file nén duy nhất `QCut-Studio-<version>-linux-x64.tar.gz` (nhị phân + `libonnxruntime.so` + `libonnxruntime_providers_shared.so` + `assets/` + `public/` + `licenses/` + `tools/` gồm model Piper/RapidOCR, FFmpeg/FFprobe, `python/` gồm python-build-standalone + faster-whisper và `whisper/whisper_worker.py`) |
-| macOS arm64 | `macos-latest` | Một file nén duy nhất `QCut-Studio-<version>-macos-arm64.zip` (nhị phân + `libonnxruntime.dylib` + `assets/` + `public/` + `licenses/` + `tools/` gồm model Piper/RapidOCR, FFmpeg/FFprobe, `python/` gồm python-build-standalone + faster-whisper và `whisper/whisper_worker.py`; ONNX Runtime 1.31.0 chính thức chỉ có bản macOS arm64. Script chọn triple Python `aarch64-apple-darwin` hoặc `x86_64-apple-darwin` theo kiến trúc runner) |
+| macOS arm64 | `macos-latest` | Một file nén duy nhất `QCut-Studio-<version>-macos-arm64.zip` (nhị phân + `libonnxruntime.dylib` + `assets/` + `public/` + `licenses/` + `tools/` gồm model Piper/RapidOCR, FFmpeg/FFprobe, `python/` gồm python-build-standalone + faster-whisper và `whisper/whisper_worker.py`; ONNX Runtime 1.23.2 chính thức cho macOS arm64) |
+| macOS x86_64 (Intel) | `macos-15-intel` | Một file nén duy nhất `QCut-Studio-<version>-macos-x86_64.zip` (cấu trúc giống bản macOS arm64, dùng `libonnxruntime.dylib`, FFmpeg/FFprobe `darwin-x64`, Python `x86_64-apple-darwin` và `onnxruntime==1.23.2` cho faster-whisper; ONNX Runtime 1.23.2 là bản chính thức cuối cùng còn hỗ trợ macOS x86_64) |
 
 - Mọi lần push/PR hoặc chạy tay đều upload artifact build.
 - Khi push tag dạng `v*`, job `release` tạo GitHub Release và đính kèm toàn bộ gói của các nền tảng.

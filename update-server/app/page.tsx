@@ -1,4 +1,4 @@
-import { latestRelease } from '@/lib/store';
+import { latestRelease, releaseJson } from '@/lib/store';
 import LandingPage, { type ReleaseInfo } from './landing-page';
 
 export const dynamic = 'force-dynamic';
@@ -9,15 +9,7 @@ export default async function HomePage() {
   try {
     const release = await latestRelease();
     if (release) {
-      latest = {
-        version: release.version,
-        notes: release.notes,
-        downloadUrl: release.downloadUrl,
-        fileName: release.fileName,
-        sha256: release.sha256,
-        mandatory: release.mandatory,
-        publishedAt: release.publishedAt,
-      };
+      latest = releaseJson(release);
     }
   } catch (e) {
     error = e instanceof Error ? e.message : 'Không đọc được dữ liệu';

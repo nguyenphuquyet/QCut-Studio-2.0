@@ -25,21 +25,33 @@ import {
 } from 'antd';
 import {
   ApiOutlined,
+  AppleOutlined,
   CheckOutlined,
   ClockCircleOutlined,
   CloudDownloadOutlined,
   CopyOutlined,
   DeleteOutlined,
-  InboxOutlined,
+  DownloadOutlined,
   InfoCircleOutlined,
   LinkOutlined,
+  LinuxOutlined,
   LockOutlined,
   LogoutOutlined,
   RocketOutlined,
   ScissorOutlined,
   SettingOutlined,
+  UploadOutlined,
   UserOutlined,
+  WindowsOutlined,
 } from '@ant-design/icons';
+import {
+  PLATFORMS,
+  PLATFORM_MAP,
+  defaultFileName,
+  platformDownloadPath,
+  type PlatformDownload,
+  type PlatformId,
+} from '@/lib/platforms';
 
 const { Header, Content } = Layout;
 const { Title, Paragraph, Text } = Typography;
@@ -51,6 +63,7 @@ interface Release {
   downloadUrl: string;
   fileName: string;
   sha256: string;
+  downloads?: PlatformDownload[];
   mandatory: boolean;
   publishedAt: string;
 }
@@ -67,13 +80,30 @@ interface LoginValues {
   password: string;
 }
 
+interface PlatformFormValues {
+  downloadUrl?: string;
+  fileName?: string;
+  sha256?: string;
+}
+
 interface PublishValues {
   version: string;
-  fileName?: string;
-  downloadUrl: string;
   notes?: string;
-  sha256?: string;
   mandatory?: boolean;
+  downloads?: PlatformFormValues[];
+}
+
+const INITIAL_PUBLISH_VALUES: PublishValues = {
+  version: '',
+  notes: '',
+  mandatory: false,
+  downloads: PLATFORMS.map(() => ({ downloadUrl: '', fileName: '', sha256: '' })),
+};
+
+function platformIcon(id: PlatformId) {
+  if (id === 'windows-x64') return <WindowsOutlined />;
+  if (id === 'linux-x64') return <LinuxOutlined />;
+  return <AppleOutlined />;
 }
 
 function formatDateTime(value: string): string {
@@ -106,9 +136,9 @@ export default function AdminPage() {
   const [loadingReleases, setLoadingReleases] = useState(false);
 
   const [publishing, setPublishing] = useState(false);
-  const [uploading, setUploading] = useState(false);
+  const [uploadingPlatform, setUploadingPlatform] = useState<PlatformId | null>(null);
   const [uploadPercent, setUploadPercent] = useState(0);
-  const [uploadedName, setUploadedName] = useState('');
+  const [uploadedFiles, setUploadedFiles] = useState<Partial<Record<PlatformId, string>>>({});
 
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -117,6 +147,9 @@ export default function AdminPage() {
 
   const [loginForm] = Form.useForm<LoginValues>();
   const [form] = Form.useForm<PublishValues>();
+  const versionValue = Form.useWatch('version', form) ?? '';
+  const versionHint = versionValue.trim().replace(/^[vV]/, '') || '1.0.0';
+  const uploading = uploadingPlatform !== null;
 
   const loadSession = useCallback(async () => {
     setLoadingSession(true);
@@ -203,20 +236,28 @@ export default function AdminPage() {
     );
   }
 
-  async function handleFileSelected(file: File | null) {
+  async function handleFileSelected(platform: PlatformId, file: File | null) {
     if (!file) return;
     setError('');
     setMessage('');
     if (!session?.blobEnabled) {
-      setError('Vercel Blob chưa được cấu hình. Hãy dán URL tải xuống hoặc bật Blob store trên Vercel.');
+      setError(
+        'Vercel Blob chưa được cấu hình. Hãy dán URL tải xuống hoặc bật Blob store trên Vercel.'
+      );
       return;
     }
-    setUploading(true);
+    const index = PLATFORMS.findIndex((item) => item.id === platform);
+    if (index < 0) return;
+    setUploadingPlatform(platform);
     setUploadPercent(0);
-    setUploadedName('');
+    setUploadedFiles((prev) => {
+      const next = { ...prev };
+      delete next[platform];
+      return next;
+    });
     try {
       const safeName = file.name.replace(/[^A-Za-z0-9._-]/g, '_');
-      const pathname = `qcut-updates/files/${Date.now()}-${safeName}`;
+      const pathname = `qcut-updates/files/${platform}/${Date.now()}-${safeName}`;
       const blob = await upload(pathname, file, {
         access: 'public',
         handleUploadUrl: '/api/upload',
@@ -226,18 +267,20 @@ export default function AdminPage() {
           }
         },
       });
-      form.setFieldsValue({ downloadUrl: blob.url, fileName: file.name, sha256: '' });
+      form.setFieldValue(['downloads', index, 'downloadUrl'], blob.url);
+      form.setFieldValue(['downloads', index, 'fileName'], file.name);
+      form.setFieldValue(['downloads', index, 'sha256'], '');
       setUploadPercent(100);
-      setUploadedName(file.name);
       const hash = await sha256Hex(file);
-      if (hash) form.setFieldValue('sha256', hash);
+      if (hash) form.setFieldValue(['downloads', index, 'sha256'], hash);
+      setUploadedFiles((prev) => ({ ...prev, [platform]: file.name }));
       setMessage(
-        `Đã tải lên ${file.name}.${hash ? ' Đã tự tính SHA-256.' : ''}`
+        `Đã tải lên ${file.name} cho ${PLATFORM_MAP[platform].label}.${hash ? ' Đã tự tính SHA-256.' : ''}`
       );
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Upload file thất bại');
     } finally {
-      setUploading(false);
+      setUploadingPlatform(null);
     }
   }
 
@@ -246,12 +289,28 @@ export default function AdminPage() {
     setMessage('');
     setPublishing(true);
     try {
+      const downloads = PLATFORMS.map((platform, index) => {
+        const entry = values.downloads?.[index] ?? {};
+        return {
+          platform: platform.id,
+          downloadUrl: (entry.downloadUrl ?? '').trim(),
+          fileName: (entry.fileName ?? '').trim(),
+          sha256: (entry.sha256 ?? '').trim(),
+        };
+      }).filter((item) => item.downloadUrl || item.fileName || item.sha256);
+      if (downloads.length === 0) {
+        throw new Error('Cần nhập hoặc tải lên ít nhất một tệp cho một nền tảng');
+      }
+      const missingUrl = downloads.find((item) => !item.downloadUrl);
+      if (missingUrl) {
+        throw new Error(
+          `Thiếu URL tải xuống cho ${PLATFORM_MAP[missingUrl.platform].label}`
+        );
+      }
       const payload = {
         version: (values.version ?? '').trim(),
         notes: (values.notes ?? '').trim(),
-        downloadUrl: (values.downloadUrl ?? '').trim(),
-        fileName: (values.fileName ?? '').trim(),
-        sha256: (values.sha256 ?? '').trim(),
+        downloads,
         mandatory: Boolean(values.mandatory),
       };
       const res = await fetch('/api/admin/releases', {
@@ -263,7 +322,7 @@ export default function AdminPage() {
       if (!res.ok) throw new Error(data.error ?? 'Không phát hành được');
       setMessage(`Đã phát hành phiên bản v${data.release?.version ?? payload.version}.`);
       form.resetFields();
-      setUploadedName('');
+      setUploadedFiles({});
       setUploadPercent(0);
       // Vercel Blob can take a few seconds to propagate an overwrite to reads,
       // so reflect the new release locally right away instead of re-fetching.
@@ -513,87 +572,165 @@ export default function AdminPage() {
                 styles={{ body: { paddingTop: 16 } }}
               >
                 <Paragraph type="secondary" style={{ marginBottom: 18 }}>
-                  Nhập phiên bản và tải lên file cài đặt (khi bật Vercel Blob) hoặc dán URL tải xuống
-                  từ máy chủ lưu trữ của bạn.
+                  Nhập phiên bản, sau đó với mỗi nền tảng hãy tải file lên Vercel Blob hoặc dán URL
+                  nguồn lưu trữ. Người dùng luôn tải qua đường dẫn proxy của máy chủ, không dùng trực
+                  tiếp link gốc.
                 </Paragraph>
 
-                <Form form={form} layout="vertical" onFinish={handlePublish}>
-                  <Row gutter={12}>
-                    <Col xs={24} sm={12}>
-                      <Form.Item
-                        name="version"
-                        label="Phiên bản"
-                        rules={[
-                          { required: true, message: 'Nhập phiên bản' },
-                          {
-                            pattern: /^\d+(\.\d+){0,3}([-+][0-9A-Za-z.-]+)?$/,
-                            message: 'Ví dụ: 2.4.0',
-                          },
-                        ]}
-                      >
-                        <Input placeholder="2.4.0" prefix={<Text type="secondary">v</Text>} />
-                      </Form.Item>
-                    </Col>
-                    <Col xs={24} sm={12}>
-                      <Form.Item name="fileName" label="Tên file (tùy chọn)">
-                        <Input placeholder="QCut-Studio-2.4.0-win-x64.msi" />
-                      </Form.Item>
-                    </Col>
-                  </Row>
-
-                  <Form.Item label="File cài đặt">
-                    <div className={`upload-zone ${session.blobEnabled ? '' : 'disabled'}`}>
-                      <Upload.Dragger
-                        name="file"
-                        multiple={false}
-                        showUploadList={false}
-                        disabled={!session.blobEnabled || uploading}
-                        accept=".msi,.exe,.zip,.gz,.dmg"
-                        beforeUpload={(file) => {
-                          void handleFileSelected(file);
-                          return Upload.LIST_IGNORE;
-                        }}
-                      >
-                        <p className="ant-upload-drag-icon">
-                          <InboxOutlined style={{ color: '#2563eb' }} />
-                        </p>
-                        <p className="ant-upload-text">
-                          {uploading
-                            ? `Đang tải lên... ${uploadPercent}%`
-                            : 'Nhấn hoặc kéo thả file cài đặt vào đây'}
-                        </p>
-                        <p className="ant-upload-hint">
-                          {session.blobEnabled
-                            ? 'File tối đa 1 GB, được tải trực tiếp lên Vercel Blob. SHA-256 được tự tính cho file dưới 256 MB.'
-                            : 'Chưa cấu hình Vercel Blob. Hãy bật Blob store trong project Vercel để upload file trực tiếp, hoặc dán URL tải xuống bên dưới.'}
-                        </p>
-                      </Upload.Dragger>
-                      {uploading ? (
-                        <div style={{ padding: '10px 12px 12px' }}>
-                          <Progress percent={uploadPercent} status="active" />
-                        </div>
-                      ) : null}
-                      {uploadedName && !uploading ? (
-                        <Alert
-                          type="success"
-                          showIcon
-                          message={`Đã tải lên: ${uploadedName}`}
-                          style={{ marginTop: 12 }}
-                        />
-                      ) : null}
-                    </div>
+                <Form
+                  form={form}
+                  layout="vertical"
+                  onFinish={handlePublish}
+                  initialValues={INITIAL_PUBLISH_VALUES}
+                >
+                  <Form.Item
+                    name="version"
+                    label="Phiên bản"
+                    rules={[
+                      { required: true, message: 'Nhập phiên bản' },
+                      {
+                        pattern: /^\d+(\.\d+){0,3}([-+][0-9A-Za-z.-]+)?$/,
+                        message: 'Ví dụ: 1.0.0',
+                      },
+                    ]}
+                  >
+                    <Input placeholder="1.0.0" prefix={<Text type="secondary">v</Text>} />
                   </Form.Item>
 
                   <Form.Item
-                    name="downloadUrl"
-                    label="URL tải xuống"
-                    rules={[
-                      { required: true, message: 'Nhập URL tải xuống' },
-                      { type: 'url', message: 'URL phải bắt đầu bằng http:// hoặc https://' },
-                    ]}
-                    extra="Ứng dụng dùng URL này cho nút “Tải xuống” và nút “Cập nhật”."
+                    label="Tệp cài đặt theo nền tảng"
+                    style={{ marginBottom: 12 }}
+                    extra={
+                      session.blobEnabled
+                        ? 'File tối đa 1 GB, tải trực tiếp lên Vercel Blob. SHA-256 được tự tính cho file dưới 256 MB.'
+                        : 'Chưa cấu hình Vercel Blob — hãy dán URL nguồn cho từng nền tảng.'
+                    }
                   >
-                    <Input placeholder="https://..." prefix={<LinkOutlined />} />
+                    <Flex vertical gap={12}>
+                      {PLATFORMS.map((platform, index) => {
+                        const isUploading = uploadingPlatform === platform.id;
+                        const uploadedName = uploadedFiles[platform.id];
+                        return (
+                          <Card
+                            key={platform.id}
+                            size="small"
+                            className="admin-platform-card"
+                            styles={{ body: { padding: 14 } }}
+                          >
+                            <Flex
+                              justify="space-between"
+                              align="center"
+                              wrap
+                              gap={8}
+                              style={{ marginBottom: 10 }}
+                            >
+                              <Space size={8}>
+                                <span className="platform-icon small">
+                                  {platformIcon(platform.id)}
+                                </span>
+                                <div>
+                                  <Text strong style={{ display: 'block', fontSize: 13.5 }}>
+                                    {platform.label}
+                                  </Text>
+                                  <Text type="secondary" style={{ fontSize: 12 }}>
+                                    {platform.hint}
+                                  </Text>
+                                </div>
+                              </Space>
+                              {session.blobEnabled ? (
+                                <Upload
+                                  name="file"
+                                  multiple={false}
+                                  showUploadList={false}
+                                  disabled={uploading}
+                                  accept=".msi,.exe,.zip,.gz,.tgz,.dmg,.pkg"
+                                  beforeUpload={(file) => {
+                                    void handleFileSelected(platform.id, file);
+                                    return Upload.LIST_IGNORE;
+                                  }}
+                                >
+                                  <Button
+                                    size="small"
+                                    icon={<UploadOutlined />}
+                                    loading={isUploading}
+                                    disabled={uploading && !isUploading}
+                                  >
+                                    {isUploading ? `Đang tải ${uploadPercent}%` : 'Tải file lên'}
+                                  </Button>
+                                </Upload>
+                              ) : null}
+                            </Flex>
+                            {isUploading ? (
+                              <Progress
+                                percent={uploadPercent}
+                                size="small"
+                                status="active"
+                                style={{ marginBottom: 8 }}
+                              />
+                            ) : null}
+                            {uploadedName && !isUploading ? (
+                              <Alert
+                                type="success"
+                                showIcon
+                                message={`Đã tải lên: ${uploadedName}`}
+                                style={{ marginBottom: 8 }}
+                              />
+                            ) : null}
+                            <Form.Item
+                              name={['downloads', index, 'downloadUrl']}
+                              style={{ marginBottom: 8 }}
+                              rules={[
+                                {
+                                  validator: (_, value?: string) =>
+                                    !value || /^https?:\/\//i.test(value)
+                                      ? Promise.resolve()
+                                      : Promise.reject(
+                                          new Error('URL phải bắt đầu bằng http:// hoặc https://')
+                                        ),
+                                },
+                              ]}
+                            >
+                              <Input
+                                size="small"
+                                placeholder="https://... (URL nguồn lưu trữ)"
+                                prefix={<LinkOutlined />}
+                              />
+                            </Form.Item>
+                            <Row gutter={8}>
+                              <Col xs={24} sm={10}>
+                                <Form.Item
+                                  name={['downloads', index, 'fileName']}
+                                  style={{ marginBottom: 0 }}
+                                >
+                                  <Input
+                                    size="small"
+                                    placeholder={defaultFileName(versionHint, platform.id)}
+                                  />
+                                </Form.Item>
+                              </Col>
+                              <Col xs={24} sm={14}>
+                                <Form.Item
+                                  name={['downloads', index, 'sha256']}
+                                  style={{ marginBottom: 0 }}
+                                  rules={[
+                                    {
+                                      pattern: /^$|^[a-fA-F0-9]{64}$/,
+                                      message: 'SHA-256 phải gồm đúng 64 ký tự hex',
+                                    },
+                                  ]}
+                                >
+                                  <Input
+                                    size="small"
+                                    className="mono"
+                                    placeholder="SHA-256 (tùy chọn)"
+                                  />
+                                </Form.Item>
+                              </Col>
+                            </Row>
+                          </Card>
+                        );
+                      })}
+                    </Flex>
                   </Form.Item>
 
                   <Form.Item name="notes" label="Mô tả thay đổi">
@@ -602,20 +739,6 @@ export default function AdminPage() {
                       placeholder="Các tính năng mới, sửa lỗi..."
                       style={{ resize: 'vertical' }}
                     />
-                  </Form.Item>
-
-                  <Form.Item
-                    name="sha256"
-                    label="SHA-256 (tùy chọn)"
-                    rules={[
-                      {
-                        pattern: /^$|^[a-fA-F0-9]{64}$/,
-                        message: 'SHA-256 phải gồm đúng 64 ký tự hex',
-                      },
-                    ]}
-                    extra="Nếu có, ứng dụng sẽ kiểm tra mã băm sau khi tải và hủy nếu không khớp."
-                  >
-                    <Input className="mono" placeholder="64 ký tự hex" />
                   </Form.Item>
 
                   <Form.Item name="mandatory" valuePropName="checked" style={{ marginBottom: 18 }}>
@@ -714,10 +837,6 @@ export default function AdminPage() {
                           ) : null}
                         </Flex>
 
-                        <Text type="secondary" style={{ fontSize: 12.5, display: 'block', marginTop: 4 }}>
-                          {release.fileName || '(không rõ tên file)'}
-                        </Text>
-
                         {release.notes ? (
                           <Paragraph
                             style={{
@@ -731,23 +850,52 @@ export default function AdminPage() {
                           </Paragraph>
                         ) : null}
 
-                        <div className="mono muted">{release.downloadUrl}</div>
-                        {release.sha256 ? (
-                          <div className="mono muted" style={{ marginTop: 4 }}>
-                            SHA-256: {release.sha256}
-                          </div>
-                        ) : null}
+                        <Flex vertical gap={6} style={{ marginTop: 8 }}>
+                          {(release.downloads ?? []).length === 0 ? (
+                            <Text type="secondary" style={{ fontSize: 12.5 }}>
+                              (không rõ tên file)
+                            </Text>
+                          ) : (
+                            (release.downloads ?? []).map((download) => (
+                              <div key={download.platform} className="admin-download-row">
+                                <Flex
+                                  justify="space-between"
+                                  align="center"
+                                  wrap
+                                  gap={6}
+                                >
+                                  <Space size={6} wrap>
+                                    <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                                      {PLATFORM_MAP[download.platform]?.shortLabel ??
+                                        download.platform}
+                                    </Tag>
+                                    <Text className="file-name" style={{ fontSize: 12.5 }}>
+                                      {download.fileName}
+                                    </Text>
+                                  </Space>
+                                  <Button
+                                    size="small"
+                                    type="link"
+                                    icon={<DownloadOutlined />}
+                                    href={platformDownloadPath(release.version, download.platform)}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    style={{ paddingInline: 0 }}
+                                  >
+                                    Link proxy
+                                  </Button>
+                                </Flex>
+                                {download.sha256 ? (
+                                  <div className="mono muted" style={{ marginTop: 2 }}>
+                                    SHA-256: {download.sha256}
+                                  </div>
+                                ) : null}
+                              </div>
+                            ))
+                          )}
+                        </Flex>
 
                         <Flex justify="flex-end" gap={8} style={{ marginTop: 10 }}>
-                          <Button
-                            size="small"
-                            icon={<LinkOutlined />}
-                            href={release.downloadUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                          >
-                            Mở link
-                          </Button>
                           <Popconfirm
                             title={`Xóa bản phát hành v${release.version}?`}
                             description="Hành động này không thể hoàn tác."
@@ -771,12 +919,14 @@ export default function AdminPage() {
                   showIcon
                   icon={<InfoCircleOutlined />}
                   style={{ marginTop: 18 }}
-                  message="Cơ chế cập nhật"
+                  message="Cơ chế cập nhật & tải xuống"
                   description={
                     <span>
                       QCut Studio gọi <Text code>GET /api/latest</Text> khi khởi động và hiển thị hộp
                       thoại cập nhật ở giữa màn hình nếu phiên bản máy chủ cao hơn phiên bản ứng
-                      dụng.
+                      dụng. API công khai chỉ trả về đường dẫn proxy{' '}
+                      <Text code>/api/download/&lt;version&gt;/&lt;platform&gt;</Text>; máy chủ tự
+                      lấy tệp từ URL nguồn rồi truyền lại cho người dùng.
                     </span>
                   }
                 />

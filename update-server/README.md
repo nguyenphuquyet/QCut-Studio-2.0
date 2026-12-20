@@ -4,25 +4,35 @@ Máy chủ Next.js (App Router) triển khai trên Vercel để phát hành bả
 
 ## Chức năng
 
-- `/` — trang giới thiệu (landing page) giao diện sáng dùng Ant Design: giới thiệu tính năng, quy trình làm việc, ghi chú phát hành và nút tải bản mới nhất. Không hiển thị liên kết quản trị công khai.
-- `GET /api/latest` — API công khai (CORS `*`, `no-store`) trả về bản phát hành cao nhất:
+- `/` — trang giới thiệu (landing page) giao diện sáng dùng Ant Design: giới thiệu tính năng, quy trình làm việc, ghi chú phát hành và mục **Chọn nền tảng** với 4 lựa chọn: Windows x64, Linux x64, macOS arm64 (Apple Silicon), macOS Intel x86_64. Không hiển thị liên kết quản trị công khai.
+- `GET /api/latest` — API công khai (CORS `*`, `no-store`) trả về bản phát hành cao nhất. `downloadUrl` / `downloads[].downloadUrl` là đường dẫn proxy của máy chủ (không trả về link gốc):
   ```json
   {
-    "version": "2.4.0",
+    "version": "1.0.0",
     "notes": "Nội dung cập nhật...",
-    "downloadUrl": "https://...",
-    "fileName": "QCut-Studio-2.4.0-win-x64.msi",
+    "downloadUrl": "https://qcut-studio-update.vercel.app/api/download/1.0.0/windows-x64",
+    "fileName": "QCut-Studio-1.0.0-win-x64.msi",
     "sha256": "...",
     "mandatory": false,
-    "publishedAt": "2026-12-20T07:00:00.000Z"
+    "publishedAt": "2026-12-20T07:00:00.000Z",
+    "downloads": [
+      {
+        "platform": "windows-x64",
+        "downloadUrl": "https://qcut-studio-update.vercel.app/api/download/1.0.0/windows-x64",
+        "fileName": "QCut-Studio-1.0.0-win-x64.msi",
+        "sha256": "..."
+      }
+    ]
   }
   ```
-- `/admin` — trang quản trị (Ant Design, giao diện sáng) để đăng nhập, phát hành bản mới, tải file cài đặt lên Vercel Blob hoặc dán URL tải xuống bên ngoài, và xóa bản phát hành.
+  Các giá trị `platform`: `windows-x64`, `linux-x64`, `macos-arm64`, `macos-x86_64`. Trường `downloadUrl` cấp cao nhất là bản Windows x64 (hoặc nền tảng đầu tiên có sẵn) để tương thích với ứng dụng cũ.
+- `GET /api/download/[version]/[platform]` — proxy tải xuống. Route tra cứu bản phát hành và URL nguồn trong kho lưu trữ phía máy chủ rồi tải/stream tệp từ link gốc về trình duyệt hoặc ứng dụng (hỗ trợ `Range` và `HEAD`). Người dùng chỉ thấy link proxy; URL gốc không xuất hiện trong HTML landing hay JSON công khai, và đây không phải open proxy vì chỉ tải các URL đã được admin lưu cho đúng phiên bản + nền tảng.
+- `/admin` — trang quản trị (Ant Design, giao diện sáng) để đăng nhập, phát hành bản mới, tải file cài đặt lên Vercel Blob hoặc dán URL nguồn riêng cho từng nền tảng, xem link proxy và xóa bản phát hành.
 - `POST /api/admin/login`, `POST /api/admin/logout`, `GET /api/admin/session`
 - `GET /api/admin/releases`, `POST /api/admin/releases`, `DELETE /api/admin/releases/[id]`
 - `POST /api/upload` — cấp token upload trực tiếp lên Vercel Blob (chỉ khi đã đăng nhập admin).
 
-Ứng dụng QCut Studio gọi `/api/latest` khi khởi động (và khi bấm **Kiểm tra cập nhật** trong Cài đặt → Giao diện). Nếu phiên bản máy chủ cao hơn phiên bản ứng dụng, một hộp thoại căn giữa màn hình hiện ra với nút **Tải xuống** (mở link tải) và **Cập nhật** (tải trong ứng dụng, kiểm tra SHA-256 nếu có rồi mở bộ cài đặt).
+Ứng dụng QCut Studio gọi `/api/latest` khi khởi động (và khi bấm **Kiểm tra cập nhật** trong Cài đặt → Giao diện). Nếu phiên bản máy chủ cao hơn phiên bản ứng dụng, một hộp thoại căn giữa màn hình hiện ra với nút **Tải xuống** (mở link proxy) và **Cập nhật** (tải qua proxy trong ứng dụng, chọn đúng tệp theo hệ điều hành/kiến trúc, kiểm tra SHA-256 nếu có rồi mở bộ cài đặt).
 
 ## Lưu trữ
 
@@ -40,6 +50,7 @@ Xem `env.example`. Không lưu mật khẩu thật trong mã nguồn; hãy đặ
 | `ADMIN_PASSWORD` | Có | Mật khẩu quản trị `/admin` |
 | `ADMIN_SESSION_SECRET` | Không | Khóa ký cookie phiên (mặc định dẫn xuất từ `ADMIN_PASSWORD`) |
 | `BLOB_READ_WRITE_TOKEN` | Không* | Token Vercel Blob; *cần để upload file trực tiếp và lưu metadata trên Vercel |
+| `NEXT_PUBLIC_SITE_URL` | Không | URL công khai của site (ví dụ `https://qcut-studio-update.vercel.app`) dùng để dựng link proxy tuyệt đối trong `/api/latest`; nếu bỏ trống sẽ lấy theo request |
 
 ## Chạy thử local
 
@@ -82,11 +93,11 @@ Nếu project được deploy với tên miền khác `qcut-studio-update.vercel
 
 ## Quy trình phát hành bản mới
 
-1. Tăng `version` trong `Cargo.toml`, build và tạo gói cài đặt (ví dụ `QCut-Studio-2.4.0-win-x64.msi`).
-2. Vào `/admin`, nhập phiên bản (ví dụ `2.4.0`), mô tả thay đổi.
-3. Tải file cài đặt lên (nếu bật Vercel Blob) hoặc dán URL tải xuống.
+1. Tăng `version` trong `Cargo.toml`, build và tạo các gói cài đặt cho từng nền tảng (ví dụ `QCut-Studio-1.0.0-win-x64.msi`, `QCut-Studio-1.0.0-linux-x64.tar.gz`, `QCut-Studio-1.0.0-macos-arm64.zip`, `QCut-Studio-1.0.0-macos-x86_64.zip`).
+2. Vào `/admin`, nhập phiên bản (ví dụ `1.0.0`) và mô tả thay đổi.
+3. Với từng nền tảng cần phát hành: tải file cài đặt lên Vercel Blob hoặc dán URL nguồn lưu trữ. Có thể phát hành một hoặc nhiều nền tảng trong cùng phiên bản.
 4. Kiểm tra SHA-256 (tự tính khi upload file dưới 256 MB, hoặc dán thủ công).
-5. Bấm **Phát hành**. Ứng dụng sẽ tự hiển thị thông báo cập nhật ở lần mở kế tiếp.
+5. Bấm **Phát hành**. Trang giới thiệu và `/api/latest` sẽ trả về link proxy `/api/download/<version>/<platform>` cho từng nền tảng; ứng dụng tự hiển thị thông báo cập nhật ở lần mở kế tiếp.
 
 ## Bảo mật
 
