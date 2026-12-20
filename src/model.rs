@@ -646,6 +646,18 @@ pub fn srt(p: &Project, kind: &str) -> String {
             ms % 1000
         )
     };
+    // Translated text: prefer the edited subtitle, then the translation, and
+    // fall back to the recognized original when the translation step has not
+    // run yet so exported SRT cues never end up with empty content.
+    let translated = |s: &Segment| -> String {
+        if !s.subtitle.trim().is_empty() {
+            s.subtitle.clone()
+        } else if !s.translation.trim().is_empty() {
+            s.translation.clone()
+        } else {
+            s.original.clone()
+        }
+    };
     let mut segs: Vec<&Segment> = p.segments.iter().collect();
     segs.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap_or(std::cmp::Ordering::Equal));
     segs.iter()
@@ -653,22 +665,17 @@ pub fn srt(p: &Project, kind: &str) -> String {
         .map(|(i, s)| {
             let text = match kind {
                 "original" => s.original.clone(),
-                "bilingual" => format!(
-                    "{}\n{}",
-                    s.original,
-                    if !s.translation.is_empty() {
-                        &s.translation
+                "bilingual" => {
+                    let tr = translated(s);
+                    if tr.trim().is_empty() || tr.trim() == s.original.trim() {
+                        s.original.clone()
+                    } else if s.original.trim().is_empty() {
+                        tr
                     } else {
-                        &s.subtitle
-                    }
-                ),
-                _ => {
-                    if !s.subtitle.is_empty() {
-                        s.subtitle.clone()
-                    } else {
-                        s.translation.clone()
+                        format!("{}\n{}", s.original, tr)
                     }
                 }
+                _ => translated(s),
             };
             format!("{}\n{} --> {}\n{}\n", i + 1, stamp(s.start), stamp(s.end), text)
         })

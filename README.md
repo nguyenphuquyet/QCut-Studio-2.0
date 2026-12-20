@@ -14,7 +14,7 @@
 - Quản lý phân đoạn, phụ đề, lồng tiếng (Piper), nhạc nền, overlay
 - Thiết kế layer trên preview, timeline nhiều track
 - Xuất video hoàn chỉnh bằng FFmpeg
-- Giao diện sáng/tối, cửa sổ tùy biến không viền; trên macOS dùng nút điều khiển cửa sổ kiểu traffic lights (đỏ/vàng/xanh) ở góc trên bên trái như ứng dụng macOS bản địa và đóng gói thành `QCut Studio.app` (mở từ Finder/Launchpad, không mở kèm Terminal)
+- Giao diện sáng/tối; trên Windows/Linux dùng cửa sổ tùy biến không viền với nút điều khiển riêng, còn trên macOS dùng thanh tiêu đề cửa sổ macOS bản địa (traffic lights, góc bo tròn, bóng đổ chuẩn macOS — không có khung viền vuông bao ngoài) và đóng gói thành `QCut Studio.app` (mở từ Finder/Launchpad, không mở kèm Terminal)
 
 ## Yêu cầu build
 

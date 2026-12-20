@@ -330,9 +330,6 @@ pub(super) const fn is_macos() -> bool {
     cfg!(target_os = "macos")
 }
 
-/// Width reserved at the left edge of a 48px header on macOS for the traffic lights.
-pub(super) const MAC_TITLE_INSET: f32 = 78.0;
-
 /// In-window tooltip used by the custom caption buttons, painted in its own
 /// unclipped layer and clamped to the viewport so it never spills outside the
 /// window border.
@@ -369,99 +366,11 @@ fn caption_tooltip(ctx: &Context, text: &str, anchor: Rect) {
     painter.galley(pos + pad, galley, theme::text());
 }
 
-/// macOS-style traffic-light buttons (close / minimize / zoom) drawn at the left
-/// edge of `area` (the 48px header). Coloured when the window is focused or the
-/// pointer hovers one of them, neutral grey otherwise.
-fn mac_window_controls(ui: &mut Ui, area: Rect) {
-    let ctx = ui.ctx().clone();
-    let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-    let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
-    let diameter = 12.0_f32;
-    let gap = 8.0_f32;
-    let left = area.left() + 20.0;
-    let cy = (area.top() + 24.0).min(area.top() + area.height() * 0.5);
-    let specs: [(WinCtrl, [u8; 3], [u8; 3], &str); 3] = [
-        (WinCtrl::Close, [255, 95, 87], [224, 68, 62], "Đóng"),
-        (WinCtrl::Minimize, [254, 188, 46], [222, 161, 35], "Thu nhỏ"),
-        (
-            WinCtrl::Maximize,
-            [40, 200, 64],
-            [26, 171, 41],
-            if maximized { "Khôi phục" } else { "Phóng to" },
-        ),
-    ];
-    let mut tip: Option<(String, Rect)> = None;
-    for (i, (kind, fill, edge, tip_text)) in specs.iter().enumerate() {
-        let cx = left + diameter * 0.5 + (diameter + gap) * i as f32;
-        let center = Pos2::new(cx, cy);
-        let hit = Rect::from_center_size(center, Vec2::splat(diameter + 8.0));
-        let id = ui.id().with(("mac_traffic_light", i));
-        let resp = ui.interact(hit, id, Sense::click());
-        let hovered = resp.hovered();
-        let active = focused || hovered;
-        let fill_color = if active {
-            Color32::from_rgb(fill[0], fill[1], fill[2])
-        } else {
-            Color32::from_rgb(196, 196, 196)
-        };
-        let edge_color = if active {
-            Color32::from_rgb(edge[0], edge[1], edge[2])
-        } else {
-            Color32::from_rgb(178, 178, 178)
-        };
-        ui.painter()
-            .circle_filled(center, diameter * 0.5, fill_color);
-        ui.painter()
-            .circle_stroke(center, diameter * 0.5, Stroke::new(0.8, edge_color));
-        if hovered {
-            let glyph = Stroke::new(1.3, Color32::from_rgba_unmultiplied(0, 0, 0, 160));
-            let r = diameter * 0.5;
-            let p = |dx: f32, dy: f32| Pos2::new(cx + dx, cy + dy);
-            match kind {
-                WinCtrl::Close => {
-                    let d = r * 0.42;
-                    ui.painter().line_segment([p(-d, -d), p(d, d)], glyph);
-                    ui.painter().line_segment([p(d, -d), p(-d, d)], glyph);
-                }
-                WinCtrl::Minimize => {
-                    let d = r * 0.5;
-                    ui.painter().line_segment([p(-d, 0.0), p(d, 0.0)], glyph);
-                }
-                WinCtrl::Maximize => {
-                    let d = r * 0.42;
-                    ui.painter().line_segment([p(-d, 0.0), p(d, 0.0)], glyph);
-                    ui.painter().line_segment([p(0.0, -d), p(0.0, d)], glyph);
-                }
-            }
-        }
-        if hovered {
-            tip = Some(((*tip_text).to_string(), hit));
-        }
-        if resp.clicked() {
-            match kind {
-                WinCtrl::Minimize => {
-                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-                }
-                WinCtrl::Maximize => {
-                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-                }
-                WinCtrl::Close => {
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
-                }
-            }
-        }
-    }
-    if let Some((text, anchor)) = tip {
-        caption_tooltip(&ctx, &text, anchor);
-    }
-}
-
 /// Three custom caption buttons (minimize / maximize-restore / close), each 46px wide
 /// and spanning the full height of `area` (titlebar), flush to its right edge.
-/// On macOS the native-style traffic lights are drawn at the left edge instead.
+/// On macOS the native title bar provides its own traffic lights, so nothing is drawn.
 pub(super) fn window_controls(ui: &mut Ui, area: Rect) {
     if is_macos() {
-        mac_window_controls(ui, area);
         return;
     }
     let ctx = ui.ctx().clone();
@@ -538,7 +447,11 @@ pub(super) fn window_controls(ui: &mut Ui, area: Rect) {
 }
 
 /// Titlebar drag surface: drag moves the native window, double-click toggles maximize/restore.
+/// On macOS the native title bar handles dragging/zooming instead.
 pub(super) fn titlebar_drag_handle(ctx: &Context, resp: &egui::Response) {
+    if is_macos() {
+        return;
+    }
     if resp.double_clicked() {
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
@@ -630,6 +543,11 @@ fn sync_dwm_chrome(_maximized: bool, _border: Color32) -> bool {
 /// Borderless-window chrome: 1px outer border + 6px resize zones on all edges/corners.
 /// Must run after the frame content so the resize cursor wins over child widgets.
 pub(super) fn window_chrome(ctx: &Context) {
+    // macOS uses the native window frame (rounded corners, shadow and native
+    // resizing), so no custom border/resize zones are needed there.
+    if is_macos() {
+        return;
+    }
     let viewport = ctx.viewport_rect();
     let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
     let dwm_border = sync_dwm_chrome(maximized, theme::line());
@@ -1473,9 +1391,7 @@ impl super::App {
                     .inner_margin(Margin {
                         left: 16,
                         right: 16,
-                        // macOS: leave room at the top of the sidebar for the
-                        // traffic lights drawn over the window's top-left corner.
-                        top: if is_macos() { 40 } else { 20 },
+                        top: 20,
                         bottom: 16,
                     }),
             )
@@ -1817,15 +1733,6 @@ impl super::App {
                     });
                     });
             });
-        // macOS: traffic lights over the top-left sidebar strip. Registered after
-        // the drag surface so clicks on the buttons win over window dragging.
-        if is_macos() {
-            let strip = Rect::from_min_size(
-                root_rect.min,
-                Vec2::new(MAC_TITLE_INSET, 48.0_f32.min(root_rect.height())),
-            );
-            window_controls(ui, strip);
-        }
         titlebar_drag_handle(ctx, &title_drag);
 
         // ---- actions ----

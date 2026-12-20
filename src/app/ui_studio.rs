@@ -1011,19 +1011,7 @@ impl App {
             Pos2::new(rect.right() - WIN_W, rect.top()),
             rect.right_bottom(),
         );
-        if mac {
-            let lights_rect = Rect::from_min_size(
-                rect.min,
-                Vec2::new(sh::MAC_TITLE_INSET, rect.height()),
-            );
-            let mut lights_ui = region_ui(
-                ui,
-                lights_rect,
-                "hdr_mac_traffic_lights",
-                Layout::left_to_right(Align::Center),
-            );
-            sh::window_controls(&mut lights_ui, lights_rect);
-        } else {
+        if !mac {
             let mut win_ui = region_ui(
                 ui,
                 win_rect,
@@ -1180,13 +1168,7 @@ impl App {
             32.0 * steps.len() as f32 + 6.0 * (steps.len().saturating_sub(1)) as f32;
 
         // ---- left cluster geometry ----
-        let pad_l = if mac {
-            sh::MAC_TITLE_INSET + if narrow { 10.0 } else { 12.0 }
-        } else if narrow {
-            10.0
-        } else {
-            12.0
-        };
+        let pad_l = if narrow { 10.0 } else { 12.0 };
         let gap = if narrow { 6.0 } else { 8.0 };
         let right_edge = right_rect.left() - 8.0;
         let back_w = 31.0_f32;

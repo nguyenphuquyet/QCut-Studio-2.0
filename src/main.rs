@@ -227,7 +227,11 @@ fn main() -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1440.0, 920.0])
         .with_min_inner_size([1100.0, 700.0])
-        .with_decorations(false)
+        // Windows/Linux keep the custom borderless chrome with its own caption
+        // buttons. macOS uses the native title bar (native rounded corners,
+        // shadow and traffic lights) so no square custom frame is drawn around
+        // the window.
+        .with_decorations(!cfg!(target_os = "macos"))
         .with_resizable(true)
         .with_transparent(false)
         .with_title(WINDOW_TITLE);
