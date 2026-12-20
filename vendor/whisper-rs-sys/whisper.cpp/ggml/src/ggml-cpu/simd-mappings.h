@@ -133,6 +133,38 @@ inline static float ggml_lookup_fp16_to_fp32(ggml_fp16_t f) {
 #define GGML_CPU_FP32_TO_FP16(x) GGML_COMPUTE_FP32_TO_FP16(x)
 #endif
 
+// Software FP16 -> FP32 conversion for x86 CPUs without F16C (e.g. Sandy Bridge,
+// or MSVC builds using /arch:AVX). Uses SSE2 integer/float ops only, so it is
+// safe on every x86-64 CPU and avoids the slow per-element lookup table.
+#if defined(__SSE2__) || defined(__AVX__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+static inline __m128 ggml_f16x4_to_fp32_sse2(const ggml_fp16_t * x) {
+    const __m128i zero  = _mm_setzero_si128();
+    const __m128i h     = _mm_loadl_epi64((const __m128i *) x);
+    __m128i w = _mm_unpacklo_epi16(h, zero); // zero-extend 4 x uint16 to 4 x uint32
+    w = _mm_slli_epi32(w, 16);
+
+    const __m128i sign  = _mm_and_si128(w, _mm_set1_epi32((int) UINT32_C(0x80000000)));
+    const __m128i two_w = _mm_add_epi32(w, w);
+
+    // Normal numbers (and inf/NaN): scale exponent down by 112 after bias adjust.
+    const __m128i norm_bits = _mm_add_epi32(_mm_srli_epi32(two_w, 4), _mm_set1_epi32((int) (UINT32_C(0xE0) << 23)));
+    const __m128  norm      = _mm_mul_ps(_mm_castsi128_ps(norm_bits), _mm_castsi128_ps(_mm_set1_epi32((int) UINT32_C(0x07800000))));
+
+    // Subnormals and zero: use the 0.5f magic bias trick.
+    const __m128i denorm_bits = _mm_or_si128(_mm_srli_epi32(two_w, 17), _mm_set1_epi32((int) (UINT32_C(126) << 23)));
+    const __m128  denorm      = _mm_sub_ps(_mm_castsi128_ps(denorm_bits), _mm_set1_ps(0.5f));
+
+    // two_w < (1 << 27) iff the half exponent is zero.
+    const __m128i is_denorm = _mm_cmpeq_epi32(_mm_and_si128(two_w, _mm_set1_epi32((int) UINT32_C(0xF8000000))), zero);
+
+    const __m128i bits = _mm_or_si128(sign, _mm_or_si128(
+        _mm_and_si128(is_denorm, _mm_castps_si128(denorm)),
+        _mm_andnot_si128(is_denorm, _mm_castps_si128(norm))));
+
+    return _mm_castsi128_ps(bits);
+}
+#endif
+
 
 // we define a common set of C macros which map to specific intrinsics based on the current architecture
 // we then implement the fundamental computation operations below using only these macros
@@ -583,13 +615,10 @@ do {                                                              \
 #define GGML_F32Cx8_STORE(x, y) _mm_storeu_si128((__m128i *)(x), _mm256_cvtps_ph(y, 0))
 #else
 static inline __m256 __avx_f32cx8_load(const ggml_fp16_t * x) {
-    float tmp[8];
+    const __m128 lo = ggml_f16x4_to_fp32_sse2(x);
+    const __m128 hi = ggml_f16x4_to_fp32_sse2(x + 4);
 
-    for (int i = 0; i < 8; i++) {
-        tmp[i] = GGML_CPU_FP16_TO_FP32(x[i]);
-    }
-
-    return _mm256_loadu_ps(tmp);
+    return _mm256_insertf128_ps(_mm256_castps128_ps256(lo), hi, 1);
 }
 static inline void __avx_f32cx8_store(ggml_fp16_t *x, __m256 y) {
     float arr[8];
@@ -859,14 +888,7 @@ inline static void __wasm_f16x4_store(ggml_fp16_t * p, v128_t x) {
 #define GGML_F16_EPR  4
 
 static inline __m128 __sse_f16x4_load(const ggml_fp16_t * x) {
-    float tmp[4];
-
-    tmp[0] = GGML_CPU_FP16_TO_FP32(x[0]);
-    tmp[1] = GGML_CPU_FP16_TO_FP32(x[1]);
-    tmp[2] = GGML_CPU_FP16_TO_FP32(x[2]);
-    tmp[3] = GGML_CPU_FP16_TO_FP32(x[3]);
-
-    return _mm_loadu_ps(tmp);
+    return ggml_f16x4_to_fp32_sse2(x);
 }
 
 static inline void __sse_f16x4_store(ggml_fp16_t * x, __m128 y) {
