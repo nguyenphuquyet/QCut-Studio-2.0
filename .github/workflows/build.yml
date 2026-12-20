@@ -55,10 +55,15 @@ jobs:
           if (-not (Test-Path (Join-Path $llvmBin "libclang.dll"))) { throw "Thiếu libclang.dll trong $llvmBin" }
           "LIBCLANG_PATH=$llvmBin" >> $env:GITHUB_ENV
 
+      # Chỉ cache cargo registry, không cache target: cache target của rust-cache
+      # có thể thiếu rlib/fingerprint hoặc xoá DLL/lib động whisper/ggml trong
+      # target/release, khiến build sau lỗi E0463 hoặc thiếu thư viện động.
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
+          prefix-key: v1-rust
+          cache-targets: false
 
       - name: Read version
         id: version
@@ -294,10 +299,15 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
+      # Chỉ cache cargo registry, không cache target: cache target của rust-cache
+      # có thể thiếu rlib/fingerprint hoặc xoá DLL/lib động whisper/ggml trong
+      # target/release, khiến build sau lỗi E0463 hoặc thiếu thư viện động.
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
+          prefix-key: v1-rust
+          cache-targets: false
 
       - name: Build release
         run: |
@@ -395,10 +405,15 @@ jobs:
           brew install llvm cmake
           echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
 
+      # Chỉ cache cargo registry, không cache target: cache target của rust-cache
+      # có thể thiếu rlib/fingerprint hoặc xoá DLL/lib động whisper/ggml trong
+      # target/release, khiến build sau lỗi E0463 hoặc thiếu thư viện động.
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
+          prefix-key: v1-rust
+          cache-targets: false
 
       - name: Build release
         run: |
