@@ -26,8 +26,13 @@ fn font_resolver() -> &'static resvg::usvg::FontdbResolver {
                 if let Some(p) = exe.parent() {
                     dirs.push(p.join("assets").join("fonts"));
                     dirs.push(p.join("fonts"));
+                    // macOS .app bundle: Contents/MacOS -> Contents/Resources.
+                    dirs.push(p.join("..").join("Resources").join("assets").join("fonts"));
                 }
             }
+            // Installed packages keep resources next to the executable; in a
+            // macOS .app this resolves Contents/Resources/assets/fonts.
+            dirs.push(crate::process::base_root().join("assets").join("fonts"));
             dirs.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets").join("fonts"));
             for dir in dirs {
                 for name in [
@@ -1154,4 +1159,58 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
     }
     let _ = fs::remove_dir_all(&temp);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn even_rounds_to_even_pixels() {
+        assert_eq!(even(1.0), 2.0);
+        assert_eq!(even(2.4), 2.0);
+        assert_eq!(even(1920.0), 1920.0);
+        assert_eq!(even(0.0), 2.0);
+    }
+
+    #[test]
+    fn balanced_max_nests_limits() {
+        assert_eq!(balanced_max(&[]), "0");
+        assert_eq!(balanced_max(&["a".into()]), "a");
+        let value = balanced_max(&["a".into(), "b".into(), "c".into()]);
+        assert!(value.starts_with("max("), "{value}");
+        assert!(value.contains('a') && value.contains('b') && value.contains('c'));
+    }
+
+    #[test]
+    fn unique_path_avoids_overwriting() {
+        let dir = std::env::temp_dir().join(format!("qcut-render-{}", new_id()));
+        fs::create_dir_all(&dir).unwrap();
+        let first = unique_path(&dir, "Video: demo");
+        assert_eq!(first.file_name().unwrap().to_string_lossy(), "Video_ demo.mp4");
+        fs::write(&first, b"x").unwrap();
+        let second = unique_path(&dir, "Video: demo");
+        assert_eq!(
+            second.file_name().unwrap().to_string_lossy(),
+            "Video_ demo (2).mp4"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duck_expr_covers_fade_window() {
+        let expr = duck_expr(2.0, 4.0, 0.5, 0.5);
+        assert!(expr.starts_with("if(lt(t,1.5),0"));
+        assert!(expr.contains("4.5-t"));
+    }
+
+    #[test]
+    fn svg_rasterizes_shapes_and_text() {
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\"><rect width=\"64\" height=\"64\" fill=\"#1d4ed8\"/><text x=\"8\" y=\"40\" font-size=\"24\" fill=\"#ffffff\">QCut</text></svg>";
+        let raster = svg_to_raster(svg, 64, 64).expect("rasterize svg");
+        assert_eq!(raster.w, 64);
+        assert_eq!(raster.h, 64);
+        assert_eq!(raster.rgba_premul.len(), 64 * 64 * 4);
+        assert!(raster.rgba_premul.iter().any(|v| *v > 0));
+    }
 }

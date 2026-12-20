@@ -1024,3 +1024,40 @@ pub fn basename(p: &str) -> String {
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| p.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exe_name_is_platform_specific() {
+        if cfg!(windows) {
+            assert_eq!(exe_name("piper"), "piper.exe");
+        } else {
+            assert_eq!(exe_name("piper"), "piper");
+        }
+    }
+
+    #[test]
+    fn voice_labels_are_human_readable() {
+        assert!(piper_voice_label("CapcutNuHoatNgon.onnx").starts_with("Nữ hoạt ngôn"));
+        assert!(piper_voice_label("C:\\voices\\CapcutNamTuTin.onnx").starts_with("Nam tự tin"));
+        assert_eq!(piper_voice_label("custom-voice.onnx"), "custom-voice");
+        assert_eq!(piper_voice_label(""), "");
+    }
+
+    #[test]
+    fn path_helpers() {
+        assert!(is_path("/tmp/x"));
+        assert!(is_path("C:\\tmp\\x"));
+        assert!(!is_path("piper"));
+        let absolute = if cfg!(windows) {
+            PathBuf::from("C:\\qcut-test\\clip.mp4")
+        } else {
+            PathBuf::from("/tmp/qcut-test/clip.mp4")
+        };
+        assert_eq!(from_root(&absolute.to_string_lossy()), absolute);
+        assert_eq!(basename("/tmp/clip.mp4"), "clip.mp4");
+        assert_eq!(basename("clip.mp4"), "clip.mp4");
+    }
+}

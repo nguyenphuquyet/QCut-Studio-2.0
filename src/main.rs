@@ -13,6 +13,7 @@ mod ocr_filter;
 mod preview;
 mod process;
 mod render;
+mod selftest;
 mod theme;
 mod translation;
 mod tts;
@@ -194,6 +195,13 @@ fn clear_bundle_quarantine() {
 }
 
 fn main() -> eframe::Result {
+    // Headless self-test for CI (`qcut-studio --self-test [report.json]`).
+    if let Some(pos) = std::env::args().position(|a| a == "--self-test") {
+        let report = std::env::args()
+            .nth(pos + 1)
+            .filter(|arg| !arg.starts_with("--"));
+        std::process::exit(selftest::run(report.as_deref()));
+    }
     #[cfg(target_os = "macos")]
     clear_bundle_quarantine();
     let root = process::data_root();

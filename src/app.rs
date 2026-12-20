@@ -3781,3 +3781,60 @@ impl eframe::App for App {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SRT: &str = "\u{feff}1\r\n00:00:00,000 --> 00:00:02,000\r\nXin chào\r\ntiếp theo\r\n\r\n2\r\n00:00:02,000 --> 00:00:04,000\r\nTạm biệt\r\n";
+
+    #[test]
+    fn parse_srt_handles_bom_crlf_and_multiline_text() {
+        let cues = parse_srt_cues(SRT).expect("parse srt");
+        assert_eq!(cues.len(), 2);
+        assert_eq!((cues[0].0, cues[0].1), (0, 2000));
+        assert_eq!(cues[0].2, "Xin chào\ntiếp theo");
+        assert_eq!((cues[1].0, cues[1].1), (2000, 4000));
+        assert_eq!(cues[1].2, "Tạm biệt");
+    }
+
+    #[test]
+    fn parse_srt_rejects_invalid_documents() {
+        assert!(parse_srt_cues("").is_err());
+        assert!(parse_srt_cues("1\n00:00:00,000 --> 00:00:02,000\n").is_err());
+        assert!(parse_srt_cues("x\n00:00:00,000 --> 00:00:02,000\ntext").is_err());
+        assert!(parse_srt_cues("1\n00:00:05,000 --> 00:00:02,000\ntext").is_err());
+        assert!(parse_srt_cues("1\n00:00:00,000 --> 00:00:02,000\n   ").is_err());
+    }
+
+    #[test]
+    fn import_srt_applies_translation_and_skips_locked_segments() {
+        let mut p = Project::default();
+        p.segments = vec![
+            Segment::new(0.0, 2.0, "第一句".into(), "zh".into()),
+            Segment::new(2.0, 4.0, "第二句".into(), "zh".into()),
+        ];
+        p.segments[1].locked = true;
+        let (imported, skipped) = import_translated_srt(&mut p, SRT).expect("import srt");
+        assert_eq!((imported, skipped), (1, 1));
+        assert_eq!(p.segments[0].translation, "Xin chào\ntiếp theo");
+        assert!(p.segments[1].translation.is_empty());
+
+        let mut shifted = Project::default();
+        shifted.segments = vec![Segment::new(0.5, 2.0, "第一句".into(), "zh".into())];
+        assert!(import_translated_srt(&mut shifted, SRT).is_err());
+    }
+
+    #[test]
+    fn preview_subtitle_prefers_new_text_then_original_fallback() {
+        let mut p = Project::default();
+        p.segments = vec![Segment::new(0.0, 2.0, "Gốc".into(), "zh".into())];
+        // No translation yet: the recognized text is shown so the layer is visible.
+        assert_eq!(preview_subtitle_text(&p, 1.0, false), "Gốc");
+
+        p.segments[0].translation = "Dịch".into();
+        assert_eq!(preview_subtitle_text(&p, 1.0, false), "Dịch");
+        assert_eq!(preview_subtitle_text(&p, 1.0, true), "Dịch");
+        assert_eq!(preview_subtitle_text(&p, 3.0, true), "");
+    }
+}

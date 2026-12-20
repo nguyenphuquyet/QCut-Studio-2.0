@@ -873,3 +873,38 @@ pub fn recognize(
     let _ = monitor.join();
     result
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn language_mapping_covers_supported_languages() {
+        for lang in ["zh", "ja", "en", "ko", "vi", "fr", "de", "es"] {
+            let (rec, dict) = language_models(lang).unwrap_or_else(|| panic!("missing {lang}"));
+            assert!(rec.ends_with(".onnx"));
+            assert!(dict.ends_with(".txt"));
+        }
+        assert!(language_models("xx").is_none());
+    }
+
+    #[test]
+    fn device_mode_parsing() {
+        assert_eq!(device_mode(""), OcrDeviceMode::Cpu);
+        assert_eq!(device_mode(" CPU "), OcrDeviceMode::Cpu);
+        assert_eq!(device_mode("auto"), OcrDeviceMode::Auto);
+        assert_eq!(device_mode("cuda"), OcrDeviceMode::Gpu);
+        assert_eq!(device_mode("CoreML"), OcrDeviceMode::Gpu);
+    }
+
+    #[test]
+    fn ort_library_name_matches_platform() {
+        if cfg!(windows) {
+            assert_eq!(ort_library_name(), "onnxruntime.dll");
+        } else if cfg!(target_os = "macos") {
+            assert_eq!(ort_library_name(), "libonnxruntime.dylib");
+        } else {
+            assert_eq!(ort_library_name(), "libonnxruntime.so");
+        }
+    }
+}

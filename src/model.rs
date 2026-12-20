@@ -1676,3 +1676,205 @@ pub fn export_dir_default() -> String {
 pub fn json_pretty(v: &impl Serialize) -> String {
     serde_json::to_string_pretty(v).unwrap_or_default()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(text: &str) -> Segment {
+        Segment::new(0.0, 2.0, text.to_string(), "zh".into())
+    }
+
+    #[test]
+    fn srt_translated_falls_back_to_original_when_untranslated() {
+        let mut p = Project::default();
+        p.segments = vec![sample("你好")];
+        let text = srt(&p, "translated");
+        assert!(text.contains("00:00:00,000 --> 00:00:02,000"));
+        assert!(text.contains("你好"), "SRT translated must not be empty: {text}");
+    }
+
+    #[test]
+    fn srt_translated_prefers_subtitle_then_translation() {
+        let mut p = Project::default();
+        let mut s = sample("你好");
+        s.translation = "Xin chào".into();
+        p.segments = vec![s.clone()];
+        assert!(srt(&p, "translated").contains("Xin chào"));
+
+        s.subtitle = "Xin chào (phụ đề)".into();
+        p.segments = vec![s];
+        assert!(srt(&p, "translated").contains("Xin chào (phụ đề)"));
+    }
+
+    #[test]
+    fn srt_bilingual_hides_empty_translation() {
+        let mut p = Project::default();
+        p.segments = vec![sample("你好")];
+        let text = srt(&p, "bilingual");
+        assert!(text.contains("你好"));
+        assert!(!text.contains("你好\n\n"), "no empty trailing line: {text}");
+
+        p.segments[0].translation = "Xin chào".into();
+        let text = srt(&p, "bilingual");
+        assert!(text.contains("你好\nXin chào"));
+    }
+
+    #[test]
+    fn srt_numbers_sorted_cues() {
+        let mut p = Project::default();
+        let mut later = sample("câu sau");
+        later.start = 5.0;
+        later.end = 6.0;
+        let mut earlier = sample("câu trước");
+        earlier.start = 1.0;
+        earlier.end = 2.0;
+        p.segments = vec![later, earlier];
+        let text = srt(&p, "original");
+        let first = text.find("câu trước").unwrap_or(usize::MAX);
+        let second = text.find("câu sau").unwrap_or(usize::MAX);
+        assert!(first < second);
+        assert!(text.starts_with("1\n00:00:01,000 --> 00:00:02,000"));
+    }
+
+    #[test]
+    fn speech_text_priority() {
+        let mut s = sample("gốc");
+        assert_eq!(speech_text(&s), "gốc");
+        s.translation = "dịch".into();
+        assert_eq!(speech_text(&s), "dịch");
+        s.subtitle = "phụ đề".into();
+        assert_eq!(speech_text(&s), "phụ đề");
+        s.tts_text = "tts".into();
+        assert_eq!(speech_text(&s), "tts");
+    }
+
+    #[test]
+    fn edit_segment_text_propagates_shared_values() {
+        let mut s = sample("gốc");
+        s.translation = "dịch".into();
+        s.subtitle = "dịch".into();
+        s.tts_text = "dịch".into();
+        assert!(edit_segment_text(
+            &mut s,
+            SegmentChanges {
+                translation: Some("dịch mới".into()),
+                ..Default::default()
+            }
+        ));
+        assert_eq!(s.translation, "dịch mới");
+        assert_eq!(s.subtitle, "dịch mới");
+        assert_eq!(s.tts_text, "dịch mới");
+        assert!(!edit_segment_text(
+            &mut s,
+            SegmentChanges {
+                translation: Some("dịch mới".into()),
+                ..Default::default()
+            }
+        ));
+    }
+
+    #[test]
+    fn speech_window_respects_next_segment_and_media_end() {
+        let mut p = Project::default();
+        let mut first = sample("một");
+        first.start = 1.0;
+        first.end = 2.0;
+        let mut second = sample("hai");
+        second.start = 3.0;
+        second.end = 4.0;
+        p.segments = vec![first.clone(), second];
+        p.media = Some(Media {
+            file: "ref-x.mp4".into(),
+            name: "x.mp4".into(),
+            duration: 2.5,
+            width: 640.0,
+            height: 360.0,
+            fps: 25.0,
+            codec: "h264".into(),
+            has_audio: true,
+            thumbnail: String::new(),
+            waveform: Vec::new(),
+        });
+        let window = speech_window(&p, &first);
+        assert!(window.start >= 1.0);
+        assert!(window.end <= 2.5);
+        assert!(window.duration > 0.0);
+        assert!(window.duration <= 1.5 + 1e-9);
+    }
+
+    #[test]
+    fn audio_timeline_strict_rejects_missing_tts() {
+        let mut p = Project::default();
+        p.segments = vec![sample("một")];
+        assert!(audio_timeline(&p, true).is_err());
+        assert!(audio_timeline(&p, false).unwrap_or_default().is_empty());
+    }
+
+    #[test]
+    fn project_json_roundtrip_keeps_segments_and_layers() {
+        let mut p = create_project("Kiểm tra");
+        p.segments = vec![sample("你好")];
+        p.segments[0].translation = "Xin chào".into();
+        let raw = serde_json::to_string(&p).unwrap();
+        let back: Project = serde_json::from_str(&raw).unwrap();
+        assert_eq!(back.name, "Kiểm tra");
+        assert_eq!(back.segments.len(), 1);
+        assert_eq!(back.segments[0].translation, "Xin chào");
+        assert_eq!(back.layers.len(), 3);
+    }
+
+    #[test]
+    fn whisper_model_id_normalizes_paths() {
+        assert_eq!(whisper_model_id("tiny"), "tiny");
+        assert_eq!(whisper_model_id("ggml-base.bin"), "base");
+        assert_eq!(whisper_model_id("models/faster-whisper-small"), "small");
+        assert_eq!(whisper_model_id("C:\\models\\ggml-tiny"), "tiny");
+        assert_eq!(whisper_model_id("unknown"), "");
+    }
+
+    #[test]
+    fn format_helpers() {
+        assert_eq!(format_time(65.5), "01:05.50");
+        assert_eq!(format_bytes(0.0), "0 MB");
+        assert_eq!(format_bytes(1024.0 * 1024.0), "1 MB");
+        assert_eq!(format_bytes(1024.0 * 1024.0 * 1024.0), "1.00 GB");
+    }
+
+    #[test]
+    fn wrap_text_wraps_long_lines() {
+        let layer = Layer {
+            width: 100.0,
+            font_size: 20.0,
+            padding: 0.0,
+            ..Default::default()
+        };
+        let lines = wrap_text("hello world hello world", &layer);
+        assert!(lines.len() > 1, "expected multiple lines: {lines:?}");
+        assert_eq!(wrap_text("", &layer), vec![String::new()]);
+    }
+
+    #[test]
+    fn xml_escape_covers_special_characters() {
+        assert_eq!(
+            xml_escape("<a & \"b\">"),
+            "&lt;a &amp; &quot;b&quot;&gt;"
+        );
+    }
+
+    #[test]
+    fn subtitle_background_migration_only_touches_old_layers() {
+        let mut p = create_project("migrate");
+        for l in &mut p.layers {
+            if l.kind == "subtitle" {
+                l.background = "#101827".into();
+                l.background_opacity = 0.9;
+                l.radius = 8.0;
+            }
+        }
+        p.migrate_subtitle_backgrounds();
+        let sub = p.layers.iter().find(|l| l.kind == "subtitle").unwrap();
+        assert_eq!(sub.background_opacity, 0.0);
+        assert_eq!(sub.radius, 0.0);
+    }
+}

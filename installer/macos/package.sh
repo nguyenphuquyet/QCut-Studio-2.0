@@ -102,12 +102,25 @@ cat > "${APP}/Contents/Info.plist" <<EOF
 EOF
 printf 'APPL????' > "${APP}/Contents/PkgInfo"
 
-# App icon (.icns) generated from the shared PNG logo.
+# App icon (.icns) generated from the shared PNG logo. The source artwork is
+# square/full-bleed, so compose it into the standard macOS icon grid (rounded
+# square with transparent margins); otherwise the Dock icon looks oversized
+# next to native apps.
+ICON_SOURCE="${WORK}/icon-source-1024.png"
+if command -v swift >/dev/null 2>&1; then
+  if ! swift installer/macos/make_icon.swift "public/logo.png" "${ICON_SOURCE}"; then
+    echo "Cảnh báo: không tạo được icon macOS cách điệu, dùng logo gốc" >&2
+    cp "public/logo.png" "${ICON_SOURCE}"
+  fi
+else
+  echo "Cảnh báo: không có swift, dùng logo gốc cho icon macOS" >&2
+  cp "public/logo.png" "${ICON_SOURCE}"
+fi
 mkdir -p "${ICONSET}"
 for sz in 16 32 128 256 512; do
-  sips -z "${sz}" "${sz}" "public/logo.png" --out "${ICONSET}/icon_${sz}x${sz}.png" >/dev/null
+  sips -z "${sz}" "${sz}" "${ICON_SOURCE}" --out "${ICONSET}/icon_${sz}x${sz}.png" >/dev/null
   dbl=$((sz * 2))
-  sips -z "${dbl}" "${dbl}" "public/logo.png" --out "${ICONSET}/icon_${sz}x${sz}@2x.png" >/dev/null
+  sips -z "${dbl}" "${dbl}" "${ICON_SOURCE}" --out "${ICONSET}/icon_${sz}x${sz}@2x.png" >/dev/null
 done
 iconutil -c icns "${ICONSET}" -o "${APP}/Contents/Resources/AppIcon.icns"
 
@@ -119,6 +132,15 @@ if ! codesign --force --deep --sign - "${APP}"; then
   codesign --force --sign - "${APP}"
 fi
 codesign --verify --deep --strict "${APP}" || echo "Cảnh báo: xác minh chữ ký ad-hoc thất bại"
+
+# ---------- Headless functional self-test on the assembled .app ----------
+SELFTEST_REPORT="${WORK}/selftest-app.json"
+if ! STUDIO_DATA_DIR="${WORK}/selftest-data" PYTHONDONTWRITEBYTECODE=1 "${APP}/Contents/MacOS/qcut-studio" --self-test "${SELFTEST_REPORT}"; then
+  echo "Self-test trên QCut Studio.app thất bại" >&2
+  cat "${SELFTEST_REPORT}" 2>/dev/null || true
+  exit 1
+fi
+cat "${SELFTEST_REPORT}"
 
 # ---------- Portable zip (contains QCut Studio.app) ----------
 rm -f "${ZIP}"

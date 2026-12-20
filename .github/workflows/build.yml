@@ -34,8 +34,59 @@ env:
   PYTHON_STANDALONE_VERSION: "3.12.16"
 
 jobs:
+  # Unit/integration tests must pass on every platform before any build job runs.
+  test:
+    name: Test ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            name: Windows x64
+          - runner: ubuntu-latest
+            name: Linux x64
+            linux: true
+          - runner: macos-latest
+            name: macOS arm64
+          - runner: macos-15-intel
+            name: macOS x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: matrix.linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libasound2-dev \
+            libgl1-mesa-dev libegl1-mesa-dev \
+            libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libfontconfig1-dev libfreetype6-dev
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          prefix-key: v1-rust-test
+          cache-targets: false
+
+      - name: Run Rust tests
+        run: cargo test --locked --verbose
+
   windows:
     name: Windows x64 (MSI + portable)
+    needs: test
     runs-on: windows-latest
     timeout-minutes: 90
 
@@ -245,6 +296,20 @@ jobs:
           if (-not (Test-Path $zip)) { throw "Không tạo được $zip" }
           "zip=dist/$name-portable.zip" >> $env:GITHUB_OUTPUT
 
+      - name: Functional self-test (bundled tools)
+        shell: pwsh
+        run: |
+          $exe = "dist\QCut-Studio\qcut-studio.exe"
+          if (-not (Test-Path $exe)) { throw "Không thấy $exe" }
+          $report = ".tmp\selftest-win.json"
+          New-Item -ItemType Directory -Force -Path ".tmp" | Out-Null
+          $env:STUDIO_DATA_DIR = (Join-Path (Get-Location) ".tmp\selftest-data")
+          $env:PYTHONDONTWRITEBYTECODE = "1"
+          $proc = Start-Process -FilePath $exe -ArgumentList "--self-test", $report -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report -Raw | Write-Host }
+          if ($proc.ExitCode -ne 0) { throw "Self-test trên Windows thất bại (mã $($proc.ExitCode))" }
+          Write-Host "Self-test Windows: PASS"
+
       - name: Build Windows MSI installer
         shell: pwsh
         run: |
@@ -296,6 +361,7 @@ jobs:
 
   linux:
     name: Linux x64 (single archive)
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -435,6 +501,11 @@ jobs:
           find "$PY_ROOT" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
           PYTHONDONTWRITEBYTECODE=1 "$PY_BIN" -c "import faster_whisper, ctranslate2; print('bundled python ok')"
           du -sh "$PY_ROOT"
+          # Headless functional self-test on the staged package (bundled tools):
+          # DB/project, SRT, FFmpeg encode+probe, Piper TTS, Python whisper,
+          # ONNX Runtime + RapidOCR, SVG raster and a full MP4 export.
+          STUDIO_DATA_DIR=".tmp/selftest-data" PYTHONDONTWRITEBYTECODE=1 "dist/${NAME}/qcut-studio" --self-test ".tmp/selftest-linux.json"
+          cat ".tmp/selftest-linux.json"
           tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "archive=dist/${NAME}.tar.gz" >> "$GITHUB_OUTPUT"
@@ -449,7 +520,8 @@ jobs:
           retention-days: 14
 
   macos:
-    name: macOS ${{ matrix.arch }} (single archive)
+    name: macOS ${{ matrix.arch }} (DMG + PKG + archive)
+    needs: test
     strategy:
       fail-fast: false
       matrix:

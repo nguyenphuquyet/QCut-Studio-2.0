@@ -144,6 +144,9 @@ Workflow `.github/workflows/build.yml` tự động build đa nền tảng:
 | macOS arm64 | `macos-latest` | `QCut Studio.app` đóng gói trong 4 định dạng: `QCut-Studio-<version>-macos-arm64.dmg` (kéo thả vào Applications), bộ cài `QCut-Studio-<version>-macos-arm64.pkg`, bộ gỡ cài đặt `QCut-Studio-<version>-macos-arm64-uninstall.pkg` và bản portable `QCut-Studio-<version>-macos-arm64.zip`; bên trong gồm nhị phân + `libonnxruntime.dylib` (trong `Contents/MacOS`) và `assets/`, `public/`, `licenses/`, `tools/` (Piper wrapper + `piper-tts`, model Piper/RapidOCR, FFmpeg/FFprobe, `python/` gồm python-build-standalone + faster-whisper, `whisper/whisper_worker.py`) trong `Contents/Resources`; ONNX Runtime 1.23.2 chính thức cho macOS arm64 |
 | macOS x86_64 (Intel) | `macos-15-intel` | Cùng 4 định dạng như bản macOS arm64 (`QCut-Studio-<version>-macos-x86_64.dmg/.pkg/-uninstall.pkg/.zip`), dùng `libonnxruntime.dylib`, FFmpeg/FFprobe `darwin-x64`, Python `x86_64-apple-darwin`, `onnxruntime==1.23.2` và `piper-tts==1.9.2` cho macOS x86_64; ONNX Runtime 1.23.2 là bản chính thức cuối cùng còn hỗ trợ macOS x86_64 |
 
+- **Test trước khi build (bắt buộc):** job `test` chạy `cargo test --locked` trên **Windows x64, Linux x64, macOS arm64 và macOS x86_64**; cả 3 job build đều có `needs: test`, nên build/gói cài/GitHub Release chỉ chạy khi toàn bộ test pass trên cả 4 môi trường.
+- **Self-test chức năng trên gói thật:** sau khi stage `tools/` (FFmpeg, Piper + `piper-tts`, Python + faster-whisper, ONNX Runtime + RapidOCR, model giọng), CI chạy `qcut-studio --self-test` trên chính gói staged của từng nền tảng (macOS chạy trên `QCut Studio.app` đã ký, trước khi tạo DMG/PKG/ZIP). Self-test không mở cửa sổ, kiểm tra: database/project (lưu, nhân bản, xóa, version, settings + mã hóa API key), xuất SRT (gốc/dịch fallback/song ngữ), FFmpeg encode + FFprobe, Piper TTS tổng hợp giọng tiếng Việt thật, Python + faster-whisper + protocol worker Whisper, ONNX Runtime + model RapidOCR + chạy OCR thật, raster SVG font, và **render xuất MP4 đầy đủ** (burn-in phụ đề + audio). Chỉ khi tất cả check pass thì artifact mới được tạo/upload.
+- Có thể chạy lại self-test thủ công trên bản đã cài: `qcut-studio --self-test report.json` (Windows: `Start-Process .\qcut-studio.exe -ArgumentList '--self-test','report.json' -Wait -PassThru`; macOS: `"/Applications/QCut Studio.app/Contents/MacOS/qcut-studio" --self-test report.json`).
 - Mọi lần push/PR hoặc chạy tay đều upload artifact build.
 - Khi push tag dạng `v*`, job `release` tạo GitHub Release và đính kèm toàn bộ gói của các nền tảng.
 - Không còn bước cài LLVM/CMake/clang-cl hay đóng gói `whisper.dll`/`ggml*.dll`/model VAD Silero. Model Whisper (faster-whisper) được tải trong ứng dụng vào `<data_dir>/models/faster-whisper/`.
@@ -151,7 +154,7 @@ Workflow `.github/workflows/build.yml` tự động build đa nền tảng:
 
 ### Gói cài đặt & gỡ cài đặt macOS
 
-Script `installer/macos/package.sh` (chạy trong CI trên runner macOS) dựng `QCut Studio.app`, sinh icon `.icns` từ `public/logo.png`, ký ad-hoc (`codesign --sign -`) và tạo:
+Script `installer/macos/package.sh` (chạy trong CI trên runner macOS) dựng `QCut Studio.app`, sinh icon `.icns` từ `public/logo.png` theo đúng lưới icon macOS (`installer/macos/make_icon.swift`: bo góc + lề trong suốt chuẩn 824/1024 nên icon Dock không bị to hơn app khác), ký ad-hoc (`codesign --sign -`) và tạo:
 
 - **DMG**: `QCut-Studio-<version>-macos-<arch>.dmg` chứa `QCut Studio.app` + lối tắt `Applications` (kéo thả để cài).
 - **PKG cài đặt**: `QCut-Studio-<version>-macos-<arch>.pkg` — cài `QCut Studio.app` vào `/Applications`, script `postinstall` xóa cờ quarantine để ứng dụng mở được ngay.

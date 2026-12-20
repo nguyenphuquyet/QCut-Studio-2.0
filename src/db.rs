@@ -932,6 +932,150 @@ impl Db {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    struct TempRoot(PathBuf);
+    impl TempRoot {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("qcut-db-{}-{}", tag, new_id()));
+            fs::create_dir_all(&dir).expect("create temp dir");
+            Self(dir)
+        }
+        fn path(&self) -> PathBuf {
+            self.0.clone()
+        }
+    }
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn open(tag: &str) -> (TempRoot, Arc<Db>) {
+        let root = TempRoot::new(tag);
+        let db = Db::open(root.path()).expect("open db");
+        (root, db)
+    }
+
+    #[test]
+    fn project_lifecycle_and_conflicts() {
+        let (_root, db) = open("lifecycle");
+        let p = db.insert_project("Demo").unwrap();
+        assert_eq!(p.revision, 0);
+
+        let mut next = p.clone();
+        next.segments.push(Segment::new(
+            0.0,
+            2.0,
+            "你好".into(),
+            "zh".into(),
+        ));
+        let saved = db.save_project(next, Some(p.revision)).unwrap();
+        assert_eq!(saved.revision, 1);
+        assert_eq!(db.get_project(&p.id).unwrap().segments.len(), 1);
+
+        let stale = db.save_project(saved.clone(), Some(0)).unwrap_err();
+        assert!(stale.contains("CONFLICT"), "{stale}");
+
+        let dup = db.duplicate_project(&p.id).unwrap();
+        assert!(dup.name.contains("bản sao"));
+        assert_eq!(db.list_projects().unwrap().len(), 2);
+        assert_eq!(db.project_summaries().unwrap().len(), 2);
+        db.delete_project(&dup.id).unwrap();
+        assert_eq!(db.list_projects().unwrap().len(), 1);
+        assert!(db.insert_project("   ").is_err());
+    }
+
+    #[test]
+    fn settings_encrypt_key_and_validate_export_dir() {
+        let (root, db) = open("settings");
+        let mut s = db.get_settings(false).unwrap();
+        s.export_dir = root.path().join("exports").to_string_lossy().to_string();
+        s.api_key = Some("selftest-secret".into());
+        s.provider = "openai".into();
+        db.save_settings(s).unwrap();
+
+        let public = db.get_settings(false).unwrap();
+        assert!(public.has_api_key);
+        assert!(public.api_key.is_none());
+        let secret = db.get_settings(true).unwrap();
+        assert_eq!(secret.api_key.as_deref(), Some("selftest-secret"));
+        assert_eq!(secret.provider, "openai");
+
+        let mut bad = secret;
+        bad.export_dir = "relative/path".into();
+        assert!(db.save_settings(bad).is_err());
+    }
+
+    #[test]
+    fn assets_link_copy_and_validation() {
+        let (_root, db) = open("assets");
+        let source = db.root.join("source.mp4");
+        fs::write(&source, b"fake-media").unwrap();
+
+        let (ref_file, name) = db
+            .link_asset(&source.to_string_lossy())
+            .expect("link asset");
+        assert!(ref_file.starts_with("ref-"));
+        assert_eq!(name, "source.mp4");
+        assert_eq!(db.asset(&ref_file).unwrap(), fs::canonicalize(&source).unwrap());
+
+        let (copy_file, original) = db.copy_media_file(&source, "clip.mp4").unwrap();
+        assert_eq!(original, "clip.mp4");
+        assert!(db.asset(&copy_file).unwrap().is_file());
+
+        assert!(db.asset("../evil.mp4").is_err());
+        assert!(db.link_asset("relative.mp4").is_err());
+        assert!(db.copy_media_file(&source.with_extension("txt"), "x.txt").is_err());
+    }
+
+    #[test]
+    fn versions_presets_and_restore() {
+        let (_root, db) = open("versions");
+        let p = db.insert_project("Versions").unwrap();
+        db.snapshot(&p, "Trước thử nghiệm").unwrap();
+        let versions = db.list_versions(&p.id).unwrap();
+        assert_eq!(versions.len(), 1);
+        let mut changed = p.clone();
+        changed.name = "Đã đổi".into();
+        db.save_project(changed, None).unwrap();
+        let restored = db.restore_version(&p.id, &versions[0].id).unwrap();
+        assert_eq!(restored.name, "Versions");
+
+        let preset = db.add_preset(&p.id, "Preset 1").unwrap();
+        assert_eq!(db.list_presets().unwrap().len(), 1);
+        db.delete_preset(&preset).unwrap();
+        assert!(db.list_presets().unwrap().is_empty());
+        assert!(db.add_preset(&p.id, "  ").is_err());
+    }
+
+    #[test]
+    fn jobs_enqueue_claim_cancel_and_retry_rules() {
+        let (_root, db) = open("jobs");
+        let p = db.insert_project("Jobs").unwrap();
+        let job_id = db.enqueue(&p.id, "recognition", json!({})).unwrap();
+        assert!(db.enqueue(&p.id, "recognition", json!({})).is_err());
+
+        let jobs = db.get_jobs(Some(&p.id)).unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].status, "queued");
+
+        let claimed = db.claim_next_job().unwrap().expect("claim job");
+        assert_eq!(claimed.id, job_id);
+        assert!(db.is_cancelled(&job_id) == false);
+        db.cancel_job(&job_id).unwrap();
+        assert!(db.is_cancelled(&job_id));
+
+        let retried = db.retry_job(&job_id).unwrap();
+        assert_ne!(retried, job_id);
+        db.cancel_job(&retried).unwrap();
+        assert_eq!(db.fail_interrupted_jobs().unwrap(), 0);
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct JobPatch {
     pub status: Option<String>,

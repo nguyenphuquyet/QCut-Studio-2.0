@@ -518,3 +518,52 @@ pub fn synchronize_speech(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tempo_filter_builds_valid_ffmpeg_chain() {
+        assert_eq!(tempo_filter(1.0), "atempo=1");
+        assert_eq!(tempo_filter(0.5), "atempo=0.5");
+        assert_eq!(tempo_filter(3.0), "atempo=2,atempo=1.5");
+        assert_eq!(tempo_filter(4.0), "atempo=2,atempo=2");
+        // FFmpeg atempo rejects values below 0.5 in a single step.
+        assert_eq!(tempo_filter(0.1), "atempo=0.5");
+    }
+
+    #[test]
+    fn effective_voice_priority() {
+        let settings = Settings {
+            piper_model: "global.onnx".into(),
+            ..Default::default()
+        };
+        let mut project = Project::default();
+        project.dubbing_voice = "project.onnx".into();
+        let mut segment = Segment::default();
+
+        assert_eq!(effective_voice(&settings, &project, &segment), "project.onnx");
+        segment.voice = "segment.onnx".into();
+        assert_eq!(effective_voice(&settings, &project, &segment), "segment.onnx");
+        project.dubbing_voice.clear();
+        assert_eq!(effective_voice(&settings, &project, &segment), "segment.onnx");
+        segment.voice.clear();
+        assert_eq!(effective_voice(&settings, &project, &segment), "global.onnx");
+    }
+
+    #[test]
+    fn speech_padding_json_shape() {
+        let padding = SpeechPadding {
+            start_sample: 480,
+            end_sample: 24000,
+            duration: 0.49,
+            removed_leading: 0.01,
+            removed_trailing: 0.02,
+        };
+        let value = padding.to_json();
+        assert_eq!(value["startSample"], 480);
+        assert_eq!(value["endSample"], 24000);
+        assert_eq!(value["removedLeading"], 0.01);
+    }
+}
