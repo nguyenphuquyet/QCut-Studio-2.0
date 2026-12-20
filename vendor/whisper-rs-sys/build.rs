@@ -524,11 +524,40 @@ fn get_cpp_link_stdlib(target: &str) -> Option<&'static str> {
 }
 
 fn add_link_search_path(dir: &std::path::Path) -> std::io::Result<()> {
-    if dir.is_dir() {
-        println!("cargo:rustc-link-search={}", dir.display());
-        for entry in std::fs::read_dir(dir)? {
-            add_link_search_path(&entry?.path())?;
+    if !dir.is_dir() {
+        return Ok(());
+    }
+
+    // Only emit directories that actually contain linkable artifacts. With
+    // GGML_CPU_ALL_VARIANTS the CMake build tree has hundreds of nested
+    // CMakeFiles/objects directories; exposing all of them as plain `-L`
+    // paths makes rustc add them to PATH on Windows during proc-macro
+    // expansion, overflowing the 32767-char environment limit and causing
+    // spurious E0463 "can't find crate" errors. Emitting `native=` also keeps
+    // these paths out of PATH on modern rustc.
+    let mut has_linkable = false;
+    let mut subdirs = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            subdirs.push(path);
+        } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            let lower = name.to_ascii_lowercase();
+            if lower.ends_with(".lib")
+                || lower.ends_with(".a")
+                || lower.ends_with(".dll")
+                || lower.ends_with(".dylib")
+                || lower.contains(".so")
+            {
+                has_linkable = true;
+            }
         }
+    }
+    if has_linkable {
+        println!("cargo:rustc-link-search=native={}", dir.display());
+    }
+    for sub in subdirs {
+        add_link_search_path(&sub)?;
     }
     Ok(())
 }
