@@ -21,6 +21,7 @@ use crate::library;
 use crate::model::*;
 use crate::process::{self, PiperVoice, resolve_tools};
 use crate::translation;
+use crate::update;
 use crate::whisper_download;
 
 mod studio_extra;
@@ -253,6 +254,8 @@ pub struct App {
     show_warnings: bool,
     /// Show the original-language subtitle when no new subtitle is active.
     show_original_subtitle: bool,
+    /// Background update checker state shared with its worker thread.
+    update_state: Arc<Mutex<update::UpdateState>>,
 }
 
 // ---------- shared UI helpers ----------
@@ -653,6 +656,7 @@ fn merge_project_three_way(base: &Project, local: &Project, remote: &Project) ->
     merge_field!(translation_prompt_preset);
     merge_field!(translation_custom_prompt);
     merge_field!(translation_context_notes);
+    merge_field!(translation_reasoning_level);
     merged.id = remote.id.clone();
     merged.revision = remote.revision;
     merged.updated = remote.updated.clone();
@@ -807,6 +811,7 @@ impl App {
         let api_key_input = settings.api_key.clone().unwrap_or_default();
         let video_ffmpeg = resolve_tools(settings.clone(), &db.root).ffmpeg;
         let audio_ffmpeg = video_ffmpeg.clone();
+        let update_state = Arc::new(Mutex::new(update::UpdateState::default()));
         let mut app = Self {
             db,
             settings,
@@ -894,9 +899,26 @@ impl App {
             timeline_h: 260.0,
             show_warnings: false,
             show_original_subtitle: false,
+            update_state: update_state.clone(),
         };
         app.refresh_projects();
+        if app.settings.update_check_on_startup && !app.settings.update_url.trim().is_empty() {
+            update::spawn_check(
+                app.settings.update_url.clone(),
+                update_state,
+                Some(cc.egui_ctx.clone()),
+            );
+        }
         app
+    }
+
+    fn start_update_check(&mut self, ctx: &Context) {
+        let url = self.settings.update_url.trim().to_string();
+        if url.is_empty() {
+            self.toast_err("Chưa cấu hình URL kiểm tra cập nhật");
+            return;
+        }
+        update::spawn_check(url, self.update_state.clone(), Some(ctx.clone()));
     }
 
     fn toast(&mut self, msg: impl Into<String>) {
@@ -1226,6 +1248,16 @@ impl App {
             if self.model_status_busy() {
                 ctx.request_repaint_after(Duration::from_millis(300));
             }
+        }
+
+        // Update checker / downloader progress.
+        let update_busy = self
+            .update_state
+            .lock()
+            .map(|s| s.busy())
+            .unwrap_or(false);
+        if update_busy {
+            ctx.request_repaint_after(Duration::from_millis(150));
         }
     }
 
@@ -2750,6 +2782,31 @@ impl App {
                     .collect();
                 combo_pairs(ui, "target_lang", &mut p.target, &opts);
             });
+            if self.settings.reasoning_levels_enabled && !self.settings.reasoning_levels.is_empty()
+            {
+                field(ui, "Mức suy nghĩ", |ui| {
+                    let mut opts: Vec<(String, String)> = vec![(
+                        String::new(),
+                        "Mặc định (không gửi reasoning)".to_string(),
+                    )];
+                    for r in &self.settings.reasoning_levels {
+                        let level = r.level.trim();
+                        let api = r.api_value.trim();
+                        let label = if api.is_empty() {
+                            level.to_string()
+                        } else {
+                            format!("{} (API: {})", level, api)
+                        };
+                        opts.push((r.level.clone(), label));
+                    }
+                    combo_owned(
+                        ui,
+                        "translation_reasoning_level",
+                        &mut p.translation_reasoning_level,
+                        &opts,
+                    );
+                });
+            }
             if soft_button(ui, "Cài đặt AI / provider...") {
                 self.open_settings(Some(SettingsTab::Providers));
             }
@@ -2880,7 +2937,16 @@ impl App {
 
             let prompt_text = project_translation_prompt(p);
             let prompt_chars = prompt_text.chars().count();
+            let prompt_tokens = translation::estimate_tokens(&prompt_text);
             let notes_chars = p.translation_context_notes.chars().count();
+            let input_limit = translation::input_token_limit(&self.settings);
+            let output_limit = translation::output_token_limit(&self.settings);
+            let memory: Option<TranslationContext> = job.as_ref().and_then(|j| {
+                j.payload
+                    .get("contextMemory")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+            });
             ui.add_space(6.0);
             Frame::new()
                 .fill(theme::panel2())
@@ -2909,15 +2975,71 @@ impl App {
                             .wrap(),
                         );
                     });
+                    let over_input = prompt_tokens > input_limit;
                     note(
                         ui,
                         &format!(
-                            "{} đoạn nguồn · prompt {} ký tự · ghi chú {} ký tự",
-                            total, prompt_chars, notes_chars
+                            "{} đoạn nguồn · prompt {} ký tự (~{} token) · ghi chú {} ký tự",
+                            total, prompt_chars, prompt_tokens, notes_chars
+                        ),
+                        if over_input {
+                            theme::warn()
+                        } else {
+                            theme::muted()
+                        },
+                        11.5,
+                    );
+                    note(
+                        ui,
+                        &format!(
+                            "Giới hạn: vào ~{} token / ra ~{} token · Tự động nén ngữ cảnh: {}",
+                            input_limit,
+                            output_limit,
+                            if self.settings.translation_auto_compress {
+                                "Bật"
+                            } else {
+                                "Tắt"
+                            }
                         ),
                         theme::muted(),
                         11.5,
                     );
+                    if over_input {
+                        note(
+                            ui,
+                            "Ngữ cảnh hiện tại vượt giới hạn đầu vào — khi dịch sẽ tự động nén bộ nhớ ngữ cảnh, cắt ghi chú và chia nhỏ lô.",
+                            theme::warn(),
+                            11.5,
+                        );
+                    }
+                    if let Some(mem) = &memory {
+                        if mem.compressions > 0
+                            || !mem.summary.trim().is_empty()
+                            || !mem.recent.is_empty()
+                        {
+                            ui.add_space(3.0);
+                            note(
+                                ui,
+                                &format!(
+                                    "Bộ nhớ ngữ cảnh: đã nén {} lần · ngữ cảnh ~{} token · lượt gần nhất vào ~{} / ra ~{} token · {} câu gần đây",
+                                    mem.compressions,
+                                    mem.context_tokens,
+                                    mem.input_tokens,
+                                    mem.output_tokens,
+                                    mem.recent.len()
+                                ),
+                                theme::ok(),
+                                11.5,
+                            );
+                            if !mem.summary.trim().is_empty() {
+                                let mut s = mem.summary.trim().to_string();
+                                if s.chars().count() > 360 {
+                                    s = s.chars().take(360).collect::<String>() + "…";
+                                }
+                                note(ui, &format!("Tóm tắt: {}", s), theme::text(), 11.5);
+                            }
+                        }
+                    }
                     ui.add_space(4.0);
                     let win_w = ui.available_width().max(80.0);
                     let inner_w = (win_w - 22.0).max(60.0);
@@ -3010,7 +3132,7 @@ impl App {
                 });
             note(
                 ui,
-                "Toàn bộ ngữ cảnh AI nhận được cho mỗi lượt dịch: prompt thể loại + ghi chú + nội dung câu gốc.",
+                "Toàn bộ ngữ cảnh AI nhận được cho mỗi lượt dịch: prompt thể loại + ghi chú + bộ nhớ các câu đã dịch + nội dung câu gốc.",
                 theme::muted(),
                 11.5,
             );
@@ -3624,6 +3746,7 @@ impl eframe::App for App {
             self.settings_window(&ctx);
             self.post_frame();
         }
+        self.update_modal(&ctx);
         self.show_toast(&ctx);
         ui_shell::window_chrome(&ctx);
         // TEMP-QA: per-frame UI time while dragging a preview layer.

@@ -422,6 +422,7 @@ pub struct Project {
     pub translation_prompt_preset: String,
     pub translation_custom_prompt: String,
     pub translation_context_notes: String,
+    pub translation_reasoning_level: String,
 }
 impl Default for Project {
     fn default() -> Self {
@@ -447,8 +448,30 @@ impl Default for Project {
             translation_prompt_preset: "school".into(),
             translation_custom_prompt: String::new(),
             translation_context_notes: String::new(),
+            translation_reasoning_level: String::new(),
         }
     }
+}
+
+/// Rolling translation memory persisted in a translation job payload. Older
+/// batches are compressed into `summary`; the newest source/translation pairs
+/// stay in `recent` so the model can keep names and pronouns consistent.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TranslationContextPair {
+    pub source: String,
+    pub translation: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TranslationContext {
+    pub summary: String,
+    pub recent: Vec<TranslationContextPair>,
+    pub compressions: u32,
+    pub input_tokens: u32,
+    pub output_tokens: u32,
+    pub context_tokens: u32,
 }
 
 impl Project {
@@ -1259,6 +1282,46 @@ pub const PROVIDER_PRESETS: [(&str, &str, &str); 4] = [
     ("ollama", "http://127.0.0.1:11434", "qwen3:8b"),
 ];
 
+pub const TRANSLATION_INPUT_MIN: f64 = 1024.0;
+pub const TRANSLATION_INPUT_MAX: f64 = 1_000_000.0;
+pub const TRANSLATION_OUTPUT_MIN: f64 = 128.0;
+pub const TRANSLATION_OUTPUT_MAX: f64 = 128_000.0;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReasoningLevel {
+    pub level: String,
+    pub api_value: String,
+}
+impl Default for ReasoningLevel {
+    fn default() -> Self {
+        Self {
+            level: "low".into(),
+            api_value: "low".into(),
+        }
+    }
+}
+
+pub const REASONING_LEVEL_OPTIONS: [(&str, &str); 7] = [
+    ("minimal", "minimal"),
+    ("low", "low"),
+    ("medium", "medium"),
+    ("high", "high"),
+    ("xhigh", "xhigh"),
+    ("max", "max"),
+    ("none", "none"),
+];
+
+pub fn default_reasoning_levels() -> Vec<ReasoningLevel> {
+    ["low", "medium", "high", "xhigh", "max"]
+        .iter()
+        .map(|v| ReasoningLevel {
+            level: (*v).into(),
+            api_value: (*v).into(),
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -1270,6 +1333,11 @@ pub struct Settings {
     pub providers: Vec<ProviderConfig>,
     pub batch_size: f64,
     pub temperature: f64,
+    pub translation_input_tokens: f64,
+    pub translation_output_tokens: f64,
+    pub translation_auto_compress: bool,
+    pub reasoning_levels_enabled: bool,
+    pub reasoning_levels: Vec<ReasoningLevel>,
     pub whisper_model: String,
     pub whisper_device: String,
     pub rapid_ocr_device: String,
@@ -1280,6 +1348,8 @@ pub struct Settings {
     pub ffmpeg: String,
     pub ffprobe: String,
     pub export_dir: String,
+    pub update_url: String,
+    pub update_check_on_startup: bool,
     pub has_api_key: bool,
 }
 impl Default for Settings {
@@ -1292,6 +1362,11 @@ impl Default for Settings {
             providers: Vec::new(),
             batch_size: 12.0,
             temperature: 0.2,
+            translation_input_tokens: 8192.0,
+            translation_output_tokens: 4096.0,
+            translation_auto_compress: true,
+            reasoning_levels_enabled: false,
+            reasoning_levels: default_reasoning_levels(),
             whisper_model: String::new(),
             whisper_device: "cpu".into(),
             rapid_ocr_device: "cpu".into(),
@@ -1302,6 +1377,8 @@ impl Default for Settings {
             ffmpeg: String::new(),
             ffprobe: String::new(),
             export_dir: String::new(),
+            update_url: crate::update::default_update_url(),
+            update_check_on_startup: true,
             has_api_key: false,
         }
     }

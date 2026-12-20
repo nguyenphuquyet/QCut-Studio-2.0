@@ -17,3 +17,6 @@ __pycache__/
 .env*
 *.log
 node_modules/
+.next/
+update-server/.data/
+update-server/*.tsbuildinfo

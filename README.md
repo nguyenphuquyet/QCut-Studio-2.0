@@ -8,6 +8,9 @@
 - Model faster-whisper chuẩn: `tiny`, `base`, `small`, `medium`, `large-v3-turbo` (tải trong ứng dụng, lưu tại `<data_dir>/models/faster-whisper/<id>/`)
 - Quét phụ đề cứng bằng **RapidOCR + ONNX Runtime** native, mặc định CPU-only, có thể chuyển sang GPU nếu có thư viện/phần cứng hỗ trợ
 - Dịch phụ đề bằng AI theo bộ 10 prompt thể loại + prompt tùy chỉnh, có cửa sổ ngữ cảnh
+- **Ngữ cảnh dịch AI thông minh:** tùy chỉnh giới hạn ngữ cảnh đầu vào/đầu ra trong Cài đặt, tự động nén bộ nhớ ngữ cảnh khi đầy, chia nhỏ lô theo ngân sách token và hiển thị mức sử dụng ngữ cảnh
+- **Reasoning levels:** bật/tắt và tùy biến danh sách mức suy nghĩ (Level + API value) trong Cài đặt; tab Dịch có dropdown chọn mức suy nghĩ gửi tới provider
+- **Kiểm tra cập nhật:** tự động kiểm tra máy chủ cập nhật khi khởi động, hiện hộp thoại căn giữa màn hình với nút Tải xuống / Cập nhật (tải, kiểm tra SHA-256 và mở bộ cài đặt)
 - Quản lý phân đoạn, phụ đề, lồng tiếng (Piper), nhạc nền, overlay
 - Thiết kế layer trên preview, timeline nhiều track
 - Xuất video hoàn chỉnh bằng FFmpeg
@@ -116,6 +119,15 @@ pwsh -NoProfile -File installer\build_msi.ps1 `
 Script tự sinh `AppFiles.wxs` từ cây `dist\QCut-Studio` (mỗi thư mục một component với GUID ổn định theo đường dẫn), tạo file RTF cho trang giấy phép từ `LICENSE`, rồi gọi `candle` + `light` (extension `WixUIExtension`). Bộ cài dùng `WixUI_InstallDir` với `WIXUI_INSTALLDIR=INSTALLDIR` để người dùng có thể đổi thư mục cài đặt.
 
 Bộ runtime tools (`tools/piper/`, `tools/models/`, `tools/whisper/`) được lưu trực tiếp trong repo và CI sao chép vào gói build; FFmpeg/FFprobe static được CI tải từ `eugeneware/ffmpeg-static` release `b6.1.1` vào `tools/ffmpeg/`. Python runtime được CI tải từ `astral-sh/python-build-standalone` (CPython 3.12, bản `install_only_stripped`) giải nén vào `tools/python/`, sau đó chạy `<python> -m pip install --no-cache-dir faster-whisper` (không cài `torch`) và tối ưu dung lượng trước khi đóng gói. ONNX Runtime là thư viện động chính thức của Microsoft (`v1.31.0`, bản CPU-only cho Windows/Linux/macOS arm64, có kiểm tra SHA256) được CI tải và đặt cạnh file thực thi; không còn liên kết tĩnh hay biên dịch ONNX Runtime từ mã nguồn.
+
+## Máy chủ cập nhật (Next.js + Vercel)
+
+Thư mục [`update-server/`](update-server/) chứa máy chủ Next.js để phát hành cập nhật:
+
+- `GET /api/latest` trả về phiên bản mới nhất, mô tả thay đổi, URL tải xuống, tên file, SHA-256 tùy chọn.
+- Trang `/admin` (đăng nhập bằng biến môi trường `ADMIN_USERNAME` / `ADMIN_PASSWORD`, không lưu mật khẩu trong mã nguồn) cho phép upload file cài đặt lên Vercel Blob hoặc dán URL tải xuống, rồi phát hành bản mới.
+
+Xem chi tiết cài đặt, biến môi trường và lệnh deploy tại [`update-server/README.md`](update-server/README.md). Trong ứng dụng, địa chỉ máy chủ kiểm tra cập nhật có thể đổi ở **Cài đặt → Giao diện → URL máy chủ cập nhật**, hoặc build với biến `QCUT_UPDATE_URL`.
 
 ## CI / GitHub Actions
 

@@ -892,6 +892,12 @@ fn translation_job(db: &Db, job: &Job, p_in: &Project) -> Result<(), String> {
         })
         .unwrap_or_default();
     let completed: HashSet<String> = completed_order.iter().cloned().collect();
+    let mut context_memory: TranslationContext = job
+        .payload
+        .get("contextMemory")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
     let selected: Vec<Segment> = p
         .segments
         .iter()
@@ -914,7 +920,15 @@ fn translation_job(db: &Db, job: &Job, p_in: &Project) -> Result<(), String> {
             break;
         }
         let check = || db.is_cancelled(&job.id);
-        let result = translation::translate(db, &p, &batch, &check)?;
+        let result = match translation::translate(db, &p, &batch, &mut context_memory, &check) {
+            Ok(r) => r,
+            Err(e) => {
+                job.payload["contextMemory"] =
+                    serde_json::to_value(&context_memory).unwrap_or(Value::Null);
+                let _ = db.set_job_payload(&job.id, &job.payload);
+                return Err(e);
+            }
+        };
         cancelled(db, &job.id)?;
         db.mutate_project(&p.id, |next| {
             for s in &mut next.segments {
@@ -942,13 +956,28 @@ fn translation_job(db: &Db, job: &Job, p_in: &Project) -> Result<(), String> {
             }
         }
         job.payload["completedIds"] = json!(completed_order);
+        job.payload["contextMemory"] =
+            serde_json::to_value(&context_memory).unwrap_or(Value::Null);
         db.set_job_payload(&job.id, &job.payload)?;
         p = db.get_project(&p.id)?;
+        let compression_note = if context_memory.compressions > 0 {
+            format!(
+                " · đã nén ngữ cảnh {} lần ({} token ngữ cảnh)",
+                context_memory.compressions, context_memory.context_tokens
+            )
+        } else {
+            String::new()
+        };
         update(
             db,
             &job.id,
             Some(((i + batch.len()) as f64 / total as f64) * 100.0),
-            format!("Đã dịch {}/{} câu", i + batch.len(), total),
+            format!(
+                "Đã dịch {}/{} câu{}",
+                i + batch.len(),
+                total,
+                compression_note
+            ),
         );
         i += batch_size;
     }

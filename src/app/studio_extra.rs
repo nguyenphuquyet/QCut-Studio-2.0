@@ -239,6 +239,37 @@ fn settings_note(ui: &mut Ui, text: &str) {
     note(ui, text, theme::muted(), 12.0);
 }
 
+/// Compact on/off switch used in settings cards.
+fn settings_toggle(ui: &mut Ui, on: &mut bool) -> bool {
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(38.0, 22.0), Sense::click());
+    let active = *on;
+    let bg = if active {
+        theme::primary()
+    } else {
+        theme::line_strong()
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(11), bg);
+    let radius = 8.0;
+    let cx = if active {
+        rect.right() - radius - 3.0
+    } else {
+        rect.left() + radius + 3.0
+    };
+    ui.painter().circle_filled(
+        Pos2::new(cx, rect.center().y),
+        radius,
+        Color32::WHITE,
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    resp.changed()
+}
+
 const SETTINGS_PROVIDER_OPTIONS: [(&str, &str); 4] = [
     ("openai", "OpenAI"),
     ("anthropic", "Anthropic"),
@@ -2444,6 +2475,455 @@ impl App {
                 }
             }
         });
+        ui.add_space(16.0);
+
+        let update_state = self
+            .update_state
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        let mut check_update = false;
+        let mut open_update_modal = false;
+        card(ui, "Cập nhật ứng dụng", |ui| {
+            settings_note(
+                ui,
+                &format!(
+                    "Phiên bản hiện tại: v{}. Ứng dụng kiểm tra máy chủ cập nhật khi khởi động và hiển thị thông báo ở giữa màn hình khi có bản mới.",
+                    crate::update::APP_VERSION
+                ),
+            );
+            ui.add_space(10.0);
+            settings_grid(ui, "settings_update_grid", |ui| {
+                settings_label(ui, "URL máy chủ cập nhật");
+                TextEdit::singleline(&mut self.settings.update_url)
+                    .desired_width(ui.available_width())
+                    .hint_text("https://.../api/latest")
+                    .show_ctx(ui);
+                ui.end_row();
+
+                settings_label(ui, "Tự động kiểm tra khi mở ứng dụng");
+                ui.horizontal(|ui| {
+                    settings_toggle(ui, &mut self.settings.update_check_on_startup);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(if self.settings.update_check_on_startup {
+                                "Bật"
+                            } else {
+                                "Tắt"
+                            })
+                            .size(12.5)
+                            .color(theme::text()),
+                        )
+                        .wrap(),
+                    );
+                });
+                ui.end_row();
+            });
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.add_enabled_ui(!update_state.busy(), |ui| {
+                    if icons::btn_small(
+                        ui,
+                        Some(Ic::RefreshCw),
+                        "Kiểm tra cập nhật",
+                        Btn::Soft,
+                    ) {
+                        check_update = true;
+                    }
+                });
+                if update_state.available().is_some() && !update_state.busy() {
+                    if icons::btn_small(ui, Some(Ic::Download), "Xem bản cập nhật", Btn::Primary)
+                    {
+                        open_update_modal = true;
+                    }
+                }
+                if let Some(path) = update_state.downloaded_path.as_ref() {
+                    if icons::btn_small(ui, Some(Ic::FolderOpen), "Mở thư mục tải", Btn::Secondary)
+                    {
+                        if let Err(e) = crate::update::reveal_downloaded(path) {
+                            self.toast_err(e);
+                        }
+                    }
+                }
+            });
+            if !update_state.message.is_empty() {
+                ui.add_space(6.0);
+                let (text, color) = match update_state.phase {
+                    crate::update::UpdatePhase::Error
+                    | crate::update::UpdatePhase::DownloadError
+                    | crate::update::UpdatePhase::LaunchError => (
+                        update_state
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| update_state.message.clone()),
+                        theme::err(),
+                    ),
+                    crate::update::UpdatePhase::UpToDate
+                    | crate::update::UpdatePhase::Downloaded
+                    | crate::update::UpdatePhase::Launched => {
+                        (update_state.message.clone(), theme::ok())
+                    }
+                    crate::update::UpdatePhase::Available
+                    | crate::update::UpdatePhase::Downloading => {
+                        (update_state.message.clone(), theme::accent())
+                    }
+                    _ => (update_state.message.clone(), theme::muted()),
+                };
+                note(ui, &text, color, 12.0);
+            }
+        });
+        if check_update {
+            self.start_update_check(ctx);
+        }
+        if open_update_modal {
+            if let Ok(mut s) = self.update_state.lock() {
+                s.show_modal = true;
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    // ---------- update notification modal ----------
+
+    pub(super) fn update_modal(&mut self, ctx: &Context) {
+        use crate::update::{self, UpdatePhase};
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum UpdateAction {
+            None,
+            Close,
+            OpenDownloadPage,
+            StartUpdate,
+        }
+
+        let snapshot = self
+            .update_state
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        if !snapshot.show_modal {
+            return;
+        }
+        if !matches!(
+            snapshot.phase,
+            UpdatePhase::Available
+                | UpdatePhase::Downloading
+                | UpdatePhase::Downloaded
+                | UpdatePhase::DownloadError
+                | UpdatePhase::Launched
+                | UpdatePhase::LaunchError
+        ) {
+            return;
+        }
+        let Some(info) = snapshot.info.clone() else {
+            return;
+        };
+        let mut action = UpdateAction::None;
+
+        let (open, _) = sh::modal_shell(
+            ctx,
+            "qcut_update_modal",
+            "Cập nhật mới",
+            Ic::Download,
+            580.0,
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    Frame::new()
+                        .fill(theme::panel2())
+                        .stroke(Stroke::new(1.0, theme::line()))
+                        .corner_radius(10)
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.label(
+                                    RichText::new("Phiên bản hiện tại")
+                                        .size(10.5)
+                                        .color(theme::muted()),
+                                );
+                                ui.label(
+                                    RichText::new(format!("v{}", update::APP_VERSION))
+                                        .font(theme::font_semibold(14.0))
+                                        .color(theme::text()),
+                                );
+                            });
+                        });
+                    Frame::new()
+                        .fill(theme::accent_soft())
+                        .stroke(Stroke::new(1.0, theme::accent_line()))
+                        .corner_radius(10)
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.label(
+                                    RichText::new("Phiên bản mới")
+                                        .size(10.5)
+                                        .color(theme::muted()),
+                                );
+                                ui.label(
+                                    RichText::new(format!("v{}", info.version.trim()))
+                                        .font(theme::font_semibold(14.0))
+                                        .color(theme::accent()),
+                                );
+                            });
+                        });
+                    if info.mandatory {
+                        Frame::new()
+                            .fill(theme::panel2())
+                            .stroke(Stroke::new(1.0, theme::warn()))
+                            .corner_radius(10)
+                            .inner_margin(Margin::symmetric(10, 7))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("Bắt buộc")
+                                        .font(theme::font_semibold(12.0))
+                                        .color(theme::warn()),
+                                );
+                            });
+                    }
+                });
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new(format!(
+                        "QCut Studio v{} đã sẵn sàng. Tải xuống và cập nhật để dùng các tính năng mới nhất.",
+                        info.version.trim()
+                    ))
+                    .font(theme::font_semibold(14.0))
+                    .color(theme::text()),
+                );
+                if !info.published_at.trim().is_empty() {
+                    ui.label(
+                        RichText::new(format!("Phát hành: {}", info.published_at.trim()))
+                            .size(11.5)
+                            .color(theme::muted()),
+                    );
+                }
+                ui.add_space(10.0);
+                ScrollArea::vertical()
+                    .id_salt("update_notes_scroll")
+                    .max_height(230.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        Frame::new()
+                            .fill(theme::panel2())
+                            .stroke(Stroke::new(1.0, theme::line()))
+                            .corner_radius(10)
+                            .inner_margin(12)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new("Có gì mới")
+                                        .font(theme::font_semibold(12.5))
+                                        .color(theme::text()),
+                                );
+                                ui.add_space(4.0);
+                                let notes = if info.notes.trim().is_empty() {
+                                    "Không có mô tả thay đổi."
+                                } else {
+                                    info.notes.trim()
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(notes)
+                                            .font(theme::font(12.5))
+                                            .color(theme::text()),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                    });
+                ui.add_space(10.0);
+                if !info.file_name.trim().is_empty() {
+                    note(
+                        ui,
+                        &format!("Tệp cập nhật: {}", info.file_name.trim()),
+                        theme::muted(),
+                        11.5,
+                    );
+                }
+
+                match snapshot.phase {
+                    UpdatePhase::Downloading => {
+                        ui.add_space(10.0);
+                        let total = snapshot.total.filter(|t| *t > 0);
+                        let frac = total
+                            .map(|t| (snapshot.received as f32 / t as f32).clamp(0.0, 1.0))
+                            .unwrap_or(0.0);
+                        ui.add(
+                            egui::ProgressBar::new(frac)
+                                .desired_width(ui.available_width())
+                                .fill(theme::accent())
+                                .show_percentage(),
+                        );
+                        let received_mb = snapshot.received as f64 / (1024.0 * 1024.0);
+                        let detail = match total {
+                            Some(t) => format!(
+                                "Đang tải... {:.1} / {:.1} MB",
+                                received_mb,
+                                t as f64 / (1024.0 * 1024.0)
+                            ),
+                            None => format!("Đang tải... {:.1} MB", received_mb),
+                        };
+                        note(ui, &detail, theme::muted(), 11.5);
+                    }
+                    UpdatePhase::Downloaded => {
+                        ui.add_space(10.0);
+                        ui.horizontal_wrapped(|ui| {
+                            icons::icon(ui, Ic::CircleCheck, 15.0, theme::ok());
+                            ui.label(
+                                RichText::new(
+                                    "Đã tải xong bản cập nhật. Bấm “Cập nhật ngay” để mở bộ cài đặt.",
+                                )
+                                .size(12.5)
+                                .color(theme::ok()),
+                            );
+                        });
+                    }
+                    UpdatePhase::Launched => {
+                        ui.add_space(10.0);
+                        ui.horizontal_wrapped(|ui| {
+                            icons::icon(ui, Ic::CircleCheck, 15.0, theme::ok());
+                            ui.label(
+                                RichText::new(
+                                    "Đã mở bộ cài đặt. Hãy làm theo hướng dẫn để hoàn tất cập nhật rồi mở lại ứng dụng.",
+                                )
+                                .size(12.5)
+                                .color(theme::ok()),
+                            );
+                        });
+                    }
+                    UpdatePhase::DownloadError | UpdatePhase::LaunchError => {
+                        ui.add_space(10.0);
+                        let err = snapshot
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| snapshot.message.clone());
+                        ui.horizontal_wrapped(|ui| {
+                            icons::icon(ui, Ic::BadgeInfo, 15.0, theme::err());
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(err)
+                                        .font(theme::font(12.0))
+                                        .color(theme::err()),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    }
+                    _ => {}
+                }
+
+                ui.add_space(16.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let busy = snapshot.phase == UpdatePhase::Downloading;
+                    let close_label = if snapshot.phase == UpdatePhase::Launched {
+                        "Đóng"
+                    } else {
+                        "Để sau"
+                    };
+                    if icons::btn(ui, close_label, Btn::Secondary) {
+                        action = UpdateAction::Close;
+                    }
+                    ui.add_enabled_ui(!busy, |ui| {
+                        let update_label = match snapshot.phase {
+                            UpdatePhase::Downloaded => "Cập nhật ngay",
+                            UpdatePhase::DownloadError | UpdatePhase::LaunchError => "Thử lại",
+                            UpdatePhase::Launched => "Mở lại bộ cài",
+                            _ => "Cập nhật",
+                        };
+                        if icons::btn_icon(ui, Ic::RefreshCw, update_label, Btn::Primary) {
+                            action = UpdateAction::StartUpdate;
+                        }
+                    });
+                    ui.add_enabled_ui(!busy && !info.download_url.trim().is_empty(), |ui| {
+                        if icons::btn_icon(ui, Ic::Download, "Tải xuống", Btn::Soft) {
+                            action = UpdateAction::OpenDownloadPage;
+                        }
+                    });
+                });
+            },
+        );
+        if !open && action == UpdateAction::None {
+            action = UpdateAction::Close;
+        }
+
+        match action {
+            UpdateAction::None => {}
+            UpdateAction::Close => {
+                if let Ok(mut s) = self.update_state.lock() {
+                    s.show_modal = false;
+                }
+            }
+            UpdateAction::OpenDownloadPage => {
+                if let Err(e) = update::open_url(&info.download_url) {
+                    self.toast_err(e);
+                }
+            }
+            UpdateAction::StartUpdate => {
+                match snapshot.phase {
+                    UpdatePhase::Downloaded | UpdatePhase::LaunchError => {
+                        if let Some(path) = snapshot.downloaded_path.clone() {
+                            if path.is_file() {
+                                match update::launch_update(&path) {
+                                    Ok(()) => {
+                                        if let Ok(mut s) = self.update_state.lock() {
+                                            s.phase = UpdatePhase::Launched;
+                                            s.error = None;
+                                            s.message =
+                                                "Đã mở bộ cài đặt. Hoàn tất cập nhật rồi mở lại ứng dụng."
+                                                    .into();
+                                        }
+                                    }
+                                    Err(e) => {
+                                        if let Ok(mut s) = self.update_state.lock() {
+                                            s.phase = UpdatePhase::LaunchError;
+                                            s.error = Some(e.clone());
+                                            s.message = e;
+                                        }
+                                    }
+                                }
+                            } else if let Some(info) = snapshot.info.clone() {
+                                update::spawn_download(
+                                    info,
+                                    self.update_state.clone(),
+                                    Some(ctx.clone()),
+                                );
+                            }
+                        } else if let Some(info) = snapshot.info.clone() {
+                            update::spawn_download(
+                                info,
+                                self.update_state.clone(),
+                                Some(ctx.clone()),
+                            );
+                        }
+                    }
+                    UpdatePhase::Launched => {
+                        if let Some(path) = snapshot.downloaded_path.clone() {
+                            if let Err(e) = update::launch_update(&path) {
+                                self.toast_err(e);
+                            }
+                        }
+                    }
+                    _ => {
+                        if let Some(info) = snapshot.info.clone() {
+                            if info.download_url.trim().is_empty() {
+                                self.toast_err("Bản cập nhật chưa có liên kết tải xuống");
+                            } else {
+                                update::spawn_download(
+                                    info,
+                                    self.update_state.clone(),
+                                    Some(ctx.clone()),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ctx.request_repaint();
     }
 
     pub(super) fn save_settings_from_ui(&mut self) {
@@ -2608,6 +3088,166 @@ impl App {
 
             });
         });
+        ui.add_space(16.0);
+
+        card(ui, "Ngữ cảnh dịch AI", |ui| {
+            settings_note(
+                ui,
+                "Giới hạn ngữ cảnh đầu vào/đầu ra cho mỗi lượt dịch. Khi ngữ cảnh đầy, QCut Studio tự nén bộ nhớ ngữ cảnh các câu đã dịch và chia nhỏ lô nếu cần.",
+            );
+            ui.add_space(10.0);
+            settings_grid(ui, "settings_translation_context_grid", |ui| {
+                settings_label(ui, "Ngữ cảnh đầu vào (token)");
+                ui.vertical(|ui| {
+                    ui.add_sized(
+                        [140.0, 28.0],
+                        DragValue::new(&mut self.settings.translation_input_tokens)
+                            .range(TRANSLATION_INPUT_MIN..=TRANSLATION_INPUT_MAX)
+                            .speed(256.0)
+                            .fixed_decimals(0),
+                    );
+                    settings_note(
+                        ui,
+                        "Tổng prompt + ghi chú + ngữ cảnh + phụ đề gửi cho AI mỗi lượt.",
+                    );
+                });
+                ui.end_row();
+
+                settings_label(ui, "Ngữ cảnh đầu ra (token)");
+                ui.vertical(|ui| {
+                    ui.add_sized(
+                        [140.0, 28.0],
+                        DragValue::new(&mut self.settings.translation_output_tokens)
+                            .range(TRANSLATION_OUTPUT_MIN..=TRANSLATION_OUTPUT_MAX)
+                            .speed(128.0)
+                            .fixed_decimals(0),
+                    );
+                    settings_note(
+                        ui,
+                        "Độ dài phản hồi tối đa (max output tokens) của mỗi lượt dịch.",
+                    );
+                });
+                ui.end_row();
+
+                settings_label(ui, "Tự động nén ngữ cảnh");
+                ui.horizontal(|ui| {
+                    settings_toggle(ui, &mut self.settings.translation_auto_compress);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(if self.settings.translation_auto_compress {
+                                "Bật — tóm tắt ngữ cảnh cũ bằng AI khi gần đầy"
+                            } else {
+                                "Tắt — chỉ cắt bớt ngữ cảnh cũ khi đầy"
+                            })
+                            .size(12.5)
+                            .color(theme::text()),
+                        )
+                        .wrap(),
+                    );
+                });
+                ui.end_row();
+            });
+        });
+        ui.add_space(16.0);
+
+        Frame::new()
+            .fill(theme::panel())
+            .stroke(Stroke::new(1.0, theme::line()))
+            .corner_radius(8)
+            .inner_margin(12)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Reasoning levels")
+                            .strong()
+                            .size(15.0)
+                            .color(theme::text()),
+                    );
+                    let help = ui.add(
+                        egui::Label::new(
+                            RichText::new("?")
+                                .strong()
+                                .size(11.5)
+                                .color(theme::muted()),
+                        )
+                        .sense(Sense::hover()),
+                    );
+                    let _ = help.on_hover_text(
+                        "Bật để chọn mức suy nghĩ trong tab Dịch. Mỗi mức gồm Level hiển thị và API value gửi cho provider (ví dụ low/medium/high hoặc số token suy nghĩ tùy provider).",
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        settings_toggle(ui, &mut self.settings.reasoning_levels_enabled);
+                    });
+                });
+                ui.add_space(2.0);
+                settings_note(
+                    ui,
+                    "Bật để chọn mức suy nghĩ trong tab Dịch. Giá trị API được gửi theo từng provider: OpenAI/Ollama dùng reasoning/think, Anthropic dùng thinking budget, Gemini dùng thinkingConfig.",
+                );
+                ui.add_space(10.0);
+                let mut remove_level: Option<usize> = None;
+                let mut add_level = false;
+                {
+                    let levels = &mut self.settings.reasoning_levels;
+                    for i in 0..levels.len() {
+                        ui.push_id(("reasoning_level_row", i), |ui| {
+                            ui.horizontal(|ui| {
+                                let spacing = ui.spacing().item_spacing.x.max(8.0);
+                                let avail = ui.available_width();
+                                let trash_w = 30.0_f32;
+                                let level_w = (avail * 0.32).clamp(96.0, 180.0);
+                                let api_w =
+                                    (avail - level_w - trash_w - spacing * 2.0).max(80.0);
+                                let row = &mut levels[i];
+                                settings_combo(
+                                    ui,
+                                    "reasoning_level_pick",
+                                    &mut row.level,
+                                    &REASONING_LEVEL_OPTIONS,
+                                    level_w,
+                                );
+                                TextEdit::singleline(&mut row.api_value)
+                                    .desired_width(api_w)
+                                    .hint_text("API value")
+                                    .show_ctx(ui);
+                                if icons::icon_btn(
+                                    ui,
+                                    Ic::Trash,
+                                    14.0,
+                                    false,
+                                    true,
+                                    "Xóa mức",
+                                ) {
+                                    remove_level = Some(i);
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                    }
+                    if ui.small_button("+ Add level").clicked() {
+                        add_level = true;
+                    }
+                    if add_level {
+                        let mut chosen = "low";
+                        for (v, _) in REASONING_LEVEL_OPTIONS {
+                            if !levels.iter().any(|r| r.level == v) {
+                                chosen = v;
+                                break;
+                            }
+                        }
+                        levels.push(ReasoningLevel {
+                            level: chosen.to_string(),
+                            api_value: chosen.to_string(),
+                        });
+                    }
+                    if let Some(i) = remove_level {
+                        if i < levels.len() {
+                            levels.remove(i);
+                        }
+                    }
+                }
+            });
         ui.add_space(16.0);
 
         let mut add_provider = false;
