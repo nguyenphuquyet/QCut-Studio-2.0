@@ -89,6 +89,25 @@ jobs:
           if (Test-Path $folder) { Remove-Item $folder -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $folder | Out-Null
           Copy-Item "target\release\qcut-studio.exe" "$folder\qcut-studio.exe" -Force
+
+          # Dynamic ggml/whisper libraries: core DLLs + all ggml-cpu-* variants
+          # (ggml_backend_load_all_from_path picks the best CPU backend at runtime).
+          $releaseDir = "target\release"
+          foreach ($dll in @("whisper.dll", "ggml.dll", "ggml-base.dll")) {
+            if (-not (Test-Path (Join-Path $releaseDir $dll))) {
+              throw "Thiếu $dll động của whisper/ggml trong $releaseDir (cần GGML_BACKEND_DL=ON + BUILD_SHARED_LIBS=ON)"
+            }
+          }
+          $cpuDlls = @(Get-ChildItem $releaseDir -Filter "ggml-cpu-*.dll" -File)
+          if ($cpuDlls.Count -eq 0) {
+            throw "Thiếu backend ggml-cpu-*.dll trong $releaseDir (cần GGML_CPU_ALL_VARIANTS=ON)"
+          }
+          Copy-Item (Join-Path $releaseDir "whisper.dll") $folder -Force
+          foreach ($dll in @(Get-ChildItem $releaseDir -Filter "ggml*.dll" -File)) {
+            Copy-Item $dll.FullName $folder -Force
+          }
+          Write-Host ("Dynamic ggml DLLs: " + (($cpuDlls | ForEach-Object { $_.Name }) -join ", "))
+
           Copy-Item "assets" "$folder\assets" -Recurse -Force
           Copy-Item "public" "$folder\public" -Recurse -Force
           Copy-Item "README.md", "LICENSE" "$folder\" -Force
@@ -243,7 +262,7 @@ jobs:
             "- Bản portable: ``$zip`` ($mb MB)" >> $env:GITHUB_STEP_SUMMARY
           }
           "- Bộ cài NSIS cài theo người dùng vào ``%LOCALAPPDATA%\Programs\QCut Studio`` (không cần quyền admin)." >> $env:GITHUB_STEP_SUMMARY
-          "- Thư viện (``assets/``, ``public/``), công cụ (``tools/``: Piper + giọng, RapidOCR + từ điển, VAD Silero, FFmpeg/FFprobe) được đặt cùng cấp với ``qcut-studio.exe``. ONNX Runtime động chính thức (bản CPU-only mặc định: ``onnxruntime.dll`` + ``onnxruntime_providers_shared.dll``) và VC++ runtime app-local đặt cạnh exe; có thể thêm thư mục ``onnxruntime-gpu/`` để bật GPU." >> $env:GITHUB_STEP_SUMMARY
+          "- Thư viện (``assets/``, ``public/``), công cụ (``tools/``: Piper + giọng, RapidOCR + từ điển, VAD Silero, FFmpeg/FFprobe) được đặt cùng cấp với ``qcut-studio.exe``. ONNX Runtime động chính thức (bản CPU-only mặc định: ``onnxruntime.dll`` + ``onnxruntime_providers_shared.dll``), VC++ runtime app-local và thư viện động whisper/ggml (``whisper.dll``, ``ggml.dll``, ``ggml-base.dll``, các backend ``ggml-cpu-*.dll``) đặt cạnh exe; có thể thêm thư mục ``onnxruntime-gpu/`` để bật GPU." >> $env:GITHUB_STEP_SUMMARY
           "- Chỉ model Whisper (GGML) được tải trong ứng dụng." >> $env:GITHUB_STEP_SUMMARY
           "- Không có cửa sổ console/PowerShell; icon đã nhúng vào exe." >> $env:GITHUB_STEP_SUMMARY
 
@@ -294,6 +313,16 @@ jobs:
           mkdir -p "dist/${NAME}"
           cp "target/release/qcut-studio" "dist/${NAME}/qcut-studio"
           chmod +x "dist/${NAME}/qcut-studio"
+          # Dynamic ggml/whisper core libraries + all ggml-cpu-* backend modules
+          # loaded at runtime from next to the executable.
+          for lib in target/release/libwhisper.so* target/release/libggml*.so*; do
+            if [ -e "$lib" ]; then cp -a "$lib" "dist/${NAME}/"; fi
+          done
+          for need in libwhisper.so libggml.so libggml-base.so; do
+            test -e "dist/${NAME}/${need}" || { echo "Thiếu ${need} động của whisper/ggml"; exit 1; }
+          done
+          compgen -G "dist/${NAME}/libggml-cpu-*.so" >/dev/null || { echo "Thiếu backend ggml-cpu-*.so"; exit 1; }
+          echo "Dynamic ggml libraries:"; ls -1 "dist/${NAME}"/libggml-cpu-*.so | xargs -n1 basename
           cp -R assets public tools "dist/${NAME}/"
           cp README.md LICENSE "dist/${NAME}/"
           for need in \
@@ -386,6 +415,15 @@ jobs:
           mkdir -p "dist/${NAME}"
           cp "target/release/qcut-studio" "dist/${NAME}/qcut-studio"
           chmod +x "dist/${NAME}/qcut-studio"
+          # Dynamic ggml/whisper core dylibs + CPU backend modules (.so on macOS).
+          for lib in target/release/libwhisper*.dylib target/release/libggml*.dylib target/release/libggml-cpu-*.so; do
+            if [ -e "$lib" ]; then cp -a "$lib" "dist/${NAME}/"; fi
+          done
+          compgen -G "dist/${NAME}/libwhisper*.dylib" >/dev/null || { echo "Thiếu libwhisper*.dylib"; exit 1; }
+          compgen -G "dist/${NAME}/libggml*.dylib" >/dev/null || { echo "Thiếu libggml*.dylib"; exit 1; }
+          compgen -G "dist/${NAME}/libggml-base*.dylib" >/dev/null || { echo "Thiếu libggml-base*.dylib"; exit 1; }
+          compgen -G "dist/${NAME}/libggml-cpu-*.so" >/dev/null || { echo "Thiếu backend libggml-cpu-*.so"; exit 1; }
+          echo "Dynamic ggml libraries:"; ls -1 "dist/${NAME}"/libggml-cpu-*.so | xargs -n1 basename
           cp -R assets public tools "dist/${NAME}/"
           cp README.md LICENSE "dist/${NAME}/"
           for need in \

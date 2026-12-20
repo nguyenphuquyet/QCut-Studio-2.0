@@ -34,6 +34,12 @@ rodio = { version = "0.20", features = ["symphonia-all"] }
 dirs = "6"
 anyhow = "1"
 
+[patch.crates-io]
+# Dynamic backend loading (GGML_BACKEND_DL=ON + GGML_CPU_ALL_VARIANTS=ON) needs
+# shared ggml/whisper libraries and runtime-loaded ggml-cpu-* modules; upstream
+# whisper-rs-sys 0.15.0 hardcodes BUILD_SHARED_LIBS=OFF and static linking.
+whisper-rs-sys = { path = "vendor/whisper-rs-sys" }
+
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 

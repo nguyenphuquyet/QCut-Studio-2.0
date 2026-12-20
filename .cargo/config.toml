@@ -1,22 +1,19 @@
-# Cấu hình build portable cho whisper.cpp / ggml (whisper-rs-sys 0.15.0).
+# Dynamic Backend Loading cho whisper.cpp / ggml.
 #
-# Mặc định ggml bật GGML_NATIVE=ON và biên dịch theo đúng CPU của máy build
-# (có thể đóng cứng AVX2/FMA/AVX512), gây crash "Illegal Instruction" trên CPU
-# đời cũ. whisper-rs-sys 0.15.0 chưa hỗ trợ GGML_BACKEND_DL/GGML_CPU_ALL_VARIANTS
-# (build.rs ép BUILD_SHARED_LIBS=OFF và link tĩnh ggml-cpu), nên dùng build
-# portable: chỉ yêu cầu tập lệnh AVX + F16C (tương thích rộng), tắt AVX2/FMA/BMI2/AVX512.
+# ggml được build dạng thư viện động (BUILD_SHARED_LIBS=ON) với mọi biến thể
+# backend CPU (ggml-cpu-x64, -sse42, -sandybridge, -haswell, -avx512, ...).
+# Lúc chạy, ggml_backend_load_all_from_path() quét thư mục chứa file thực thi
+# và nạp biến thể có điểm cao nhất mà CPU hiện tại hỗ trợ; máy cũ tự lùi về
+# x64/SSE4.2/AVX, không cần build tĩnh tắt AVX2/FMA/AVX512.
 [env]
 GGML_NATIVE = "OFF"
-GGML_BACKEND_DL = "OFF"
-GGML_CPU_ALL_VARIANTS = "OFF"
-GGML_SSE42 = "ON"
-GGML_AVX = "ON"
-GGML_F16C = "ON"
-GGML_FMA = "OFF"
-GGML_AVX2 = "OFF"
-GGML_BMI2 = "OFF"
-GGML_AVX_VNNI = "OFF"
-GGML_AVX512 = "OFF"
-GGML_AVX512_VBMI = "OFF"
-GGML_AVX512_VNNI = "OFF"
-GGML_AVX512_BF16 = "OFF"
+GGML_BACKEND_DL = "ON"
+GGML_CPU_ALL_VARIANTS = "ON"
+
+# Các thư viện whisper/ggml nằm cạnh file thực thi: thêm RPATH tương đối để
+# bản portable/chạy từ thư mục bất kỳ luôn tìm thấy libwhisper/libggml.
+[target.'cfg(target_os = "linux")']
+rustflags = ["-C", "link-arg=-Wl,-rpath,$ORIGIN"]
+
+[target.'cfg(target_os = "macos")']
+rustflags = ["-C", "link-arg=-Wl,-rpath,@executable_path"]

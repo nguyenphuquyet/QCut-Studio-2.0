@@ -1,4 +1,4 @@
-use std::ffi::{c_char, c_void, CStr};
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -528,6 +528,88 @@ pub fn child_main(args: &[String]) -> i32 {
     }
 }
 
+static GGML_BACKENDS: OnceLock<Result<(), String>> = OnceLock::new();
+
+/// Nạp các backend động của ggml (`ggml-cpu-*`, ...) từ thư mục chứa file thực thi.
+/// ggml sẽ tự chọn biến thể CPU có điểm cao nhất mà CPU hiện tại hỗ trợ.
+fn ensure_ggml_backends(root: &Path) -> Result<(), String> {
+    GGML_BACKENDS
+        .get_or_init(|| load_ggml_backends(root))
+        .clone()
+}
+
+fn load_ggml_backends(root: &Path) -> Result<(), String> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .ok_or_else(|| {
+            "Không xác định được thư mục chứa file thực thi để nạp backend ggml".to_string()
+        })?;
+    let exe_dir_c = CString::new(exe_dir.to_string_lossy().as_bytes()).map_err(|_| {
+        format!(
+            "Đường dẫn thư mục thực thi không hợp lệ cho ggml: {}",
+            exe_dir.display()
+        )
+    })?;
+
+    let mut candidates: Vec<String> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&exe_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let lower = name.to_ascii_lowercase();
+            if lower.contains("ggml-cpu") && (lower.ends_with(".dll") || lower.contains(".so")) {
+                candidates.push(name);
+            }
+        }
+    }
+    candidates.sort();
+    trace(
+        root,
+        &format!(
+            "ggml backend dir={} candidates={:?}",
+            exe_dir.display(),
+            candidates
+        ),
+    );
+
+    unsafe {
+        whisper_rs::whisper_rs_sys::ggml_backend_load_all_from_path(exe_dir_c.as_ptr());
+    }
+
+    let mut loaded: Vec<String> = Vec::new();
+    unsafe {
+        let count = whisper_rs::whisper_rs_sys::ggml_backend_reg_count();
+        for i in 0..count {
+            let reg = whisper_rs::whisper_rs_sys::ggml_backend_reg_get(i);
+            if reg.is_null() {
+                continue;
+            }
+            let name = whisper_rs::whisper_rs_sys::ggml_backend_reg_name(reg);
+            if !name.is_null() {
+                loaded.push(CStr::from_ptr(name).to_string_lossy().to_string());
+            }
+        }
+    }
+    trace(root, &format!("ggml backends loaded={:?}", loaded));
+
+    if loaded.iter().any(|name| name.eq_ignore_ascii_case("CPU")) {
+        return Ok(());
+    }
+
+    #[cfg(windows)]
+    let expected = "ggml-cpu-*.dll";
+    #[cfg(not(windows))]
+    let expected = "libggml-cpu-*.so";
+
+    Err(format!(
+        "Không nạp được backend CPU động của ggml từ {}. Đã nạp: {:?}; file backend tìm thấy: {:?}. Gói chạy phải có đủ các file {} cạnh file thực thi (build với GGML_BACKEND_DL=ON và GGML_CPU_ALL_VARIANTS=ON).",
+        exe_dir.display(),
+        loaded,
+        candidates,
+        expected
+    ))
+}
+
 fn run_whisper(
     root: &Path,
     samples: &[f32],
@@ -549,39 +631,13 @@ fn run_whisper(
     } else {
         Some(raw_language.to_string())
     };
+
+    // Nạp dynamic backend (ggml-cpu-* tối ưu theo CPU hiện tại) trước khi khởi tạo Whisper.
+    ensure_ggml_backends(root)?;
     let info = unsafe { whisper_rs::whisper_rs_sys::whisper_print_system_info() };
     if !info.is_null() {
         let s = unsafe { CStr::from_ptr(info) }.to_string_lossy().to_string();
         trace(root, &format!("system_info {}", s.trim()));
-        // Bản whisper.cpp được build với lệnh CPU mà máy này không có -> sẽ chết bằng ILLEGAL_INSTRUCTION.
-        #[cfg(target_arch = "x86_64")]
-        {
-            let mut missing: Vec<&str> = Vec::new();
-            if s.contains(" AVX = 1") && !is_x86_feature_detected!("avx") {
-                missing.push("AVX");
-            }
-            if s.contains(" F16C = 1") && !is_x86_feature_detected!("f16c") {
-                missing.push("F16C");
-            }
-            if s.contains(" AVX2 = 1") && !is_x86_feature_detected!("avx2") {
-                missing.push("AVX2");
-            }
-            if s.contains(" FMA = 1") && !is_x86_feature_detected!("fma") {
-                missing.push("FMA");
-            }
-            if s.contains(" BMI2 = 1") && !is_x86_feature_detected!("bmi2") {
-                missing.push("BMI2");
-            }
-            if s.contains(" AVX512 = 1") && !is_x86_feature_detected!("avx512f") {
-                missing.push("AVX512");
-            }
-            if !missing.is_empty() {
-                return Err(format!(
-                    "Bản whisper.cpp trong app được build với {} nhưng CPU này không hỗ trợ. Cần build lại whisper-rs-sys với cấu hình portable trong .cargo/config.toml (GGML_NATIVE=OFF, chỉ giữ AVX/F16C, tắt AVX2/FMA/BMI2/AVX512).",
-                    missing.join("/")
-                ));
-            }
-        }
     }
 
     // Silero VAD needs at least a second of audio to be meaningful; skip it for tiny clips.

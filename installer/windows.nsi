@@ -170,6 +170,9 @@ Section "Uninstall"
   Delete "$INSTDIR\${APP_EXE}"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\LICENSE"
+  ; Dynamic whisper/ggml libraries and backend CPU modules.
+  Delete "$INSTDIR\whisper*.dll"
+  Delete "$INSTDIR\ggml*.dll"
   ; Legacy cleanup from earlier static ONNX Runtime builds.
   Delete "$INSTDIR\DirectML.dll"
   Delete "$INSTDIR\onnxruntime.dll"

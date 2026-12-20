@@ -49,6 +49,10 @@ msvcp140_1.dll
 vcruntime140.dll
 vcruntime140_1.dll
 onnxruntime-gpu/         # tùy chọn: thư viện ONNX Runtime GPU tương thích (xem bên dưới)
+whisper.dll              # Linux: libwhisper.so* · macOS: libwhisper*.dylib
+ggml.dll                 # Linux: libggml.so* · macOS: libggml*.dylib
+ggml-base.dll            # Linux: libggml-base.so* · macOS: libggml-base*.dylib
+ggml-cpu-*.dll           # Linux/macOS: libggml-cpu-*.so (nạp động theo CPU lúc chạy)
 assets/                  # font Be Vietnam Pro
 public/                  # logo, nhạc mẫu (public/music)
 licenses/                # giấy phép ONNX Runtime / VC++ runtime
@@ -96,7 +100,7 @@ Workflow dùng `installer/windows.nsi` để tạo bộ cài NSIS Unicode giao d
 - Tạo lối tắt Desktop / Start Menu cho người dùng hiện tại (có thể bỏ chọn), mục Uninstall trong Windows và **giữ lại** dữ liệu người dùng trong `data\` khi gỡ cài đặt.
 - Bản portable `.zip` giữ nguyên cấu trúc thư mục trên và lưu dữ liệu trong `data\` cạnh exe.
 
-Lưu ý tương thích CPU (Whisper/ggml): `.cargo/config.toml` tắt `GGML_NATIVE` và giới hạn tập lệnh ở AVX + F16C (tắt AVX2/FMA/BMI2/AVX512) để bản build chạy được trên CPU đời cũ. Khi đổi cấu hình này cần build lại phần native: `cargo clean -p whisper-rs-sys` rồi `cargo build --release`. Whisper được liên kết tĩnh vào exe nên không cần thêm DLL `ggml*`.
+Lưu ý tương thích CPU (Whisper/ggml): `.cargo/config.toml` bật **Dynamic Backend Loading** (`GGML_NATIVE=OFF`, `GGML_BACKEND_DL=ON`, `GGML_CPU_ALL_VARIANTS=ON`). `whisper-rs-sys` được vendor tại `vendor/whisper-rs-sys` để build `BUILD_SHARED_LIBS=ON` và liên kết động (`whisper`, `ggml`, `ggml-base`), còn mọi biến thể CPU (`ggml-cpu-x64`, `-sse42`, `-sandybridge`, `-haswell`, `-skylakex`, `-cannonlake`, `-cascadelake`, `-icelake`, `-alderlake`, ...) là module động. Lúc chạy, trước khi khởi tạo Whisper, ứng dụng gọi `ggml_backend_load_all_from_path` với thư mục chứa file thực thi; ggml tự chọn backend có điểm cao nhất mà CPU hiện tại hỗ trợ (máy mới dùng AVX2/AVX512, máy cũ tự lùi về x64/SSE4.2/AVX, không crash). Nếu thiếu `ggml-cpu-*.dll`/`libggml-cpu-*.so` cạnh exe, ứng dụng báo lỗi rõ ràng. Khi đổi cấu hình native cần build lại: `cargo clean -p whisper-rs-sys` rồi `cargo build --release`. Bản build tự chép các thư viện động vào `target/release` để chạy thử bằng `cargo run --release`; khi đóng gói phải chép đủ `whisper*`, `ggml*` và `ggml-cpu-*` cạnh file thực thi.
 
 Build thủ công trên Windows (sau khi đã `cargo build --release`):
 
@@ -104,6 +108,8 @@ Build thủ công trên Windows (sau khi đã `cargo build --release`):
 $stage = "dist\QCut-Studio"
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 Copy-Item "target\release\qcut-studio.exe" "$stage\qcut-studio.exe" -Force
+# Thư viện động Whisper/ggml + toàn bộ backend CPU (nạp động lúc chạy).
+Copy-Item "target\release\whisper.dll", "target\release\ggml*.dll" $stage -Force
 Copy-Item "assets", "public", "tools" $stage -Recurse -Force
 Copy-Item "README.md", "LICENSE" "$stage\" -Force
 
@@ -140,9 +146,9 @@ Workflow `.github/workflows/build.yml` tự động build đa nền tảng:
 
 | Nền tảng | Runner | Đóng gói |
 | --- | --- | --- |
-| Windows x64 | `windows-latest` (MSVC) | Bộ cài NSIS tiếng Việt `QCut-Studio-<version>-win-x64-setup.exe` (cài theo người dùng vào `%LOCALAPPDATA%\Programs\QCut Studio`) + bản portable `.zip`, đầy đủ exe + ONNX Runtime động CPU-only (`onnxruntime.dll`, `onnxruntime_providers_shared.dll`) + VC++ runtime + `assets/` + `public/` + `licenses/` + `tools/` (Piper, RapidOCR, VAD, FFmpeg/FFprobe) |
-| Linux x64 | `ubuntu-latest` | Một file nén duy nhất `QCut-Studio-<version>-linux-x64.tar.gz` (nhị phân + `libonnxruntime.so` + `libonnxruntime_providers_shared.so` + `assets/` + `public/` + `licenses/` + `tools/` gồm model Piper/RapidOCR/VAD và `tools/ffmpeg/`) |
-| macOS arm64 | `macos-latest` | Một file nén duy nhất `QCut-Studio-<version>-macos-arm64.zip` (nhị phân + `libonnxruntime.dylib` + `assets/` + `public/` + `licenses/` + `tools/` gồm model Piper/RapidOCR/VAD và `tools/ffmpeg/`; ONNX Runtime 1.31.0 chính thức chỉ có bản macOS arm64) |
+| Windows x64 | `windows-latest` (MSVC) | Bộ cài NSIS tiếng Việt `QCut-Studio-<version>-win-x64-setup.exe` (cài theo người dùng vào `%LOCALAPPDATA%\Programs\QCut Studio`) + bản portable `.zip`, đầy đủ exe + thư viện động whisper/ggml (`whisper.dll`, `ggml.dll`, `ggml-base.dll`, toàn bộ `ggml-cpu-*.dll`) + ONNX Runtime động CPU-only (`onnxruntime.dll`, `onnxruntime_providers_shared.dll`) + VC++ runtime + `assets/` + `public/` + `licenses/` + `tools/` (Piper, RapidOCR, VAD, FFmpeg/FFprobe) |
+| Linux x64 | `ubuntu-latest` | Một file nén duy nhất `QCut-Studio-<version>-linux-x64.tar.gz` (nhị phân + `libwhisper.so*` + `libggml.so*` + `libggml-base.so*` + toàn bộ `libggml-cpu-*.so` + `libonnxruntime.so` + `libonnxruntime_providers_shared.so` + `assets/` + `public/` + `licenses/` + `tools/` gồm model Piper/RapidOCR/VAD và `tools/ffmpeg/`) |
+| macOS arm64 | `macos-latest` | Một file nén duy nhất `QCut-Studio-<version>-macos-arm64.zip` (nhị phân + `libwhisper*.dylib` + `libggml*.dylib` + toàn bộ `libggml-cpu-*.so` + `libonnxruntime.dylib` + `assets/` + `public/` + `licenses/` + `tools/` gồm model Piper/RapidOCR/VAD và `tools/ffmpeg/`; ONNX Runtime 1.31.0 chính thức chỉ có bản macOS arm64) |
 
 - Mọi lần push/PR hoặc chạy tay đều upload artifact build.
 - Khi push tag dạng `v*`, job `release` tạo GitHub Release và đính kèm toàn bộ gói của các nền tảng.
