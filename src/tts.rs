@@ -120,7 +120,8 @@ pub fn speech_padding(
 
 pub fn tempo_filter(speed: f64) -> String {
     let mut parts: Vec<String> = Vec::new();
-    let mut rest = speed;
+    // atempo của FFmpeg chỉ nhận 0.5..=100 trong một bước.
+    let mut rest = speed.max(0.5);
     while rest > 2.0 {
         parts.push("atempo=2".into());
         rest /= 2.0;
@@ -217,7 +218,7 @@ fn render_at_speed(
             if (speed - 1.0).abs() < f64::EPSILON {
                 String::new()
             } else {
-                format!("apad=pad_dur=0.05,{},", tempo_filter(speed))
+                format!("apad=pad_dur={},{},", TEMPO_PAD, tempo_filter(speed))
             }
         );
         let args = vec![
@@ -338,11 +339,27 @@ pub fn synchronize_speech(
                 extended.clone()
             };
             let required_speed = dur / window.duration;
+            // Giọng tự nhiên ngắn hơn phụ đề: làm chậm để kéo dài vừa hết thời lượng câu
+            // (chỉ tính tới cuối phụ đề, không mượn thêm thời gian của câu sau).
+            // Tốc độ câu < 1.0 do người dùng đặt = cho phép chậm hơn mức mặc định.
+            let slow_floor = if s.speed >= 0.5 && s.speed < 1.0 {
+                s.speed
+            } else {
+                MIN_TTS_SPEED
+            };
+            let fill_speed = || -> f64 {
+                let target = (preferred.duration - FIT_MARGIN).max(0.05);
+                ((dur + TEMPO_PAD) / target).clamp(slow_floor, 1.0)
+            };
             let start_for = |w: &SpeechWindow| -> f64 {
                 if s.speed > 2.0 {
                     s.speed.max(dur / w.duration)
                 } else if dur <= w.duration {
-                    1.0
+                    if preferred.duration > 0.0 && dur < preferred.duration {
+                        fill_speed()
+                    } else {
+                        1.0
+                    }
                 } else {
                     1.0f64.max(MAX_TTS_SPEED.min(s.speed)).max(dur / w.duration)
                 }

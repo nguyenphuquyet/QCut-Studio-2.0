@@ -6,6 +6,12 @@ use uuid::Uuid;
 pub const MAX_BORROW_SECONDS: f64 = 1.5;
 pub const MAX_TTS_SPEED: f64 = 1.6;
 pub const ABSOLUTE_TTS_SPEED: f64 = 5.0;
+/// Giọng đọc ngắn hơn phụ đề thì được làm chậm tối đa tới tốc độ này để lấp đầy thời lượng câu.
+pub const MIN_TTS_SPEED: f64 = 0.8;
+/// Chừa một đoạn nhỏ cuối câu để giọng không dính sang câu sau.
+pub const FIT_MARGIN: f64 = 0.03;
+/// Đệm im lặng thêm vào trước atempo (xem `render_at_speed`).
+pub const TEMPO_PAD: f64 = 0.05;
 pub const AUDIO_RATE: u32 = 48000;
 
 pub fn new_id() -> String {
@@ -544,7 +550,7 @@ pub fn speech_text(s: &Segment) -> String {
 }
 pub fn tts_fingerprint(s: &Segment) -> String {
     let v = json!([
-        "segment-atempo-v2",
+        "segment-atempo-v3",
         s.original,
         s.translation,
         s.subtitle,

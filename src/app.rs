@@ -2855,7 +2855,7 @@ impl App {
                 field(ui, "Giọng Piper", |ui| {
                     combo_owned(ui, "seg_voice", &mut s.voice, &voice_opts);
                 });
-                field(ui, "Tốc độ (0.5–5)", |ui| {
+                field(ui, "Tốc độ (1 = tự khớp phụ đề)", |ui| {
                     ui.add(DragValue::new(&mut s.speed).range(0.5..=5.0).speed(0.02));
                 });
                 field(ui, "Âm lượng (0–3)", |ui| {
