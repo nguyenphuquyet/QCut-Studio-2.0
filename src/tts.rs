@@ -139,6 +139,20 @@ fn probe_duration(db: &Db, ffprobe: &str, path: &Path) -> Result<f64, String> {
         .unwrap_or(0.0))
 }
 
+/// Resolve the voice for a segment: explicit segment override, then the
+/// project voice, then the global Piper default from Settings.
+pub fn effective_voice(settings: &Settings, p: &Project, segment: &Segment) -> String {
+    let seg = segment.voice.trim();
+    if !seg.is_empty() {
+        return seg.to_string();
+    }
+    let project = p.dubbing_voice.trim();
+    if !project.is_empty() {
+        return project.to_string();
+    }
+    settings.piper_model.trim().to_string()
+}
+
 /// Raw Piper synthesis: returns (asset file name, duration).
 pub fn synthesize_piper(
     db: &Db,
@@ -146,10 +160,10 @@ pub fn synthesize_piper(
     job_id: &str,
 ) -> Result<(String, f64), String> {
     let settings = resolve_tools(db.get_settings(false)?, &db.root);
-    let voice = if segment.voice.is_empty() {
+    let voice = if segment.voice.trim().is_empty() {
         settings.piper_model.clone()
     } else {
-        segment.voice.clone()
+        segment.voice.trim().to_string()
     };
     if voice.is_empty() {
         return Err("Chưa cấu hình model Piper (.onnx) trong Settings".into());
@@ -288,9 +302,7 @@ pub fn synchronize_speech(
 ) -> Result<Segment, String> {
     let settings = resolve_tools(db.get_settings(false)?, &db.root);
     let mut s = source.clone();
-    if s.voice.is_empty() {
-        s.voice = settings.piper_model.clone();
-    }
+    s.voice = effective_voice(&settings, p, source);
     let preferred = speech_window_preferred(p, source);
     let extended = speech_window(p, source);
     if extended.start < 0.0 || extended.duration <= 0.0 {

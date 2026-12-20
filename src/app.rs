@@ -3222,7 +3222,11 @@ impl App {
             .as_ref()
             .and_then(|id| p.segments.iter().position(|s| &s.id == id));
         let mut enqueue_seg: Option<Vec<String>> = None;
-        let voice_opts = self.build_voice_options(&p.dubbing_voice);
+        let selected_voice = idx_opt
+            .and_then(|i| p.segments.get(i))
+            .map(|s| s.voice.clone())
+            .unwrap_or_default();
+        let voice_opts = self.build_voice_options(&selected_voice, "Theo giọng dự án / mặc định");
         if let Some(idx) = idx_opt {
             card(ui, &format!("Câu phụ đề #{}", idx + 1), |ui| {
                 let s = &mut p.segments[idx];
@@ -3497,23 +3501,23 @@ impl App {
         }
     }
 
-    fn build_voice_options(&self, current_project_voice: &str) -> Vec<(String, String)> {
-        let mut opts: Vec<(String, String)> = vec![(
-            String::new(),
-            "Theo cài đặt Piper mặc định".to_string(),
-        )];
+    fn build_voice_options(&self, current_voice: &str, empty_label: &str) -> Vec<(String, String)> {
+        let mut opts: Vec<(String, String)> = vec![(String::new(), empty_label.to_string())];
         for v in &self.voices {
-            opts.push((
-                v.path.clone(),
-                format!("{} {}", v.name, if v.ready { "" } else { "(thiếu .json)" }),
-            ));
+            let mut label = process::piper_voice_label(&v.name);
+            if !v.ready {
+                label.push_str(" (thiếu .json)");
+            }
+            opts.push((v.path.clone(), label));
         }
-        if !current_project_voice.is_empty()
-            && !opts.iter().any(|(p, _)| p == current_project_voice)
+        if !current_voice.trim().is_empty()
+            && !opts
+                .iter()
+                .any(|(p, _)| p.eq_ignore_ascii_case(current_voice.trim()))
         {
             opts.push((
-                current_project_voice.to_string(),
-                format!("Giọng đã lưu: {}", basename(current_project_voice)),
+                current_voice.to_string(),
+                format!("Giọng đã lưu: {}", process::piper_voice_label(current_voice)),
             ));
         }
         opts
@@ -3522,25 +3526,42 @@ impl App {
     // ---------- tab: Dubbing ----------
 
     fn tab_dubbing(&mut self, ui: &mut Ui, _ctx: &Context, p: &mut Project) {
-        let voice_opts = self.build_voice_options(&p.dubbing_voice);
+        let voice_opts =
+            self.build_voice_options(&p.dubbing_voice, "Theo cài đặt Piper mặc định");
         let piper_default = self.settings.piper_model.clone();
+        let piper_default_label = if piper_default.trim().is_empty() {
+            "(chưa cấu hình)".to_string()
+        } else {
+            let resolved = resolve_tools(self.settings.clone(), &self.db.root).piper_model;
+            format!(
+                "{} — {}",
+                process::piper_voice_label(&resolved),
+                basename(&resolved)
+            )
+        };
         card(ui, "Giọng lồng tiếng cho dự án", |ui| {
+            let before_voice = p.dubbing_voice.clone();
             field(ui, "Giọng Piper", |ui| {
                 combo_owned(ui, "project_voice", &mut p.dubbing_voice, &voice_opts);
                 if soft_button(ui, "Cài đặt Piper...") {
                     self.open_settings(Some(SettingsTab::Tools));
                 }
             });
+            if p.dubbing_voice != before_voice {
+                let voice = p.dubbing_voice.trim().to_string();
+                for seg in p.segments.iter_mut() {
+                    seg.voice = voice.clone();
+                }
+            }
             note(
                 ui,
-                &format!(
-                    "Giọng mặc định trong Cài đặt: {}",
-                    if piper_default.is_empty() {
-                        "(chưa cấu hình)"
-                    } else {
-                        piper_default.as_str()
-                    }
-                ),
+                &format!("Giọng mặc định trong Cài đặt: {}", piper_default_label),
+                theme::muted(),
+                12.0,
+            );
+            note(
+                ui,
+                "Đổi giọng dự án sẽ áp dụng cho tất cả các câu; có thể chỉnh riêng từng câu trong bảng phụ đề.",
                 theme::muted(),
                 12.0,
             );

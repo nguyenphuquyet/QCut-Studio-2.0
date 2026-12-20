@@ -3439,10 +3439,39 @@ impl App {
                     .desired_width(520.0)
                     .show_ctx(ui);
             });
-            field(ui, "Piper model / voice", |ui| {
-                TextEdit::singleline(&mut self.settings.piper_model)
-                    .desired_width(520.0)
-                    .show_ctx(ui);
+            field(ui, "Giọng Piper mặc định", |ui| {
+                let mut current = self.settings.piper_model.trim().to_string();
+                for v in &self.voices {
+                    if !current.is_empty()
+                        && basename(&current).eq_ignore_ascii_case(&basename(&v.path))
+                    {
+                        current = v.path.clone();
+                        break;
+                    }
+                }
+                self.settings.piper_model = current.clone();
+                let mut opts: Vec<(String, String)> = vec![(
+                    String::new(),
+                    "Mặc định — Nữ hoạt ngôn (CapcutNuHoatNgon)".to_string(),
+                )];
+                for v in &self.voices {
+                    let mut label = process::piper_voice_label(&v.name);
+                    if !v.ready {
+                        label.push_str(" (thiếu .json)");
+                    }
+                    opts.push((v.path.clone(), label));
+                }
+                if !current.is_empty()
+                    && !opts
+                        .iter()
+                        .any(|(p, _)| p.eq_ignore_ascii_case(current.as_str()))
+                {
+                    opts.push((
+                        current.clone(),
+                        format!("Tùy chỉnh: {}", process::piper_voice_label(&current)),
+                    ));
+                }
+                combo_owned(ui, "settings_piper_voice", &mut self.settings.piper_model, &opts);
             });
             field(ui, "FFmpeg", |ui| {
                 TextEdit::singleline(&mut self.settings.ffmpeg)

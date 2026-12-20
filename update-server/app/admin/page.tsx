@@ -2,6 +2,47 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { upload } from '@vercel/blob/client';
+import {
+  Alert,
+  Button,
+  Card,
+  Checkbox,
+  Col,
+  Divider,
+  Empty,
+  Flex,
+  Form,
+  Input,
+  Layout,
+  Popconfirm,
+  Progress,
+  Row,
+  Space,
+  Spin,
+  Tag,
+  Typography,
+  Upload,
+} from 'antd';
+import {
+  ApiOutlined,
+  CheckOutlined,
+  ClockCircleOutlined,
+  CloudDownloadOutlined,
+  CopyOutlined,
+  DeleteOutlined,
+  InboxOutlined,
+  InfoCircleOutlined,
+  LinkOutlined,
+  LockOutlined,
+  LogoutOutlined,
+  RocketOutlined,
+  ScissorOutlined,
+  SettingOutlined,
+  UserOutlined,
+} from '@ant-design/icons';
+
+const { Header, Content } = Layout;
+const { Title, Paragraph, Text } = Typography;
 
 interface Release {
   id: string;
@@ -21,6 +62,27 @@ interface SessionInfo {
   blobEnabled: boolean;
 }
 
+interface LoginValues {
+  username: string;
+  password: string;
+}
+
+interface PublishValues {
+  version: string;
+  fileName?: string;
+  downloadUrl: string;
+  notes?: string;
+  sha256?: string;
+  mandatory?: boolean;
+}
+
+function formatDateTime(value: string): string {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString('vi-VN');
+}
+
 async function sha256Hex(file: File): Promise<string | null> {
   if (!globalThis.crypto?.subtle) return null;
   if (file.size > 256 * 1024 * 1024) return null;
@@ -35,35 +97,14 @@ async function sha256Hex(file: File): Promise<string | null> {
   }
 }
 
-function formatSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB'];
-  let value = bytes;
-  let idx = 0;
-  while (value >= 1024 && idx < units.length - 1) {
-    value /= 1024;
-    idx += 1;
-  }
-  return `${value.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
-}
-
 export default function AdminPage() {
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [loadingSession, setLoadingSession] = useState(true);
-
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
   const [loggingIn, setLoggingIn] = useState(false);
 
   const [releases, setReleases] = useState<Release[]>([]);
   const [loadingReleases, setLoadingReleases] = useState(false);
 
-  const [version, setVersion] = useState('');
-  const [notes, setNotes] = useState('');
-  const [downloadUrl, setDownloadUrl] = useState('');
-  const [fileName, setFileName] = useState('');
-  const [sha256, setSha256] = useState('');
-  const [mandatory, setMandatory] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadPercent, setUploadPercent] = useState(0);
@@ -74,15 +115,15 @@ export default function AdminPage() {
   const [apiUrl, setApiUrl] = useState('/api/latest');
   const [copied, setCopied] = useState(false);
 
+  const [loginForm] = Form.useForm<LoginValues>();
+  const [form] = Form.useForm<PublishValues>();
+
   const loadSession = useCallback(async () => {
     setLoadingSession(true);
     try {
       const res = await fetch('/api/admin/session', { cache: 'no-store' });
       const data = (await res.json()) as SessionInfo;
       setSession(data);
-      if (data.authenticated) {
-        setUsername(data.username ?? '');
-      }
     } catch {
       setError('Không kết nối được máy chủ');
     } finally {
@@ -119,8 +160,7 @@ export default function AdminPage() {
     }
   }, [session?.authenticated, loadReleases]);
 
-  async function handleLogin(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleLogin(values: LoginValues) {
     setError('');
     setMessage('');
     setLoggingIn(true);
@@ -128,14 +168,14 @@ export default function AdminPage() {
       const res = await fetch('/api/admin/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify({ username: values.username, password: values.password }),
       });
       const data = (await res.json()) as { ok?: boolean; error?: string; username?: string };
       if (!res.ok) throw new Error(data.error ?? 'Đăng nhập thất bại');
-      setPassword('');
+      loginForm.setFieldValue('password', '');
       setSession((prev) => ({
         authenticated: true,
-        username: data.username ?? username,
+        username: data.username ?? values.username,
         credentialsConfigured: prev?.credentialsConfigured ?? true,
         blobEnabled: prev?.blobEnabled ?? false,
       }));
@@ -154,6 +194,8 @@ export default function AdminPage() {
       // ignore
     }
     setReleases([]);
+    setError('');
+    setMessage('');
     setSession((prev) =>
       prev
         ? { ...prev, authenticated: false, username: null }
@@ -184,14 +226,13 @@ export default function AdminPage() {
           }
         },
       });
-      setDownloadUrl(blob.url);
-      setFileName(file.name);
+      form.setFieldsValue({ downloadUrl: blob.url, fileName: file.name, sha256: '' });
       setUploadPercent(100);
       setUploadedName(file.name);
       const hash = await sha256Hex(file);
-      if (hash) setSha256(hash);
+      if (hash) form.setFieldValue('sha256', hash);
       setMessage(
-        `Đã tải lên ${file.name} (${formatSize(file.size)}).${hash ? ' Đã tự tính SHA-256.' : ''}`
+        `Đã tải lên ${file.name}.${hash ? ' Đã tự tính SHA-256.' : ''}`
       );
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Upload file thất bại');
@@ -200,36 +241,42 @@ export default function AdminPage() {
     }
   }
 
-  async function handlePublish(e: React.FormEvent) {
-    e.preventDefault();
+  async function handlePublish(values: PublishValues) {
     setError('');
     setMessage('');
     setPublishing(true);
     try {
+      const payload = {
+        version: (values.version ?? '').trim(),
+        notes: (values.notes ?? '').trim(),
+        downloadUrl: (values.downloadUrl ?? '').trim(),
+        fileName: (values.fileName ?? '').trim(),
+        sha256: (values.sha256 ?? '').trim(),
+        mandatory: Boolean(values.mandatory),
+      };
       const res = await fetch('/api/admin/releases', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          version,
-          notes,
-          downloadUrl,
-          fileName,
-          sha256,
-          mandatory,
-        }),
+        body: JSON.stringify(payload),
       });
       const data = (await res.json()) as { ok?: boolean; error?: string; release?: Release };
       if (!res.ok) throw new Error(data.error ?? 'Không phát hành được');
-      setMessage(`Đã phát hành phiên bản v${data.release?.version ?? version}.`);
-      setVersion('');
-      setNotes('');
-      setDownloadUrl('');
-      setFileName('');
-      setSha256('');
-      setMandatory(false);
+      setMessage(`Đã phát hành phiên bản v${data.release?.version ?? payload.version}.`);
+      form.resetFields();
       setUploadedName('');
       setUploadPercent(0);
-      await loadReleases();
+      // Vercel Blob can take a few seconds to propagate an overwrite to reads,
+      // so reflect the new release locally right away instead of re-fetching.
+      const created = data.release;
+      if (created) {
+        setReleases((prev) =>
+          [created, ...prev.filter((r) => r.version !== created.version)].sort((a, b) =>
+            b.version.localeCompare(a.version, undefined, { numeric: true })
+          )
+        );
+      } else {
+        await loadReleases();
+      }
     } catch (e2) {
       setError(e2 instanceof Error ? e2.message : 'Không phát hành được');
     } finally {
@@ -238,7 +285,6 @@ export default function AdminPage() {
   }
 
   async function handleDelete(release: Release) {
-    if (!window.confirm(`Xóa bản phát hành v${release.version}?`)) return;
     setError('');
     setMessage('');
     try {
@@ -246,7 +292,7 @@ export default function AdminPage() {
       const data = (await res.json()) as { ok?: boolean; error?: string };
       if (!res.ok) throw new Error(data.error ?? 'Không xóa được');
       setMessage(`Đã xóa phiên bản v${release.version}.`);
-      await loadReleases();
+      setReleases((prev) => prev.filter((r) => r.id !== release.id));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Không xóa được');
     }
@@ -264,287 +310,481 @@ export default function AdminPage() {
 
   if (loadingSession) {
     return (
-      <main className="center-page">
-        <div className="card login-card">
-          <p className="sub">Đang tải...</p>
-        </div>
-      </main>
+      <Layout style={{ minHeight: '100vh' }}>
+        <Content
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}
+        >
+          <Card style={{ width: '100%', maxWidth: 420 }}>
+            <Flex vertical align="center" gap={16} style={{ padding: '24px 0' }}>
+              <Spin size="large" />
+              <Text type="secondary">Đang tải...</Text>
+            </Flex>
+          </Card>
+        </Content>
+      </Layout>
     );
   }
 
   if (!session?.authenticated) {
     return (
-      <main className="center-page">
-        <form className="card login-card" onSubmit={handleLogin}>
-          <h2>Quản trị cập nhật</h2>
-          <p className="sub">Đăng nhập để phát hành phiên bản mới cho QCut Studio.</p>
-          {!session?.credentialsConfigured ? (
-            <div className="alert err">
-              Máy chủ chưa cấu hình tài khoản admin. Hãy đặt biến môi trường{' '}
-              <span className="mono">ADMIN_USERNAME</span> và{' '}
-              <span className="mono">ADMIN_PASSWORD</span> trên Vercel.
-            </div>
-          ) : null}
-          {error ? <div className="alert err">{error}</div> : null}
-          <div className="field">
-            <label htmlFor="admin-user">Tài khoản</label>
-            <input
-              id="admin-user"
-              type="text"
-              autoComplete="username"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              required
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="admin-pass">Mật khẩu</label>
-            <input
-              id="admin-pass"
-              type="password"
-              autoComplete="current-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-            />
-          </div>
-          <div className="row tight">
-            <button className="btn primary" type="submit" disabled={loggingIn}>
-              {loggingIn ? 'Đang đăng nhập...' : 'Đăng nhập'}
-            </button>
-            <a href="/">Về trang chủ</a>
-          </div>
-        </form>
-      </main>
+      <Layout style={{ minHeight: '100vh' }}>
+        <Content
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}
+        >
+          <Card
+            style={{
+              width: '100%',
+              maxWidth: 420,
+              boxShadow: '0 20px 50px rgba(15, 23, 42, 0.08)',
+            }}
+            styles={{ body: { padding: 28 } }}
+          >
+            <Flex align="center" gap={12} style={{ marginBottom: 18 }}>
+              <span className="brand-mark">
+                <img src="/logo.png" alt="QCut Studio" className="brand-logo" />
+              </span>
+              <div>
+                <Title level={4} style={{ margin: 0 }}>
+                  Quản trị cập nhật
+                </Title>
+                <Text type="secondary" style={{ fontSize: 12.5 }}>
+                  QCut Studio
+                </Text>
+              </div>
+            </Flex>
+            <Paragraph type="secondary" style={{ marginBottom: 20 }}>
+              Đăng nhập để phát hành phiên bản mới cho QCut Studio.
+            </Paragraph>
+
+            {!session?.credentialsConfigured ? (
+              <Alert
+                type="error"
+                showIcon
+                message="Máy chủ chưa cấu hình tài khoản admin"
+                description={
+                  <span>
+                    Hãy đặt biến môi trường <Text code>ADMIN_USERNAME</Text> và{' '}
+                    <Text code>ADMIN_PASSWORD</Text> trên Vercel.
+                  </span>
+                }
+                style={{ marginBottom: 16 }}
+              />
+            ) : null}
+            {error ? (
+              <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />
+            ) : null}
+
+            <Form
+              form={loginForm}
+              layout="vertical"
+              onFinish={handleLogin}
+              requiredMark={false}
+              size="large"
+            >
+              <Form.Item
+                name="username"
+                label="Tài khoản"
+                rules={[{ required: true, message: 'Nhập tài khoản' }]}
+              >
+                <Input
+                  prefix={<UserOutlined />}
+                  autoComplete="username"
+                  placeholder="Tài khoản quản trị"
+                />
+              </Form.Item>
+              <Form.Item
+                name="password"
+                label="Mật khẩu"
+                rules={[{ required: true, message: 'Nhập mật khẩu' }]}
+              >
+                <Input.Password
+                  prefix={<LockOutlined />}
+                  autoComplete="current-password"
+                  placeholder="Mật khẩu"
+                />
+              </Form.Item>
+              <Form.Item style={{ marginBottom: 12 }}>
+                <Button type="primary" htmlType="submit" block loading={loggingIn}>
+                  Đăng nhập
+                </Button>
+              </Form.Item>
+            </Form>
+            <Divider plain style={{ margin: '12px 0' }}>
+              hoặc
+            </Divider>
+            <Button block href="/" icon={<ScissorOutlined />}>
+              Về trang chủ
+            </Button>
+          </Card>
+        </Content>
+      </Layout>
     );
   }
 
   const latestId = releases[0]?.id;
 
   return (
-    <main className="page">
-      <div className="hero">
-        <div>
-          <h1>Quản trị cập nhật</h1>
-          <p>
-            Xin chào <strong>{session.username}</strong> · Phiên bản mới nhất tự động được trả về tại{' '}
-            <span className="mono">/api/latest</span>
-          </p>
-        </div>
-        <div className="row tight">
-          <span className={`pill ${session.blobEnabled ? 'ok' : 'warn'}`}>
-            {session.blobEnabled ? 'Vercel Blob: sẵn sàng' : 'Vercel Blob: chưa bật'}
-          </span>
-          <button className="btn small" onClick={handleLogout} type="button">
-            Đăng xuất
-          </button>
-        </div>
-      </div>
-
-      {error ? <div className="alert err">{error}</div> : null}
-      {message ? <div className="alert ok">{message}</div> : null}
-
-      <div className="grid">
-        <form className="card" onSubmit={handlePublish}>
-          <h2>Phát hành phiên bản mới</h2>
-          <p className="sub">
-            Nhập phiên bản và tải lên file cài đặt (khi bật Vercel Blob) hoặc dán URL tải xuống bên
-            ngoài (GitHub Releases, Google Drive...).
-          </p>
-
-          <div className="row">
-            <div className="field">
-              <label htmlFor="rel-version">Phiên bản</label>
-              <input
-                id="rel-version"
-                type="text"
-                placeholder="2.4.0"
-                value={version}
-                onChange={(e) => setVersion(e.target.value)}
-                required
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="rel-file">Tên file (tùy chọn)</label>
-              <input
-                id="rel-file"
-                type="text"
-                placeholder="QCut-Studio-2.4.0-win-x64.msi"
-                value={fileName}
-                onChange={(e) => setFileName(e.target.value)}
-              />
-            </div>
-          </div>
-
-          <div className="field">
-            <label>File cài đặt</label>
-            <div className={`upload-zone ${session.blobEnabled ? '' : 'disabled'}`}>
-              {session.blobEnabled ? (
-                <>
-                  <input
-                    type="file"
-                    disabled={uploading}
-                    onChange={(e) => {
-                      const file = e.target.files?.[0] ?? null;
-                      void handleFileSelected(file);
-                      e.target.value = '';
-                    }}
-                  />
-                  <div className="hint mt-12">
-                    File tối đa 1 GB, được tải trực tiếp lên Vercel Blob. SHA-256 được tự tính cho file
-                    dưới 256 MB.
-                  </div>
-                  {uploading ? (
-                    <>
-                      <div className="progress">
-                        <div style={{ width: `${uploadPercent}%` }} />
-                      </div>
-                      <div className="hint mt-12">Đang tải lên... {uploadPercent}%</div>
-                    </>
-                  ) : null}
-                  {uploadedName ? (
-                    <div className="hint mt-12">Đã tải lên: {uploadedName}</div>
-                  ) : null}
-                </>
-              ) : (
-                <div className="hint">
-                  Chưa cấu hình Vercel Blob. Hãy bật Blob store trong project Vercel để upload file
-                  trực tiếp, hoặc dán URL tải xuống bên dưới.
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div className="field">
-            <label htmlFor="rel-url">URL tải xuống</label>
-            <input
-              id="rel-url"
-              type="url"
-              placeholder="https://..."
-              value={downloadUrl}
-              onChange={(e) => setDownloadUrl(e.target.value)}
-              required
-            />
-            <span className="hint">
-              Ứng dụng dùng URL này cho nút “Tải xuống” và nút “Cập nhật”.
+    <Layout style={{ minHeight: '100vh' }}>
+      <Header
+        style={{
+          position: 'sticky',
+          top: 0,
+          zIndex: 20,
+          borderBottom: '1px solid #e8edf5',
+          paddingInline: 24,
+        }}
+      >
+        <div className="admin-header-inner">
+          <a href="/" className="brand">
+            <span className="brand-mark small">
+              <img src="/logo.png" alt="QCut Studio" className="brand-logo" />
             </span>
-          </div>
-
-          <div className="field">
-            <label htmlFor="rel-notes">Mô tả thay đổi</label>
-            <textarea
-              id="rel-notes"
-              placeholder="Các tính năng mới, sửa lỗi..."
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-            />
-          </div>
-
-          <div className="field">
-            <label htmlFor="rel-sha">SHA-256 (tùy chọn)</label>
-            <input
-              id="rel-sha"
-              type="text"
-              className="mono"
-              placeholder="64 ký tự hex"
-              value={sha256}
-              onChange={(e) => setSha256(e.target.value)}
-            />
-            <span className="hint">
-              Nếu có, ứng dụng sẽ kiểm tra mã băm sau khi tải và hủy nếu không khớp.
+            <span>
+              <span className="brand-name" style={{ fontSize: 17 }}>
+                QCut Studio
+              </span>
+              <span className="brand-sub">Quản trị cập nhật</span>
             </span>
-          </div>
+          </a>
+          <Space wrap size={8}>
+            <Tag
+              color={session.blobEnabled ? 'green' : 'orange'}
+              icon={<CloudDownloadOutlined />}
+              style={{ marginInlineEnd: 0 }}
+            >
+              {session.blobEnabled ? 'Vercel Blob: sẵn sàng' : 'Vercel Blob: chưa bật'}
+            </Tag>
+            <Button icon={<LogoutOutlined />} onClick={handleLogout}>
+              Đăng xuất
+            </Button>
+          </Space>
+        </div>
+      </Header>
 
-          <label className="checkbox">
-            <input
-              type="checkbox"
-              checked={mandatory}
-              onChange={(e) => setMandatory(e.target.checked)}
-            />
-            Bắt buộc cập nhật
-          </label>
-
-          <button
-            className="btn primary"
-            type="submit"
-            disabled={publishing || uploading || !downloadUrl || !version}
+      <Content>
+        <div className="admin-content">
+          <Flex
+            justify="space-between"
+            align="flex-end"
+            wrap
+            gap={12}
+            style={{ marginBottom: 20 }}
           >
-            {publishing ? 'Đang phát hành...' : 'Phát hành'}
-          </button>
-        </form>
-
-        <div className="card">
-          <h2>Đã phát hành</h2>
-          <p className="sub">
-            Ứng dụng tự so sánh phiên bản với phiên bản cao nhất trong danh sách.
-          </p>
-          <div className="field">
-            <label>URL kiểm tra cập nhật</label>
-            <div className="row tight">
-              <input
-                type="text"
-                readOnly
-                className="mono"
-                value={apiUrl}
-                style={{ flex: '1 1 220px' }}
-              />
-              <button className="btn small" type="button" onClick={handleCopyApi}>
-                {copied ? 'Đã sao chép' : 'Sao chép'}
-              </button>
+            <div>
+              <Title level={3} style={{ margin: 0 }}>
+                Quản trị cập nhật
+              </Title>
+              <Paragraph type="secondary" style={{ margin: '4px 0 0' }}>
+                Xin chào <Text strong>{session.username}</Text> · Phiên bản mới nhất tự động được trả
+                về tại <Text code>/api/latest</Text>
+              </Paragraph>
             </div>
-          </div>
+            <Button type="link" href="/" icon={<ScissorOutlined />} style={{ paddingInline: 0 }}>
+              Xem trang giới thiệu
+            </Button>
+          </Flex>
 
-          {loadingReleases ? <p className="sub">Đang tải danh sách...</p> : null}
-          {!loadingReleases && releases.length === 0 ? (
-            <p className="sub">Chưa có bản phát hành nào.</p>
+          {error ? (
+            <Alert
+              type="error"
+              showIcon
+              message={error}
+              style={{ marginBottom: 16 }}
+            />
+          ) : null}
+          {message ? (
+            <Alert
+              type="success"
+              showIcon
+              message={message}
+              style={{ marginBottom: 16 }}
+            />
           ) : null}
 
-          <div className="release-list">
-            {releases.map((release) => (
-              <div className="release-item" key={release.id}>
-                <div className="release-head">
-                  <strong>v{release.version}</strong>
-                  {release.id === latestId ? <span className="pill ok">Mới nhất</span> : null}
-                  {release.mandatory ? <span className="pill warn">Bắt buộc</span> : null}
-                </div>
-                <div className="release-meta">
-                  {release.fileName || '(không rõ tên file)'}
-                  {release.publishedAt
-                    ? ` · ${new Date(release.publishedAt).toLocaleString('vi-VN')}`
-                    : ''}
-                </div>
-                {release.notes ? <div className="release-notes">{release.notes}</div> : null}
-                <div className="release-meta mono">{release.downloadUrl}</div>
-                {release.sha256 ? (
-                  <div className="release-meta mono">SHA-256: {release.sha256}</div>
-                ) : null}
-                <div className="release-actions">
-                  <a
-                    className="btn small"
-                    href={release.downloadUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    style={{ textDecoration: 'none' }}
+          <Row gutter={[24, 24]}>
+            <Col xs={24} xl={11}>
+              <Card
+                title={
+                  <Space>
+                    <RocketOutlined style={{ color: '#2563eb' }} />
+                    Phát hành phiên bản mới
+                  </Space>
+                }
+                styles={{ body: { paddingTop: 16 } }}
+              >
+                <Paragraph type="secondary" style={{ marginBottom: 18 }}>
+                  Nhập phiên bản và tải lên file cài đặt (khi bật Vercel Blob) hoặc dán URL tải xuống
+                  từ máy chủ lưu trữ của bạn.
+                </Paragraph>
+
+                <Form form={form} layout="vertical" onFinish={handlePublish}>
+                  <Row gutter={12}>
+                    <Col xs={24} sm={12}>
+                      <Form.Item
+                        name="version"
+                        label="Phiên bản"
+                        rules={[
+                          { required: true, message: 'Nhập phiên bản' },
+                          {
+                            pattern: /^\d+(\.\d+){0,3}([-+][0-9A-Za-z.-]+)?$/,
+                            message: 'Ví dụ: 2.4.0',
+                          },
+                        ]}
+                      >
+                        <Input placeholder="2.4.0" prefix={<Text type="secondary">v</Text>} />
+                      </Form.Item>
+                    </Col>
+                    <Col xs={24} sm={12}>
+                      <Form.Item name="fileName" label="Tên file (tùy chọn)">
+                        <Input placeholder="QCut-Studio-2.4.0-win-x64.msi" />
+                      </Form.Item>
+                    </Col>
+                  </Row>
+
+                  <Form.Item label="File cài đặt">
+                    <div className={`upload-zone ${session.blobEnabled ? '' : 'disabled'}`}>
+                      <Upload.Dragger
+                        name="file"
+                        multiple={false}
+                        showUploadList={false}
+                        disabled={!session.blobEnabled || uploading}
+                        accept=".msi,.exe,.zip,.gz,.dmg"
+                        beforeUpload={(file) => {
+                          void handleFileSelected(file);
+                          return Upload.LIST_IGNORE;
+                        }}
+                      >
+                        <p className="ant-upload-drag-icon">
+                          <InboxOutlined style={{ color: '#2563eb' }} />
+                        </p>
+                        <p className="ant-upload-text">
+                          {uploading
+                            ? `Đang tải lên... ${uploadPercent}%`
+                            : 'Nhấn hoặc kéo thả file cài đặt vào đây'}
+                        </p>
+                        <p className="ant-upload-hint">
+                          {session.blobEnabled
+                            ? 'File tối đa 1 GB, được tải trực tiếp lên Vercel Blob. SHA-256 được tự tính cho file dưới 256 MB.'
+                            : 'Chưa cấu hình Vercel Blob. Hãy bật Blob store trong project Vercel để upload file trực tiếp, hoặc dán URL tải xuống bên dưới.'}
+                        </p>
+                      </Upload.Dragger>
+                      {uploading ? (
+                        <div style={{ padding: '10px 12px 12px' }}>
+                          <Progress percent={uploadPercent} status="active" />
+                        </div>
+                      ) : null}
+                      {uploadedName && !uploading ? (
+                        <Alert
+                          type="success"
+                          showIcon
+                          message={`Đã tải lên: ${uploadedName}`}
+                          style={{ marginTop: 12 }}
+                        />
+                      ) : null}
+                    </div>
+                  </Form.Item>
+
+                  <Form.Item
+                    name="downloadUrl"
+                    label="URL tải xuống"
+                    rules={[
+                      { required: true, message: 'Nhập URL tải xuống' },
+                      { type: 'url', message: 'URL phải bắt đầu bằng http:// hoặc https://' },
+                    ]}
+                    extra="Ứng dụng dùng URL này cho nút “Tải xuống” và nút “Cập nhật”."
                   >
-                    Mở link
-                  </a>
-                  <button
-                    className="btn small danger"
-                    type="button"
-                    onClick={() => handleDelete(release)}
+                    <Input placeholder="https://..." prefix={<LinkOutlined />} />
+                  </Form.Item>
+
+                  <Form.Item name="notes" label="Mô tả thay đổi">
+                    <Input.TextArea
+                      rows={5}
+                      placeholder="Các tính năng mới, sửa lỗi..."
+                      style={{ resize: 'vertical' }}
+                    />
+                  </Form.Item>
+
+                  <Form.Item
+                    name="sha256"
+                    label="SHA-256 (tùy chọn)"
+                    rules={[
+                      {
+                        pattern: /^$|^[a-fA-F0-9]{64}$/,
+                        message: 'SHA-256 phải gồm đúng 64 ký tự hex',
+                      },
+                    ]}
+                    extra="Nếu có, ứng dụng sẽ kiểm tra mã băm sau khi tải và hủy nếu không khớp."
                   >
-                    Xóa
-                  </button>
+                    <Input className="mono" placeholder="64 ký tự hex" />
+                  </Form.Item>
+
+                  <Form.Item name="mandatory" valuePropName="checked" style={{ marginBottom: 18 }}>
+                    <Checkbox>Bắt buộc cập nhật</Checkbox>
+                  </Form.Item>
+
+                  <Form.Item style={{ marginBottom: 0 }}>
+                    <Button
+                      type="primary"
+                      htmlType="submit"
+                      size="large"
+                      icon={<RocketOutlined />}
+                      loading={publishing}
+                      disabled={uploading}
+                      block
+                    >
+                      {publishing ? 'Đang phát hành...' : 'Phát hành'}
+                    </Button>
+                  </Form.Item>
+                </Form>
+              </Card>
+            </Col>
+
+            <Col xs={24} xl={13}>
+              <Card
+                title={
+                  <Space>
+                    <SettingOutlined style={{ color: '#7c3aed' }} />
+                    Đã phát hành
+                  </Space>
+                }
+                extra={<Tag color="blue">{releases.length} bản phát hành</Tag>}
+                styles={{ body: { paddingTop: 16 } }}
+              >
+                <Paragraph type="secondary" style={{ marginBottom: 14 }}>
+                  Ứng dụng tự so sánh phiên bản với phiên bản cao nhất trong danh sách.
+                </Paragraph>
+
+                <div style={{ marginBottom: 4 }}>
+                  <Text strong style={{ fontSize: 13 }}>
+                    URL kiểm tra cập nhật
+                  </Text>
+                  <Space.Compact style={{ width: '100%', marginTop: 6 }}>
+                    <Input readOnly value={apiUrl} prefix={<ApiOutlined />} className="mono" />
+                    <Button
+                      icon={copied ? <CheckOutlined /> : <CopyOutlined />}
+                      onClick={handleCopyApi}
+                    >
+                      {copied ? 'Đã sao chép' : 'Sao chép'}
+                    </Button>
+                  </Space.Compact>
                 </div>
-              </div>
-            ))}
-          </div>
-          <div className="footer-note">
-            QCut Studio gọi <span className="mono">GET /api/latest</span> khi khởi động và hiển thị
-            hộp thoại cập nhật ở giữa màn hình nếu phiên bản máy chủ cao hơn phiên bản ứng dụng.
-          </div>
+
+                <Divider style={{ margin: '18px 0' }} />
+
+                {loadingReleases ? (
+                  <Flex justify="center" style={{ padding: '32px 0' }}>
+                    <Spin tip="Đang tải danh sách...">
+                      <div style={{ width: 160, height: 48 }} />
+                    </Spin>
+                  </Flex>
+                ) : releases.length === 0 ? (
+                  <Empty
+                    image={Empty.PRESENTED_IMAGE_SIMPLE}
+                    description="Chưa có bản phát hành nào."
+                  />
+                ) : (
+                  <Flex vertical gap={12}>
+                    {releases.map((release) => (
+                      <Card
+                        key={release.id}
+                        size="small"
+                        style={{ borderRadius: 12, background: '#fbfdff' }}
+                        styles={{ body: { padding: 14 } }}
+                      >
+                        <Flex justify="space-between" align="center" wrap gap={8}>
+                          <Space wrap size={6}>
+                            <Text strong style={{ fontSize: 15 }}>
+                              v{release.version}
+                            </Text>
+                            {release.id === latestId ? (
+                              <Tag color="green" style={{ marginInlineEnd: 0 }}>
+                                Mới nhất
+                              </Tag>
+                            ) : null}
+                            {release.mandatory ? (
+                              <Tag color="orange" style={{ marginInlineEnd: 0 }}>
+                                Bắt buộc
+                              </Tag>
+                            ) : null}
+                          </Space>
+                          {release.publishedAt ? (
+                            <Text type="secondary" style={{ fontSize: 12 }}>
+                              <ClockCircleOutlined /> {formatDateTime(release.publishedAt)}
+                            </Text>
+                          ) : null}
+                        </Flex>
+
+                        <Text type="secondary" style={{ fontSize: 12.5, display: 'block', marginTop: 4 }}>
+                          {release.fileName || '(không rõ tên file)'}
+                        </Text>
+
+                        {release.notes ? (
+                          <Paragraph
+                            style={{
+                              whiteSpace: 'pre-wrap',
+                              margin: '8px 0 6px',
+                              fontSize: 13.5,
+                              color: '#334155',
+                            }}
+                          >
+                            {release.notes}
+                          </Paragraph>
+                        ) : null}
+
+                        <div className="mono muted">{release.downloadUrl}</div>
+                        {release.sha256 ? (
+                          <div className="mono muted" style={{ marginTop: 4 }}>
+                            SHA-256: {release.sha256}
+                          </div>
+                        ) : null}
+
+                        <Flex justify="flex-end" gap={8} style={{ marginTop: 10 }}>
+                          <Button
+                            size="small"
+                            icon={<LinkOutlined />}
+                            href={release.downloadUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            Mở link
+                          </Button>
+                          <Popconfirm
+                            title={`Xóa bản phát hành v${release.version}?`}
+                            description="Hành động này không thể hoàn tác."
+                            okText="Xóa"
+                            cancelText="Hủy"
+                            okButtonProps={{ danger: true }}
+                            onConfirm={() => handleDelete(release)}
+                          >
+                            <Button size="small" danger icon={<DeleteOutlined />}>
+                              Xóa
+                            </Button>
+                          </Popconfirm>
+                        </Flex>
+                      </Card>
+                    ))}
+                  </Flex>
+                )}
+
+                <Alert
+                  type="info"
+                  showIcon
+                  icon={<InfoCircleOutlined />}
+                  style={{ marginTop: 18 }}
+                  message="Cơ chế cập nhật"
+                  description={
+                    <span>
+                      QCut Studio gọi <Text code>GET /api/latest</Text> khi khởi động và hiển thị hộp
+                      thoại cập nhật ở giữa màn hình nếu phiên bản máy chủ cao hơn phiên bản ứng
+                      dụng.
+                    </span>
+                  }
+                />
+              </Card>
+            </Col>
+          </Row>
         </div>
-      </div>
-    </main>
+      </Content>
+    </Layout>
   );
 }

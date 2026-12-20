@@ -4,6 +4,7 @@ Máy chủ Next.js (App Router) triển khai trên Vercel để phát hành bả
 
 ## Chức năng
 
+- `/` — trang giới thiệu (landing page) giao diện sáng dùng Ant Design: giới thiệu tính năng, quy trình làm việc, ghi chú phát hành và nút tải bản mới nhất. Không hiển thị liên kết quản trị công khai.
 - `GET /api/latest` — API công khai (CORS `*`, `no-store`) trả về bản phát hành cao nhất:
   ```json
   {
@@ -16,7 +17,7 @@ Máy chủ Next.js (App Router) triển khai trên Vercel để phát hành bả
     "publishedAt": "2026-12-20T07:00:00.000Z"
   }
   ```
-- `/admin` — trang quản trị để đăng nhập, phát hành bản mới, tải file cài đặt lên Vercel Blob hoặc dán URL tải xuống bên ngoài, và xóa bản phát hành.
+- `/admin` — trang quản trị (Ant Design, giao diện sáng) để đăng nhập, phát hành bản mới, tải file cài đặt lên Vercel Blob hoặc dán URL tải xuống bên ngoài, và xóa bản phát hành.
 - `POST /api/admin/login`, `POST /api/admin/logout`, `GET /api/admin/session`
 - `GET /api/admin/releases`, `POST /api/admin/releases`, `DELETE /api/admin/releases/[id]`
 - `POST /api/upload` — cấp token upload trực tiếp lên Vercel Blob (chỉ khi đã đăng nhập admin).
@@ -26,7 +27,7 @@ Máy chủ Next.js (App Router) triển khai trên Vercel để phát hành bả
 ## Lưu trữ
 
 - **Khuyến nghị:** bật **Vercel Blob** cho project Vercel (Storage → Blob). Vercel tự thêm biến `BLOB_READ_WRITE_TOKEN`; khi đó admin có thể upload file cài đặt trực tiếp (tối đa 1 GB) và metadata được lưu tại `qcut-updates/releases.json` trên Blob.
-- Nếu chưa bật Blob, admin vẫn có thể phát hành bằng cách dán URL tải xuống bên ngoài (GitHub Releases, Google Drive, CDN...), nhưng trên Vercel metadata chưa lưu được nếu không có Blob.
+- Nếu chưa bật Blob, admin vẫn có thể phát hành bằng cách dán URL tải xuống bên ngoài (CDN, máy chủ lưu trữ riêng...), nhưng trên Vercel metadata chưa lưu được nếu không có Blob.
 - Khi chạy local (`npm run dev`) và không có Blob token, dữ liệu được lưu tạm tại `update-server/.data/releases.json`.
 
 ## Biến môi trường
@@ -60,7 +61,7 @@ npm install
 npm run build
 npm install -g vercel
 vercel login
-vercel link --project qcut-studio-updates
+vercel link --project qcut-studio-update
 vercel env add ADMIN_USERNAME production
 vercel env add ADMIN_PASSWORD production
 vercel env add ADMIN_SESSION_SECRET production
@@ -70,9 +71,10 @@ vercel --prod
 - Khi được hỏi giá trị `ADMIN_USERNAME`, nhập tài khoản admin bạn muốn dùng (ví dụ `quyetguic`).
 - Khi được hỏi `ADMIN_PASSWORD`, nhập mật khẩu admin mạnh (không ghi vào repo).
 - Sau khi deploy, vào Vercel Dashboard → project → Storage → tạo Blob store (hoặc chạy `vercel env pull` nếu đã tạo) để bật upload file. Biến `BLOB_READ_WRITE_TOKEN` sẽ tự có trong môi trường Production/Preview/Development.
-- Mở `https://<tên-project>.vercel.app/admin` để đăng nhập và phát hành bản mới.
+- Bản production hiện tại: `https://qcut-studio-update.vercel.app` — trang quản trị tại `https://qcut-studio-update.vercel.app/admin`.
+- Thư mục `vercel.json` đặt `"framework": "nextjs"` để Vercel nhận diện đúng project Next.js khi deploy bằng CLI.
 
-Nếu project được deploy với tên miền khác `qcut-studio-updates.vercel.app`, cập nhật URL kiểm tra mặc định bằng một trong các cách sau:
+Nếu project được deploy với tên miền khác `qcut-studio-update.vercel.app`, cập nhật URL kiểm tra mặc định bằng một trong các cách sau:
 
 1. Sửa `DEFAULT_UPDATE_URL` trong `src/update.rs` (và build lại), hoặc
 2. Build ứng dụng với biến `QCUT_UPDATE_URL=https://<domain>/api/latest`, hoặc

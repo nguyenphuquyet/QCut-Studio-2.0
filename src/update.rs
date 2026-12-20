@@ -12,7 +12,7 @@ use serde_json::Value;
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Default update endpoint served by the Next.js app in `update-server/`.
-pub const DEFAULT_UPDATE_URL: &str = "https://qcut-studio-updates.vercel.app/api/latest";
+pub const DEFAULT_UPDATE_URL: &str = "https://qcut-studio-update.vercel.app/api/latest";
 
 /// Update endpoint baked at build time (optional) or the default Vercel URL.
 pub fn default_update_url() -> String {

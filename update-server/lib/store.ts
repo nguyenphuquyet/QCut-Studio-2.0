@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { del, list, put } from '@vercel/blob';
+import { list, put } from '@vercel/blob';
 
 export interface Release {
   id: string;
@@ -86,12 +86,18 @@ function normalizeRelease(raw: Partial<Release>): Release | null {
 }
 
 async function readBlobReleases(): Promise<Release[]> {
-  const { blobs } = await list({ prefix: BLOB_PREFIX, limit: 20 });
+  const { blobs } = await list({ prefix: BLOB_RELEASES_PATH, limit: 1 });
   const meta =
     blobs.find((b) => b.pathname === BLOB_RELEASES_PATH) ??
     blobs.find((b) => b.pathname.endsWith('releases.json'));
   if (!meta) return [];
-  const res = await fetch(meta.url, { cache: 'no-store' });
+  // Public Blob URLs are CDN-cached; append a cache-busting query so admin
+  // updates/deletes are visible immediately after writing releases.json.
+  const sep = meta.url.includes('?') ? '&' : '?';
+  const res = await fetch(`${meta.url}${sep}v=${Date.now()}`, {
+    cache: 'no-store',
+    headers: { 'Cache-Control': 'no-cache' },
+  });
   if (!res.ok) return [];
   const data: unknown = await res.json();
   if (!Array.isArray(data)) return [];
@@ -106,6 +112,7 @@ async function writeBlobReleases(items: Release[]): Promise<void> {
     addRandomSuffix: false,
     allowOverwrite: true,
     contentType: 'application/json',
+    cacheControlMaxAge: 60,
   });
 }
 

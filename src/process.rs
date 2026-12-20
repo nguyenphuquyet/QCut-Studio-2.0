@@ -296,7 +296,8 @@ pub fn resolve_tools(mut s: Settings, data_root: &Path) -> Settings {
         }
     }
     if piper_model.is_empty() {
-        // No voice configured yet: use the first bundled Piper voice so TTS works out of the box.
+        // No voice configured yet: prefer the bundled lively female voice, then
+        // fall back to the first available bundled Piper voice.
         if let Ok(entries) = std::fs::read_dir(root.join("models").join("piper")) {
             let mut names: Vec<PathBuf> = entries
                 .filter_map(|e| e.ok().map(|e| e.path()))
@@ -310,8 +311,16 @@ pub fn resolve_tools(mut s: Settings, data_root: &Path) -> Settings {
                 })
                 .collect();
             names.sort();
-            if let Some(first) = names.into_iter().next() {
-                piper_model = first.to_string_lossy().to_string();
+            let preferred = names
+                .iter()
+                .find(|p| {
+                    p.file_name()
+                        .map(|n| n.to_string_lossy().eq_ignore_ascii_case(DEFAULT_PIPER_VOICE_FILE))
+                        .unwrap_or(false)
+                })
+                .cloned();
+            if let Some(pick) = preferred.or_else(|| names.into_iter().next()) {
+                piper_model = pick.to_string_lossy().to_string();
             }
         }
     }
@@ -377,6 +386,30 @@ pub fn resolve_whisper_model(value: &str, data_root: &Path) -> String {
         .or_else(|| installed.first())
         .map(|m| m.path.clone())
         .unwrap_or_default()
+}
+
+/// Bundled default Piper voice (`Nữ hoạt ngôn`).
+pub const DEFAULT_PIPER_VOICE_FILE: &str = "CapcutNuHoatNgon.onnx";
+
+/// Friendly Vietnamese label for a Piper voice name or path.
+pub fn piper_voice_label(name_or_path: &str) -> String {
+    let file = name_or_path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(name_or_path)
+        .trim();
+    let stem = if file.to_ascii_lowercase().ends_with(".onnx") && file.len() > 5 {
+        &file[..file.len() - 5]
+    } else if file.to_ascii_lowercase().ends_with(".json") && file.len() > 5 {
+        &file[..file.len() - 5]
+    } else {
+        file
+    };
+    match stem.to_ascii_lowercase().as_str() {
+        "capcutnuhoatngon" => format!("Nữ hoạt ngôn ({})", stem),
+        "capcutnamtutin" => format!("Nam tự tin ({})", stem),
+        _ => stem.to_string(),
+    }
 }
 
 #[derive(Clone)]

@@ -1,5 +1,5 @@
 {
-  "name": "qcut-studio-updates",
+  "name": "qcut-studio-update",
   "version": "1.0.0",
   "private": true,
   "scripts": {
@@ -9,7 +9,10 @@
     "lint": "next lint"
   },
   "dependencies": {
+    "@ant-design/icons": "^6.3.4",
+    "@ant-design/nextjs-registry": "^1.3.0",
     "@vercel/blob": "^3.0.0",
+    "antd": "^6.7.4",
     "next": "^16.5.3",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"

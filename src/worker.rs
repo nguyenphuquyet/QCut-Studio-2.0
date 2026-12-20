@@ -996,10 +996,16 @@ fn dubbing_job(db: &Db, job: &Job, p: &Project) -> Result<(), String> {
                 .collect()
         })
         .unwrap_or_default();
+    let settings = resolve_tools(db.get_settings(false)?, &db.root);
     let sorted = ordered_segments(p)?;
-    let selected: Vec<&Segment> = sorted
+    let selected: Vec<Segment> = sorted
         .into_iter()
         .filter(|s| ids.is_empty() || ids.iter().any(|x| x == &s.id))
+        .map(|s| {
+            let mut owned = s.clone();
+            owned.voice = tts::effective_voice(&settings, p, s);
+            owned
+        })
         .collect();
     let total = selected.len();
     let mut failed: Vec<String> = Vec::new();
@@ -1048,8 +1054,10 @@ fn dubbing_job(db: &Db, job: &Job, p: &Project) -> Result<(), String> {
             };
             let matches = {
                 let current = &next.segments[pos];
+                let mut normalized = current.clone();
+                normalized.voice = tts::effective_voice(&settings, next, current);
                 let c_window = speech_window(next, current);
-                tts_fingerprint(current) == s_fp
+                tts_fingerprint(&normalized) == s_fp
                     && c_window.start == s_window.start
                     && c_window.end == s_window.end
                     && c_window.duration == s_window.duration
