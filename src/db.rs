@@ -608,6 +608,14 @@ impl Db {
             obj.remove("hasApiKey");
         }
         let mut settings: Settings = serde_json::from_value(value).unwrap_or_default();
+        // Migrate the previous small default context window (8k in / 4k out)
+        // to the new defaults (500k in / 128k out).
+        if (settings.translation_input_tokens - 8192.0).abs() < 0.5 {
+            settings.translation_input_tokens = 500_000.0;
+        }
+        if (settings.translation_output_tokens - 4096.0).abs() < 0.5 {
+            settings.translation_output_tokens = 128_000.0;
+        }
         settings.export_dir = export_dir;
         settings.has_api_key = encrypted.is_some();
         if secret {
