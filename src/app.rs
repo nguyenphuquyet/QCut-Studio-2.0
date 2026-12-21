@@ -1143,36 +1143,41 @@ impl App {
     }
 
     fn poll(&mut self, ctx: &Context) {
+        // Audio preview first: while a new audio window is priming (FFmpeg
+        // startup / first decoded chunk), hold the playback clock so video,
+        // subtitles and dubbing voice always start together.
+        let audio_ready = self.audio.update(
+            &self.db,
+            self.project.as_ref(),
+            self.playhead,
+            self.playing,
+            self.preview_volume,
+            self.preview_muted,
+        );
+
         // Playback clock
         if self.playing {
-            let now = Instant::now();
-            let dt = now.duration_since(self.last_tick).as_secs_f64().clamp(0.0, 0.25);
-            self.last_tick = now;
-            let dur = self
-                .project
-                .as_ref()
-                .and_then(|p| p.media.as_ref())
-                .map(|m| m.duration)
-                .unwrap_or(0.0);
-            self.playhead += dt;
-            if self.playhead >= dur || dur <= 0.0 {
-                self.playhead = dur.max(0.0);
-                self.playing = false;
-            } else {
+            if !audio_ready {
+                self.last_tick = Instant::now();
                 ctx.request_repaint_after(Duration::from_millis(16));
+            } else {
+                let now = Instant::now();
+                let dt = now.duration_since(self.last_tick).as_secs_f64().clamp(0.0, 0.25);
+                self.last_tick = now;
+                let dur = self
+                    .project
+                    .as_ref()
+                    .and_then(|p| p.media.as_ref())
+                    .map(|m| m.duration)
+                    .unwrap_or(0.0);
+                self.playhead += dt;
+                if self.playhead >= dur || dur <= 0.0 {
+                    self.playhead = dur.max(0.0);
+                    self.playing = false;
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(16));
+                }
             }
-        }
-
-        // Audio preview follows the playback clock.
-        {
-            self.audio.update(
-                &self.db,
-                self.project.as_ref(),
-                self.playhead,
-                self.playing,
-                self.preview_volume,
-                self.preview_muted,
-            );
         }
 
         // Jobs polling

@@ -86,8 +86,10 @@ fn build_plan(db: &Db, p: &Project, t0: f64) -> Option<MixPlan> {
         ));
     }
     for (k, (idx, delay_ms, vol, _)) in dub_inputs.iter().enumerate() {
+        // adelay takes integer milliseconds per channel.
+        let delay_ms = delay_ms.round() as i64;
         filters.push(format!(
-            "[{}:a:0]{},volume={},adelay={:.1}|{:.1}[d{}]",
+            "[{}:a:0]{},volume={},adelay={}|{}[d{}]",
             idx, norm, vol, delay_ms, delay_ms, k
         ));
         dub_labels.push(format!("[d{}]", k));
@@ -244,6 +246,10 @@ struct Playback {
     stop: Arc<AtomicBool>,
     child: Child,
     window_end: f64,
+    /// Set by the reader thread once the first decoded audio chunk is queued.
+    primed: Arc<AtomicBool>,
+    /// True once the sink has been started (after priming).
+    started: bool,
 }
 
 impl Drop for Playback {
@@ -262,6 +268,8 @@ pub struct AudioPlayer {
     current: Option<Playback>,
     /// Đang phát nhưng không có nguồn tiếng nào (tránh dựng lại graph mỗi frame).
     silent: bool,
+    /// Playhead ở lần update trước, để phát hiện seek/nhảy vị trí khi đang phát.
+    last_t: f64,
     pub last_error: String,
 }
 
@@ -273,6 +281,7 @@ impl AudioPlayer {
             out_failed: false,
             current: None,
             silent: false,
+            last_t: f64::NAN,
             last_error: String::new(),
         }
     }
@@ -315,6 +324,10 @@ impl AudioPlayer {
                 return;
             }
         };
+        // Keep the audio paused while FFmpeg starts and decodes the first
+        // chunk; the playback clock is held until `primed` is set so video and
+        // sound always start from the same playhead position.
+        sink.pause();
         let mut cmd = hidden_command(&self.ffmpeg);
         cmd.args(&plan.args)
             .stdin(Stdio::null())
@@ -334,14 +347,19 @@ impl AudioPlayer {
             return;
         };
         let stop = Arc::new(AtomicBool::new(false));
+        let primed = Arc::new(AtomicBool::new(false));
         {
             let sink = Arc::clone(&sink);
             let stop = Arc::clone(&stop);
+            let primed = Arc::clone(&primed);
             std::thread::spawn(move || {
                 let mut raw = vec![0u8; CHUNK_FRAMES * CHANNELS as usize * 4];
+                // Sink::len() counts queued samples, so bound the queue in
+                // samples (MAX_QUEUED chunks of audio ≈ 0.6 s of headroom).
+                let max_queued_samples = MAX_QUEUED * CHUNK_FRAMES * CHANNELS as usize;
                 loop {
-                    while sink.len() > MAX_QUEUED && !stop.load(Ordering::Relaxed) {
-                        std::thread::sleep(Duration::from_millis(15));
+                    while sink.len() > max_queued_samples && !stop.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(10));
                     }
                     if stop.load(Ordering::Relaxed) || stdout.read_exact(&mut raw).is_err() {
                         break;
@@ -351,7 +369,11 @@ impl AudioPlayer {
                         .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
                         .collect();
                     sink.append(SamplesBuffer::new(CHANNELS, RATE, samples));
+                    primed.store(true, Ordering::Relaxed);
                 }
+                // Never leave the playback clock waiting if FFmpeg produced no
+                // output (e.g. a filter error): fall back to silent playback.
+                primed.store(true, Ordering::Relaxed);
             });
         }
         self.last_error.clear();
@@ -360,10 +382,14 @@ impl AudioPlayer {
             stop,
             child,
             window_end: plan.window_end,
+            primed,
+            started: false,
         });
     }
 
-    /// Gọi mỗi frame trong `poll`.
+    /// Gọi mỗi frame trong `poll`. Trả về `true` khi đồng hồ phát (video/phụ đề)
+    /// được phép chạy tiếp; trả về `false` trong lúc chờ FFmpeg nạp chunk âm
+    /// thanh đầu tiên để hình và tiếng luôn khớp nhau.
     pub fn update(
         &mut self,
         db: &Db,
@@ -372,26 +398,38 @@ impl AudioPlayer {
         playing: bool,
         volume: f32,
         muted: bool,
-    ) {
+    ) -> bool {
         let Some(p) = project else {
             self.stop();
-            return;
+            return true;
         };
         if !playing {
             self.stop();
-            return;
+            return true;
         }
         if let Some(c) = &self.current {
-            // Hết cửa sổ câu lồng tiếng: dựng lại từ playhead hiện tại.
-            if t >= c.window_end - 1.0 {
+            // Hết cửa sổ câu lồng tiếng hoặc playhead nhảy (seek/skip): dựng
+            // lại audio từ đúng vị trí playhead hiện tại.
+            if t >= c.window_end - 1.0 || (t - self.last_t).abs() > 0.5 {
                 self.current = None;
             }
         }
+        self.last_t = t;
         if self.current.is_none() && !self.silent && !self.ffmpeg.trim().is_empty() {
             self.start(db, p, t);
         }
-        if let Some(c) = &self.current {
-            c.sink.set_volume(if muted { 0.0 } else { volume.clamp(0.0, 1.0) });
+        if let Some(c) = &mut self.current {
+            c.sink
+                .set_volume(if muted { 0.0 } else { volume.clamp(0.0, 1.0) });
+            if !c.started {
+                if c.primed.load(Ordering::Relaxed) {
+                    c.sink.play();
+                    c.started = true;
+                } else {
+                    return false;
+                }
+            }
         }
+        true
     }
 }
