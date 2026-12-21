@@ -250,6 +250,10 @@ fn main() -> eframe::Result {
         .with_fullsize_content_view(cfg!(target_os = "macos"))
         .with_titlebar_shown(!cfg!(target_os = "macos"))
         .with_title_shown(!cfg!(target_os = "macos"))
+        // macOS: hide the native traffic lights and draw them ourselves so
+        // they are vertically centred with the 48px app header instead of
+        // sitting higher in the transparent titlebar strip.
+        .with_titlebar_buttons_shown(!cfg!(target_os = "macos"))
         .with_resizable(true)
         .with_transparent(false)
         .with_title(WINDOW_TITLE);

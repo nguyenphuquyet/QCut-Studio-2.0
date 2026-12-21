@@ -1011,7 +1011,19 @@ impl App {
             Pos2::new(rect.right() - WIN_W, rect.top()),
             rect.right_bottom(),
         );
-        if !mac {
+        if mac {
+            let lights_rect = Rect::from_min_size(
+                rect.min,
+                Vec2::new(sh::MAC_TITLE_INSET, rect.height()),
+            );
+            let mut lights_ui = region_ui(
+                ui,
+                lights_rect,
+                "hdr_mac_traffic_lights",
+                Layout::left_to_right(Align::Center),
+            );
+            sh::window_controls(&mut lights_ui, lights_rect);
+        } else {
             let mut win_ui = region_ui(
                 ui,
                 win_rect,
