@@ -582,6 +582,115 @@ fn read_text(kind: Kind, data: &Value) -> Result<Option<String>, String> {
     }
 }
 
+/// Pull the model's reasoning/thinking text (if the provider returns it) so
+/// the app's agent console can show what the AI analysed before translating.
+fn extract_reasoning(kind: Kind, data: &Value) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let push_value = |parts: &mut Vec<String>, value: Option<&Value>| {
+        match value {
+            Some(Value::String(s)) if !s.trim().is_empty() => parts.push(s.clone()),
+            Some(Value::Array(items)) => {
+                for item in items {
+                    if let Some(s) = item.as_str() {
+                        if !s.trim().is_empty() {
+                            parts.push(s.to_string());
+                        }
+                    } else if let Some(s) = item
+                        .get("text")
+                        .or_else(|| item.get("summary"))
+                        .and_then(Value::as_str)
+                    {
+                        if !s.trim().is_empty() {
+                            parts.push(s.to_string());
+                        }
+                    }
+                }
+            }
+            Some(Value::Object(obj)) => {
+                if let Some(s) = obj
+                    .get("text")
+                    .or_else(|| obj.get("content"))
+                    .or_else(|| obj.get("summary"))
+                    .and_then(Value::as_str)
+                {
+                    if !s.trim().is_empty() {
+                        parts.push(s.to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    };
+    match kind {
+        Kind::Ollama => {
+            if let Some(msg) = data.get("message") {
+                push_value(&mut parts, msg.get("thinking"));
+                push_value(&mut parts, msg.get("reasoning"));
+                push_value(&mut parts, msg.get("reasoning_content"));
+            }
+            push_value(&mut parts, data.get("thinking"));
+        }
+        Kind::Anthropic => {
+            if let Some(arr) = data.get("content").and_then(Value::as_array) {
+                for block in arr {
+                    let ty = block.get("type").and_then(Value::as_str).unwrap_or("");
+                    if ty == "thinking" || ty == "redacted_thinking" {
+                        if let Some(s) = block
+                            .get("thinking")
+                            .or_else(|| block.get("text"))
+                            .and_then(Value::as_str)
+                        {
+                            if !s.trim().is_empty() {
+                                parts.push(s.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Kind::Gemini => {
+            if let Some(parts_arr) = data
+                .get("candidates")
+                .and_then(Value::as_array)
+                .and_then(|c| c.first())
+                .and_then(|c| c.get("content"))
+                .and_then(|c| c.get("parts"))
+                .and_then(Value::as_array)
+            {
+                for part in parts_arr {
+                    if part.get("thought").and_then(Value::as_bool).unwrap_or(false) {
+                        if let Some(s) = part.get("text").and_then(Value::as_str) {
+                            if !s.trim().is_empty() {
+                                parts.push(s.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Kind::OpenAi => {
+            if let Some(msg) = data
+                .get("choices")
+                .and_then(Value::as_array)
+                .and_then(|c| c.first())
+                .and_then(|c| c.get("message"))
+            {
+                push_value(&mut parts, msg.get("reasoning_content"));
+                push_value(&mut parts, msg.get("reasoning"));
+                push_value(&mut parts, msg.get("thinking"));
+                push_value(&mut parts, msg.get("reasoning_details"));
+            }
+        }
+    }
+    let joined = parts
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    joined
+}
+
 fn agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
@@ -706,6 +815,7 @@ fn call_one(
     max_output_tokens: f64,
     reasoning: Option<&str>,
     check: &dyn Fn() -> bool,
+    report: &dyn Fn(&str, &str),
 ) -> Result<HashMap<String, String>, CallError> {
     let kind = kind_of(cfg);
     // Follow the output token limit configured in Settings exactly; if the
@@ -753,21 +863,69 @@ fn call_one(
                 wait_ms: 0.0,
             })?;
             let body_text = serde_json::to_string(&req.body).unwrap_or_else(|_| "{}".into());
-            let (status, headers, text) = match http_post(&req.url, &req.headers, &body_text) {
+            let model_label = if cfg.name.trim().is_empty() {
+                cfg.model.clone()
+            } else {
+                format!("{} ({})", cfg.name.trim(), cfg.model)
+            };
+            let attempt_note = if attempt > 0 {
+                format!(" · lần thử {}", attempt + 1)
+            } else {
+                String::new()
+            };
+            let reasoning_note = o
+                .reasoning
+                .as_deref()
+                .filter(|r| !r.trim().is_empty())
+                .map(|r| format!(" · reasoning {}", r.trim()))
+                .unwrap_or_default();
+            report(
+                "wait",
+                &format!(
+                    "Gửi yêu cầu tới {} · ~{} token vào, tối đa {} token ra{}{} · đang chờ AI suy nghĩ…",
+                    model_label, tokens, o.max_tokens, reasoning_note, attempt_note
+                ),
+            );
+            let wait_t0 = Instant::now();
+            let http = http_post(&req.url, &req.headers, &body_text);
+            let wait_secs = wait_t0.elapsed().as_secs_f64();
+            let (status, headers, text) = match http {
                 HttpOutcome::Ok {
                     status,
                     headers,
                     text,
-                } => (status, headers, text),
+                } => {
+                    report(
+                        "reply",
+                        &format!(
+                            "Nhận phản hồi HTTP {} sau {:.1}s",
+                            status, wait_secs
+                        ),
+                    );
+                    (status, headers, text)
+                }
                 HttpOutcome::Status {
                     status,
                     headers,
                     text,
-                } => (status, headers, text),
+                } => {
+                    report(
+                        "reply",
+                        &format!(
+                            "Nhận phản hồi HTTP {} sau {:.1}s",
+                            status, wait_secs
+                        ),
+                    );
+                    (status, headers, text)
+                }
                 HttpOutcome::Transport(e) => {
                     if let Some(id) = entry_id.take() {
                         release_tokens(&rl_key, id);
                     }
+                    report(
+                        "err",
+                        &format!("Lỗi kết nối sau {:.1}s: {}", wait_secs, e),
+                    );
                     return Err(AttemptFail {
                         kind: ErrKind::Other,
                         msg: e,
@@ -785,6 +943,7 @@ fn call_one(
                     if let Some(id) = entry_id.take() {
                         release_tokens(&rl_key, id);
                     }
+                    report("warn", &format!("QCut AI trả về HTTP {}", status));
                     let msg = match status {
                         401 => "Phiên đăng nhập QCut AI đã hết hạn. Vui lòng đăng nhập lại.",
                         402 => "Số dư QCut AI không đủ. Vui lòng nạp thêm tiền trong ứng dụng.",
@@ -798,6 +957,14 @@ fn call_one(
                     });
                 }
                 let msg = format!("HTTP {}: {}", status, text.chars().take(300).collect::<String>());
+                report(
+                    "warn",
+                    &format!(
+                        "Provider trả về HTTP {}: {}",
+                        status,
+                        truncate_chars(&text.replace('\r', " ").replace('\n', " "), 160)
+                    ),
+                );
                 if let Some(id) = entry_id.take() {
                     release_tokens(&rl_key, id);
                 }
@@ -906,12 +1073,19 @@ fn call_one(
                         if !original.is_empty() {
                             mark_reasoning_rejected(cfg, &original);
                         }
+                        report(
+                            "retry",
+                            "Model không hỗ trợ tham số reasoning — đã tắt reasoning và thử lại",
+                        );
                     } else if low.contains("max_completion_tokens") {
                         o.use_mct = true;
+                        report("retry", "Đổi sang tham số max_completion_tokens và thử lại");
                     } else if low.contains("temperature") {
                         o.no_temp = true;
-                    } else {
+                        report("retry", "Model không nhận temperature — bỏ temperature và thử lại");
+                    } else if o.json_mode {
                         o.json_mode = false;
+                        report("retry", "Model không nhận JSON mode — tắt JSON mode và thử lại");
                     }
                 }
                 return Err(AttemptFail {
@@ -923,6 +1097,14 @@ fn call_one(
             let data: Value = match serde_json::from_str(&text) {
                 Ok(v) => v,
                 Err(_) => {
+                    report(
+                        "err",
+                        &format!(
+                            "Phản hồi không phải JSON (kiểm tra Base URL {}): {}",
+                            req.url,
+                            truncate_chars(&text.replace('\r', " ").replace('\n', " "), 120)
+                        ),
+                    );
                     return Err(AttemptFail {
                         kind: ErrKind::Fatal,
                         msg: format!(
@@ -937,6 +1119,7 @@ fn call_one(
             if let Some(err) = data.get("error").filter(|e| !e.is_null()) {
                 o.json_mode = false;
                 if cfg.model.eq_ignore_ascii_case("qcut-platform") {
+                    report("err", "QCut AI báo lỗi khi xử lý yêu cầu");
                     return Err(AttemptFail {
                         kind: ErrKind::Fatal,
                         msg: "Dịch vụ AI nền tảng tạm thời không khả dụng. Vui lòng thử lại sau ít phút."
@@ -949,11 +1132,26 @@ fn call_one(
                     .and_then(Value::as_str)
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| err.to_string());
+                report(
+                    "warn",
+                    &format!("Provider báo lỗi: {}", truncate_chars(&msg, 200)),
+                );
                 return Err(AttemptFail {
                     kind: ErrKind::Other,
                     msg: format!("Provider: {}", msg),
                     wait_ms: 0.0,
                 });
+            }
+            let thought = extract_reasoning(kind, &data);
+            if !thought.trim().is_empty() {
+                let total_chars = thought.chars().count();
+                let clipped = truncate_chars(thought.trim(), 6000);
+                let suffix = if total_chars > 6000 {
+                    "\n… (đã rút gọn phần suy nghĩ)"
+                } else {
+                    ""
+                };
+                report("think", &format!("{}{}", clipped, suffix));
             }
             if let Some(total) = data
                 .get("usage")
@@ -984,11 +1182,26 @@ fn call_one(
         })();
 
         match outcome {
-            Ok(map) => return Ok(map),
+            Ok(map) => {
+                report(
+                    "ok",
+                    &format!("AI trả về bản dịch cho {} câu", map.len()),
+                );
+                return Ok(map);
+            }
             Err(fail) => {
                 match fail.kind {
                     ErrKind::Cancelled => return Err(CallError::cancelled()),
                     ErrKind::Fatal | ErrKind::TooLarge => {
+                        if fail.kind == ErrKind::TooLarge {
+                            report(
+                                "warn",
+                                &format!(
+                                    "Yêu cầu vượt giới hạn model: {}",
+                                    truncate_chars(&fail.msg, 180)
+                                ),
+                            );
+                        }
                         return Err(CallError {
                             kind: fail.kind,
                             msg: fail.msg,
@@ -996,6 +1209,13 @@ fn call_one(
                         })
                     }
                     ErrKind::Parse if batch_ids.len() >= 2 => {
+                        report(
+                            "warn",
+                            &format!(
+                                "Kết quả AI trả về chưa khớp: {}",
+                                truncate_chars(&fail.msg, 180)
+                            ),
+                        );
                         return Err(CallError {
                             kind: ErrKind::Parse,
                             msg: fail.msg,
@@ -1011,6 +1231,13 @@ fn call_one(
                 };
                 if fail.wait_ms > 0.0 && rate_waits < 6 {
                     rate_waits += 1;
+                    report(
+                        "retry",
+                        &format!(
+                            "Bị giới hạn tốc độ — chờ {:.0}s rồi thử lại…",
+                            fail.wait_ms / 1000.0
+                        ),
+                    );
                     sleep_ms(fail.wait_ms as u64, check)?;
                     continue;
                 }
@@ -1018,6 +1245,14 @@ fn call_one(
                     o.max_tokens = (o.max_tokens * 1.5).round().min(o.max_tokens_cap);
                 }
                 if attempt < 2 {
+                    report(
+                        "retry",
+                        &format!(
+                            "Thử lại lần {} sau lỗi: {}",
+                            attempt + 2,
+                            truncate_chars(&last, 160)
+                        ),
+                    );
                     sleep_ms(1000 * (attempt as u64 + 1), check)?;
                 }
                 attempt += 1;
@@ -1041,6 +1276,7 @@ fn call_split<F>(
     batch: &[Segment],
     limits: &CallLimits,
     check: &dyn Fn() -> bool,
+    report: &dyn Fn(&str, &str),
 ) -> Result<HashMap<String, String>, CallError>
 where
     F: Fn(&[Segment]) -> String,
@@ -1062,6 +1298,7 @@ where
         limits.output_tokens,
         limits.reasoning.as_deref(),
         check,
+        report,
     ) {
         Ok(m) => Ok(m),
         Err(e) => {
@@ -1076,7 +1313,26 @@ where
                 return Err(e);
             }
             let mid = (batch.len() + 1) / 2;
-            let a_res = call_split(cfg, temperature, system, make_user, &batch[..mid], limits, check);
+            report(
+                "split",
+                &format!(
+                    "Chia {} câu thành 2 phần {} + {} câu để xử lý lại ({})",
+                    batch.len(),
+                    mid,
+                    batch.len() - mid,
+                    truncate_chars(&e.msg.replace('\n', " "), 140)
+                ),
+            );
+            let a_res = call_split(
+                cfg,
+                temperature,
+                system,
+                make_user,
+                &batch[..mid],
+                limits,
+                check,
+                report,
+            );
             let a_err_fatal = a_res
                 .as_ref()
                 .err()
@@ -1085,28 +1341,66 @@ where
             if a_err_fatal {
                 return a_res.map(|_| HashMap::new());
             }
-            let b_res = call_split(cfg, temperature, system, make_user, &batch[mid..], limits, check);
+            let b_res = call_split(
+                cfg,
+                temperature,
+                system,
+                make_user,
+                &batch[mid..],
+                limits,
+                check,
+                report,
+            );
             match (a_res, b_res) {
                 (Ok(mut a), Ok(b)) => {
                     a.extend(b);
+                    report(
+                        "ok",
+                        &format!("Ghép 2 phần: đã dịch đủ {} câu", batch.len()),
+                    );
                     Ok(a)
                 }
                 (Ok(a), Err(mut eb)) => {
+                    let done = a.len();
                     for (k, v) in a {
                         eb.partial.entry(k).or_insert(v);
                     }
+                    report(
+                        "warn",
+                        &format!(
+                            "Một phần {} câu xong, phần còn lại lỗi — sẽ lưu {} câu đã dịch",
+                            done,
+                            eb.partial.len()
+                        ),
+                    );
                     Err(eb)
                 }
                 (Err(mut ea), Ok(b)) => {
+                    let done = b.len();
                     for (k, v) in b {
                         ea.partial.entry(k).or_insert(v);
                     }
+                    report(
+                        "warn",
+                        &format!(
+                            "Một phần {} câu xong, phần còn lại lỗi — sẽ lưu {} câu đã dịch",
+                            done,
+                            ea.partial.len()
+                        ),
+                    );
                     Err(ea)
                 }
                 (Err(mut ea), Err(mut eb)) => {
                     for (k, v) in eb.partial.drain() {
                         ea.partial.entry(k).or_insert(v);
                     }
+                    report(
+                        "warn",
+                        &format!(
+                            "Cả 2 phần đều lỗi một phần — giữ lại {} câu đã dịch",
+                            ea.partial.len()
+                        ),
+                    );
                     Err(ea)
                 }
             }
@@ -1394,7 +1688,17 @@ fn ai_summarize_context(
         .ceil()
         .clamp(128.0, output_limit.max(128.0));
     let ids = vec!["summary".to_string()];
-    let map = call_one(cfg, 0.2, &system, &user, &ids, out_cap, None, check)?;
+    let map = call_one(
+        cfg,
+        0.2,
+        &system,
+        &user,
+        &ids,
+        out_cap,
+        None,
+        check,
+        &|_, _| {},
+    )?;
     Ok(map
         .get("summary")
         .map(|s| s.trim().to_string())
@@ -1562,6 +1866,7 @@ pub fn translate(
     batch: &[Segment],
     memory: &mut TranslationContext,
     check: &dyn Fn() -> bool,
+    report: &dyn Fn(&str, &str),
 ) -> Result<HashMap<String, String>, String> {
     let s = db.get_settings(true)?;
     let input_limit = input_token_limit(&s);
@@ -1572,6 +1877,26 @@ pub fn translate(
         output_tokens: output_limit,
         reasoning: reasoning.clone(),
     };
+    let total_chars: usize = batch.iter().map(|s| s.original.chars().count()).sum();
+    report(
+        "read",
+        &format!(
+            "Đọc {} câu phụ đề ({} ký tự) · dịch sang {} · prompt {} ký tự",
+            batch.len(),
+            total_chars,
+            p.target,
+            template.chars().count()
+        ),
+    );
+    report(
+        "info",
+        &format!(
+            "Giới hạn: {} token vào / {} token ra · mức suy nghĩ: {}",
+            input_limit,
+            output_limit,
+            reasoning.as_deref().unwrap_or("mặc định")
+        ),
+    );
 
     let list = provider_list(&s)?;
     if list.is_empty() {
@@ -1586,8 +1911,34 @@ pub fn translate(
     } else {
         list.iter().collect()
     };
+    if order.len() < list.len() {
+        report(
+            "info",
+            &format!(
+                "Bỏ qua {} provider đang tạm nghỉ (cooldown)",
+                list.len() - order.len()
+            ),
+        );
+    }
+    report(
+        "info",
+        &format!(
+            "Thứ tự provider: {}",
+            order
+                .iter()
+                .map(|c| {
+                    if c.name.trim().is_empty() {
+                        c.model.clone()
+                    } else {
+                        format!("{} ({})", c.name.trim(), c.model)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" → ")
+        ),
+    );
     let mut errors: Vec<String> = Vec::new();
-    for cfg in order {
+    for (provider_index, cfg) in order.iter().copied().enumerate() {
         if check() {
             return Err("Đã hủy".into());
         }
@@ -1596,6 +1947,16 @@ pub fn translate(
         } else {
             cfg.name.clone()
         };
+        report(
+            "model",
+            &format!(
+                "Dùng {} · model {} (provider {}/{})",
+                label,
+                cfg.model,
+                provider_index + 1,
+                order.len()
+            ),
+        );
         let (system, context) = match prepare_batch_prompt(
             cfg,
             p,
@@ -1612,11 +1973,32 @@ pub fn translate(
                 if e.kind == ErrKind::Cancelled || check() {
                     return Err("Đã hủy".into());
                 }
+                report(
+                    "warn",
+                    &format!(
+                        "Không chuẩn bị được prompt cho {}: {}",
+                        label,
+                        truncate_chars(&e.msg, 180)
+                    ),
+                );
                 errors.push(format!("[{}] {}", label, e.msg));
                 continue;
             }
         };
         let make_user = |sub: &[Segment]| make_batch_user(sub, &context);
+        let prompt_tokens = estimate_tokens(&system) + estimate_tokens(&make_user(batch));
+        let context_tokens = estimate_tokens(&context);
+        report(
+            "info",
+            &format!(
+                "Prompt sẵn sàng · ~{} token vào (hệ thống {} + dữ liệu {} + ngữ cảnh {}) · dữ liệu {} ký tự",
+                prompt_tokens,
+                estimate_tokens(&system),
+                estimate_tokens(&make_user(batch)),
+                context_tokens,
+                make_user(batch).chars().count()
+            ),
+        );
         match call_split(
             cfg,
             TRANSLATION_TEMPERATURE,
@@ -1625,6 +2007,7 @@ pub fn translate(
             batch,
             &limits,
             check,
+            report,
         ) {
             Ok(m) => {
                 let input_est = estimate_tokens(&system) + estimate_tokens(&make_user(batch));
@@ -1634,6 +2017,16 @@ pub fn translate(
                 memory.context_tokens =
                     estimate_tokens(&context).min(u32::MAX as usize) as u32;
                 remember_batch(memory, batch, &m);
+                report(
+                    "done",
+                    &format!(
+                        "Hoàn tất dịch {}/{} câu · ~{} token vào, ~{} token ra",
+                        m.len(),
+                        batch.len(),
+                        input_est,
+                        output_est
+                    ),
+                );
                 return Ok(m);
             }
             Err(e) => {
@@ -1646,8 +2039,24 @@ pub fn translate(
                     // from the failed segments on the next retry.
                     let output_est: usize = e.partial.values().map(|t| estimate_tokens(t)).sum();
                     memory.output_tokens = output_est.min(u32::MAX as usize) as u32;
+                    report(
+                        "warn",
+                        &format!(
+                            "Giữ lại {}/{} câu đã dịch từ các phần thành công",
+                            e.partial.len(),
+                            batch.len()
+                        ),
+                    );
                     return Ok(e.partial);
                 }
+                report(
+                    "warn",
+                    &format!(
+                        "Provider {} lỗi: {}",
+                        label,
+                        truncate_chars(&e.msg.replace('\n', " "), 200)
+                    ),
+                );
                 if cfg.model.eq_ignore_ascii_case("qcut-platform") {
                     let msg = match e.kind {
                         ErrKind::Fatal => e.msg,
@@ -1666,6 +2075,9 @@ pub fn translate(
                 };
                 cooldown_set(&key_of(cfg), secs);
                 errors.push(format!("[{}] {}", label, e.msg));
+                if provider_index + 1 < order.len() {
+                    report("retry", "Chuyển sang provider kế tiếp…");
+                }
             }
         }
     }
@@ -1715,6 +2127,7 @@ pub fn shorten_translation(
             output_limit,
             reasoning.as_deref(),
             check,
+            &|_, _| {},
         ) {
             Ok(m) => {
                 if let Some(v) = m.get(&segment.id) {
@@ -2047,6 +2460,7 @@ pub fn test_provider(cfg: &ProviderConfig) -> Value {
         4096.0,
         None,
         &check,
+        &|_, _| {},
     ) {
         Ok(m) => json!({
             "ok": true,

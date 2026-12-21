@@ -3179,6 +3179,150 @@ impl App {
                         }
                     }
                 }
+
+                // ---------- Nhật ký tiến trình AI (kiểu agent) ----------
+                let log_entries: Vec<(String, String)> = j
+                    .payload
+                    .get("agentLog")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|e| {
+                                let kind = e
+                                    .get("kind")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("info")
+                                    .to_string();
+                                let text = e
+                                    .get("text")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                (!text.trim().is_empty()).then_some((kind, text))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let job_active = j.status == "processing" || j.status == "queued";
+                if !log_entries.is_empty() {
+                    ui.add_space(8.0);
+                    let waiting = job_active
+                        && log_entries
+                            .last()
+                            .map(|(k, _)| k == "wait")
+                            .unwrap_or(false);
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    let wait_secs = if waiting {
+                        let start = j
+                            .payload
+                            .get("agentLog")
+                            .and_then(Value::as_array)
+                            .and_then(|arr| {
+                                arr.iter().rev().find_map(|e| {
+                                    (e.get("kind").and_then(Value::as_str) == Some("wait"))
+                                        .then(|| e.get("at").and_then(Value::as_u64).unwrap_or(now_ms))
+                                })
+                            })
+                            .unwrap_or(now_ms);
+                        now_ms.saturating_sub(start) / 1000
+                    } else {
+                        0
+                    };
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        icons::icon(ui, Ic::Sparkles, 14.0, theme::accent());
+                        ui.label(
+                            RichText::new("Tiến trình AI")
+                                .font(theme::font_semibold(12.5))
+                                .color(theme::text()),
+                        );
+                        if waiting {
+                            ui.label(
+                                RichText::new(format!("đang suy nghĩ… {}s", wait_secs))
+                                    .font(theme::font(11.5))
+                                    .color(theme::accent2()),
+                            );
+                        } else if job_active {
+                            ui.label(
+                                RichText::new("đang chạy…")
+                                    .font(theme::font(11.5))
+                                    .color(theme::accent2()),
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new(format!("{} bước", log_entries.len()))
+                                    .font(theme::font(11.5))
+                                    .color(theme::muted()),
+                            );
+                        }
+                    });
+                    ui.add_space(4.0);
+                    Frame::new()
+                        .fill(theme::panel2())
+                        .stroke(Stroke::new(1.0, theme::line()))
+                        .corner_radius(10)
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ScrollArea::vertical()
+                                .id_salt("translation_agent_log")
+                                .max_height(260.0)
+                                .auto_shrink([false, false])
+                                .stick_to_bottom(true)
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(0.0, 6.0);
+                                    for (kind, text) in &log_entries {
+                                        let (icon, color) = match kind.as_str() {
+                                            "think" => (Ic::Sparkles, theme::accent()),
+                                            "wait" => (Ic::Clock3, theme::accent2()),
+                                            "reply" | "ok" | "done" | "save" => {
+                                                (Ic::CircleCheck, theme::ok())
+                                            }
+                                            "warn" | "split" | "retry" => {
+                                                (Ic::TriangleAlert, theme::warn())
+                                            }
+                                            "err" => (Ic::CircleAlert, theme::err()),
+                                            "model" => (Ic::Bot, theme::accent()),
+                                            _ => (Ic::BadgeInfo, theme::muted()),
+                                        };
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            ui.vertical(|ui| {
+                                                ui.add_space(2.0);
+                                                icons::icon(ui, icon, 13.0, color);
+                                            });
+                                            ui.vertical(|ui| {
+                                                let w = (ui.available_width() - 2.0).max(60.0);
+                                                ui.set_max_width(w);
+                                                let is_think = kind == "think";
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(text)
+                                                            .font(theme::font(if is_think {
+                                                                12.0
+                                                            } else {
+                                                                11.8
+                                                            }))
+                                                            .color(if is_think {
+                                                                theme::text()
+                                                            } else {
+                                                                theme::muted()
+                                                            }),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                            });
+                                        });
+                                    }
+                                });
+                        });
+                    if job_active {
+                        ui.ctx().request_repaint_after(Duration::from_millis(300));
+                    }
+                }
             }
 
             ui.add_space(6.0);

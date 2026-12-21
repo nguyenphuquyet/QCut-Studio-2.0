@@ -921,15 +921,69 @@ fn translation_job(db: &Db, job: &Job, p_in: &Project) -> Result<(), String> {
         Some(5.0),
         format!("Đang gửi toàn bộ {} câu cho AI đọc và dịch...", total),
     );
+    // Fresh log for this run (retries reuse the old job payload).
+    if let Some(obj) = job.payload.as_object_mut() {
+        obj.remove("agentLog");
+    }
+    let payload_base = job.payload.clone();
+    let report_job_id = job.id.clone();
+    let agent_log = std::cell::RefCell::new(Vec::<Value>::new());
+    let report = |kind: &str, text: &str| {
+        let trimmed: String = text.trim().chars().take(8000).collect();
+        if trimmed.is_empty() {
+            return;
+        }
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let snapshot = {
+            let mut log = agent_log.borrow_mut();
+            log.push(json!({"kind": kind, "text": trimmed, "at": at}));
+            if log.len() > 400 {
+                let drop_n = log.len() - 400;
+                log.drain(0..drop_n);
+            }
+            log.clone()
+        };
+        let mut payload = payload_base.clone();
+        payload["agentLog"] = Value::Array(snapshot);
+        let _ = db.set_job_payload(&report_job_id, &payload);
+        let short: String = trimmed
+            .replace('\n', " ")
+            .chars()
+            .take(140)
+            .collect();
+        let _ = db.job_update(
+            &report_job_id,
+            JobPatch {
+                step: Some(short),
+                ..Default::default()
+            },
+        );
+    };
+    report(
+        "read",
+        &format!("Bắt đầu tác vụ dịch · {} câu cần xử lý", total),
+    );
     let check = || db.is_cancelled(&job.id);
     // Whole-file translation: one request with the complete SRT + prompt. The
     // provider layer only splits automatically when a provider reports that the
     // file is too large for its context window.
-    let result = match translation::translate(db, &p, &selected, &mut context_memory, &check) {
+    let result = match translation::translate(
+        db,
+        &p,
+        &selected,
+        &mut context_memory,
+        &check,
+        &report,
+    ) {
         Ok(r) => r,
         Err(e) => {
+            report("err", &format!("Dừng dịch: {}", e));
             job.payload["contextMemory"] =
                 serde_json::to_value(&context_memory).unwrap_or(Value::Null);
+            job.payload["agentLog"] = Value::Array(agent_log.borrow().clone());
             let _ = db.set_job_payload(&job.id, &job.payload);
             return Err(e);
         }
@@ -964,9 +1018,22 @@ fn translation_job(db: &Db, job: &Job, p_in: &Project) -> Result<(), String> {
             }
         }
     }
+    report(
+        "save",
+        &format!(
+            "Lưu {} câu đã dịch vào dự án{}",
+            translated,
+            if translated < total {
+                format!(" (còn {} câu lỗi)", total - translated)
+            } else {
+                String::new()
+            }
+        ),
+    );
     job.payload["completedIds"] = json!(completed_order);
     job.payload["contextMemory"] =
         serde_json::to_value(&context_memory).unwrap_or(Value::Null);
+    job.payload["agentLog"] = Value::Array(agent_log.borrow().clone());
     db.set_job_payload(&job.id, &job.payload)?;
     let compression_note = if context_memory.compressions > 0 {
         format!(
