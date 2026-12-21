@@ -19,11 +19,11 @@ guard let source = NSImage(contentsOfFile: inputPath) else {
     exit(3)
 }
 
-let canvas = 1024
-let inset = 100
-let side = canvas - inset * 2
+let canvas: Int = 1024
+let inset: CGFloat = 100
+let side: CGFloat = CGFloat(canvas) - inset * 2
 // Apple's macOS icon grid: 824×824 artwork inside a 1024×1024 canvas.
-let radius = 185
+let radius: CGFloat = 185
 
 guard
     let rep = NSBitmapImageRep(
@@ -46,7 +46,7 @@ else {
 NSGraphicsContext.saveGraphicsState()
 NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
 NSColor.clear.setFill()
-NSRect(x: 0, y: 0, width: canvas, height: canvas).fill(using: .copy)
+NSRect(x: 0, y: 0, width: CGFloat(canvas), height: CGFloat(canvas)).fill(using: .copy)
 let rect = NSRect(x: inset, y: inset, width: side, height: side)
 let clip = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
 clip.addClip()
