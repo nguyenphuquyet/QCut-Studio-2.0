@@ -3426,7 +3426,7 @@ impl App {
                 settings_note(
                     ui,
                     &format!(
-                        "Token còn lại: {:.0} · Đã dùng: {:.1}% tổng token · Đã chi: {:.2} token",
+                        "Token còn lại: {:.0}đ · Đã dùng: {:.1}% tổng token · Đã chi: {:.2}đ (1 token = 1 VND)",
                         acc.tokens, used, acc.tokens_spent
                     ),
                 );
@@ -3440,7 +3440,7 @@ impl App {
                 settings_note(
                     ui,
                     &format!(
-                        "Tổng token upstream đã dùng: {} vào / {} ra · Giá: {:.2} token/1k vào · {:.2} token/1k ra · Token tặng đăng ký: {:.0}",
+                        "Tổng token upstream đã dùng: {} vào / {} ra · Giá: {:.2}đ/1k vào · {:.2}đ/1k ra · Token tặng đăng ký: {:.0}đ",
                         acc.total_input_tokens.round() as i64,
                         acc.total_output_tokens.round() as i64,
                         acc.pricing_input,
@@ -3479,7 +3479,7 @@ impl App {
                 settings_note(
                     ui,
                     &format!(
-                        "Máy chủ QCut AI: {}. Đăng ký tài khoản để nhận {:.0} token miễn phí và dùng model AI của nền tảng (proxy trừ token).",
+                        "Máy chủ QCut AI: {}. Đăng ký tài khoản để nhận {:.0}đ token miễn phí và dùng model AI của nền tảng (proxy trừ token theo VND).",
                         base, acc.free_tokens
                     ),
                 );

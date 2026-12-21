@@ -3220,7 +3220,7 @@ impl App {
                     note(
                         ui,
                         &format!(
-                            "Đã đăng nhập: {} · Token còn: {:.0} · Đã dùng: {:.1}%",
+                            "Đã đăng nhập: {} · Token còn: {:.0}đ · Đã dùng: {:.1}%",
                             acc.email, acc.tokens, acc.usage_percent
                         ),
                         theme::muted(),
@@ -3234,7 +3234,7 @@ impl App {
                     note(
                         ui,
                         &format!(
-                            "Giá token: {:.2} token/1k đầu vào · {:.2} token/1k đầu ra",
+                            "Giá token: {:.2}đ/1k đầu vào · {:.2}đ/1k đầu ra",
                             acc.pricing_input, acc.pricing_output
                         ),
                         theme::muted(),

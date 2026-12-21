@@ -17,14 +17,15 @@ import {
   Tag,
   Typography,
 } from 'antd';
-import { SaveOutlined, ArrowLeftOutlined, PlusOutlined, DeleteOutlined } from '@ant-design/icons';
+import { SaveOutlined, PlusOutlined, DeleteOutlined } from '@ant-design/icons';
+import AdminShell from '@/components/AdminShell';
 
-const { Header, Content } = Layout;
+const { Content } = Layout;
 const { Title, Text } = Typography;
 
 interface Pricing {
-  inputTokensPer1k: number;
-  outputTokensPer1k: number;
+  inputVndPer1k: number;
+  outputVndPer1k: number;
   freeTokensOnSignup: number;
 }
 
@@ -322,58 +323,62 @@ export default function AdminPlatformPage() {
   };
 
   return (
-    <Layout style={{ minHeight: '100vh' }}>
-      <Header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <Space>
-          <Button icon={<ArrowLeftOutlined />} href="/admin">
-            Quản trị cập nhật
-          </Button>
-          <Title level={4} style={{ margin: 0 }}>
-            QCut AI · Token · Thanh toán
-          </Title>
-        </Space>
+    <AdminShell
+      active="platform"
+      title="QCut AI · Token · Thanh toán"
+      subtitle="Cấu hình giá token VND, proxy AI nền tảng, cổng thanh toán và người dùng."
+      extra={
         <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={saveConfig}>
           Lưu cấu hình
         </Button>
-      </Header>
-      <Content style={{ padding: 24, maxWidth: 1200, margin: '0 auto', width: '100%' }}>
-        {error ? <Alert type="error" message={error} style={{ marginBottom: 16 }} /> : null}
-        {message ? <Alert type="success" message={message} style={{ marginBottom: 16 }} /> : null}
+      }
+    >
+      {error ? <Alert type="error" message={error} style={{ marginBottom: 16 }} /> : null}
+      {message ? <Alert type="success" message={message} style={{ marginBottom: 16 }} /> : null}
 
-        <Tabs
+      <Tabs
           items={[
             {
               key: 'pricing',
               label: 'Giá token & gói nạp',
               children: (
                 <VSpace>
-                  <Card title="Giá token (credit / 1000 token upstream)">
+                  <Alert
+                    type="info"
+                    showIcon
+                    message="Giá token tính bằng VND: 1 token credit = 1 VND. Ví dụ 1000 token AI (upstream) đầu vào có giá 10đ, đầu ra 30đ."
+                  />
+                  <Card title="Giá token (VND / 1000 token upstream)">
                     <Row gutter={16}>
                       <Col span={8}>
-                        <Text>Token đầu vào / 1000</Text>
+                        <Text>Giá đầu vào (VND / 1000 token)</Text>
                         <InputNumber
                           style={{ width: '100%' }}
                           min={0}
-                          step={0.1}
-                          value={config.pricing.inputTokensPer1k}
-                          onChange={(v) => updatePricing({ inputTokensPer1k: Number(v ?? 0) })}
+                          step={1}
+                          addonAfter="đ"
+                          value={config.pricing.inputVndPer1k}
+                          onChange={(v) => updatePricing({ inputVndPer1k: Number(v ?? 0) })}
                         />
                       </Col>
                       <Col span={8}>
-                        <Text>Token đầu ra / 1000</Text>
+                        <Text>Giá đầu ra (VND / 1000 token)</Text>
                         <InputNumber
                           style={{ width: '100%' }}
                           min={0}
-                          step={0.1}
-                          value={config.pricing.outputTokensPer1k}
-                          onChange={(v) => updatePricing({ outputTokensPer1k: Number(v ?? 0) })}
+                          step={1}
+                          addonAfter="đ"
+                          value={config.pricing.outputVndPer1k}
+                          onChange={(v) => updatePricing({ outputVndPer1k: Number(v ?? 0) })}
                         />
                       </Col>
                       <Col span={8}>
-                        <Text>Token tặng khi đăng ký</Text>
+                        <Text>Token tặng khi đăng ký (VND)</Text>
                         <InputNumber
                           style={{ width: '100%' }}
                           min={0}
+                          step={1000}
+                          addonAfter="đ"
                           value={config.pricing.freeTokensOnSignup}
                           onChange={(v) => updatePricing({ freeTokensOnSignup: Number(v ?? 0) })}
                         />
@@ -389,6 +394,11 @@ export default function AdminPlatformPage() {
                     }
                   >
                     <VSpace>
+                      <Alert
+                        type="info"
+                        showIcon
+                        message="Gói nạp: giá bán tính bằng VND, số token cộng vào ví (1 token = 1 VND) + token tặng thêm."
+                      />
                       {config.packages.map((pkg, index) => (
                         <Card key={`${pkg.id}-${index}`} size="small">
                           <Row gutter={12} align="middle">
@@ -407,7 +417,7 @@ export default function AdminPlatformPage() {
                               />
                             </Col>
                             <Col span={4}>
-                              <Text>Token</Text>
+                              <Text>Token nhận (VND)</Text>
                               <InputNumber
                                 style={{ width: '100%' }}
                                 min={0}
@@ -416,7 +426,7 @@ export default function AdminPlatformPage() {
                               />
                             </Col>
                             <Col span={4}>
-                              <Text>Token tặng</Text>
+                              <Text>Token tặng thêm</Text>
                               <InputNumber
                                 style={{ width: '100%' }}
                                 min={0}
@@ -636,7 +646,6 @@ export default function AdminPlatformPage() {
             },
           ]}
         />
-      </Content>
-    </Layout>
+    </AdminShell>
   );
 }

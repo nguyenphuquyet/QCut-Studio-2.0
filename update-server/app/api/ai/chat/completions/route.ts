@@ -155,6 +155,7 @@ export async function POST(request: Request) {
     response.qcutUsage = {
       inputTokens,
       outputTokens,
+      chargedVnd: charged,
       chargedTokens: charged,
       user: publicUser(updatedUser),
     };

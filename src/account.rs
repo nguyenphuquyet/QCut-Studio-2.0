@@ -222,8 +222,16 @@ fn apply_me(state: &mut AccountState, data: &Value) {
         apply_user(state, user);
     }
     if let Some(pricing) = data.get("pricing") {
-        state.pricing_input = f64_field(pricing, "inputTokensPer1k");
-        state.pricing_output = f64_field(pricing, "outputTokensPer1k");
+        state.pricing_input = pricing
+            .get("inputVndPer1k")
+            .and_then(Value::as_f64)
+            .or_else(|| pricing.get("inputTokensPer1k").and_then(Value::as_f64))
+            .unwrap_or(0.0);
+        state.pricing_output = pricing
+            .get("outputVndPer1k")
+            .and_then(Value::as_f64)
+            .or_else(|| pricing.get("outputTokensPer1k").and_then(Value::as_f64))
+            .unwrap_or(0.0);
         state.free_tokens = f64_field(pricing, "freeTokensOnSignup");
     }
     if let Some(packages) = data.get("packages").and_then(Value::as_array) {
@@ -447,8 +455,16 @@ pub fn load_packages(state: Arc<Mutex<AccountState>>, base: String, ctx: Option<
                     s.providers = providers.clone();
                 }
                 if let Some(pricing) = data.get("pricing") {
-                    s.pricing_input = f64_field(pricing, "inputTokensPer1k");
-                    s.pricing_output = f64_field(pricing, "outputTokensPer1k");
+                    s.pricing_input = pricing
+                        .get("inputVndPer1k")
+                        .and_then(Value::as_f64)
+                        .or_else(|| pricing.get("inputTokensPer1k").and_then(Value::as_f64))
+                        .unwrap_or(0.0);
+                    s.pricing_output = pricing
+                        .get("outputVndPer1k")
+                        .and_then(Value::as_f64)
+                        .or_else(|| pricing.get("outputTokensPer1k").and_then(Value::as_f64))
+                        .unwrap_or(0.0);
                     s.free_tokens = f64_field(pricing, "freeTokensOnSignup");
                 }
                 s.loaded = true;

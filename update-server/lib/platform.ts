@@ -21,10 +21,11 @@ export const PAYMENT_PROVIDER_LABELS: Record<PaymentProviderId, string> = {
 };
 
 export interface Pricing {
-  /** Token credits charged per 1000 upstream input tokens. */
-  inputTokensPer1k: number;
-  /** Token credits charged per 1000 upstream output tokens. */
-  outputTokensPer1k: number;
+  /** VND charged per 1000 upstream input tokens (1 token credit = 1 VND). */
+  inputVndPer1k: number;
+  /** VND charged per 1000 upstream output tokens (1 token credit = 1 VND). */
+  outputVndPer1k: number;
+  /** Free token credit (VND) granted on signup. */
   freeTokensOnSignup: number;
 }
 
@@ -140,14 +141,14 @@ function paymentDefaults(): PaymentProviderConfig {
 export function defaultConfig(): PlatformConfig {
   return {
     pricing: {
-      inputTokensPer1k: 1,
-      outputTokensPer1k: 2,
-      freeTokensOnSignup: 50_000,
+      inputVndPer1k: 10,
+      outputVndPer1k: 30,
+      freeTokensOnSignup: 20_000,
     },
     packages: [
-      { id: 'starter', name: 'Gói khởi đầu', tokens: 100_000, bonusTokens: 0, priceVnd: 20_000 },
-      { id: 'pro', name: 'Gói chuyên nghiệp', tokens: 500_000, bonusTokens: 25_000, priceVnd: 90_000 },
-      { id: 'studio', name: 'Gói studio', tokens: 1_000_000, bonusTokens: 100_000, priceVnd: 170_000 },
+      { id: 'starter', name: 'Gói khởi đầu', tokens: 20_000, bonusTokens: 0, priceVnd: 20_000 },
+      { id: 'pro', name: 'Gói chuyên nghiệp', tokens: 90_000, bonusTokens: 5_000, priceVnd: 90_000 },
+      { id: 'studio', name: 'Gói studio', tokens: 170_000, bonusTokens: 15_000, priceVnd: 170_000 },
     ],
     ai: { baseUrl: '', apiKey: '', model: '' },
     payments: {
@@ -220,9 +221,18 @@ function normalizeConfig(raw: unknown): PlatformConfig {
   }
   return {
     pricing: {
-      inputTokensPer1k: normalizePrice(pricingRaw.inputTokensPer1k, def.pricing.inputTokensPer1k),
-      outputTokensPer1k: normalizePrice(pricingRaw.outputTokensPer1k, def.pricing.outputTokensPer1k),
-      freeTokensOnSignup: Math.max(0, Math.round(num(pricingRaw.freeTokensOnSignup, def.pricing.freeTokensOnSignup))),
+      inputVndPer1k: normalizePrice(
+        pricingRaw.inputVndPer1k ?? pricingRaw.inputTokensPer1k,
+        def.pricing.inputVndPer1k
+      ),
+      outputVndPer1k: normalizePrice(
+        pricingRaw.outputVndPer1k ?? pricingRaw.outputTokensPer1k,
+        def.pricing.outputVndPer1k
+      ),
+      freeTokensOnSignup: Math.max(
+        0,
+        Math.round(num(pricingRaw.freeTokensOnSignup, def.pricing.freeTokensOnSignup))
+      ),
     },
     packages: packages.length > 0 ? packages : def.packages,
     ai: {
@@ -611,8 +621,8 @@ export function computeTokenCost(
   outputTokens: number
 ): number {
   const cost =
-    (Math.max(0, inputTokens) / 1000) * Math.max(0, pricing.inputTokensPer1k) +
-    (Math.max(0, outputTokens) / 1000) * Math.max(0, pricing.outputTokensPer1k);
+    (Math.max(0, inputTokens) / 1000) * Math.max(0, pricing.inputVndPer1k) +
+    (Math.max(0, outputTokens) / 1000) * Math.max(0, pricing.outputVndPer1k);
   return Math.round(cost * 10000) / 10000;
 }
 

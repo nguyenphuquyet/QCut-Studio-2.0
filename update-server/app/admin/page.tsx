@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { upload } from '@vercel/blob/client';
+import AdminShell from '@/components/AdminShell';
 import {
   Alert,
   Button,
@@ -483,68 +484,20 @@ export default function AdminPage() {
   const latestId = releases[0]?.id;
 
   return (
-    <Layout style={{ minHeight: '100vh' }}>
-      <Header
-        style={{
-          position: 'sticky',
-          top: 0,
-          zIndex: 20,
-          borderBottom: '1px solid #e8edf5',
-          paddingInline: 24,
-        }}
-      >
-        <div className="admin-header-inner">
-          <a href="/" className="brand">
-            <span className="brand-mark small">
-              <img src="/logo.png" alt="QCut Studio" className="brand-logo" />
-            </span>
-            <span>
-              <span className="brand-name" style={{ fontSize: 17 }}>
-                QCut Studio
-              </span>
-              <span className="brand-sub">Quản trị cập nhật</span>
-            </span>
-          </a>
-          <Space wrap size={8}>
-            <Tag
-              color={session.blobEnabled ? 'green' : 'orange'}
-              icon={<CloudDownloadOutlined />}
-              style={{ marginInlineEnd: 0 }}
-            >
-              {session.blobEnabled ? 'Vercel Blob: sẵn sàng' : 'Vercel Blob: chưa bật'}
-            </Tag>
-            <Button icon={<SettingOutlined />} href="/admin/platform">
-              QCut AI / Token
-            </Button>
-            <Button icon={<LogoutOutlined />} onClick={handleLogout}>
-              Đăng xuất
-            </Button>
-          </Space>
-        </div>
-      </Header>
-
-      <Content>
-        <div className="admin-content">
-          <Flex
-            justify="space-between"
-            align="flex-end"
-            wrap
-            gap={12}
-            style={{ marginBottom: 20 }}
-          >
-            <div>
-              <Title level={3} style={{ margin: 0 }}>
-                Quản trị cập nhật
-              </Title>
-              <Paragraph type="secondary" style={{ margin: '4px 0 0' }}>
-                Xin chào <Text strong>{session.username}</Text> · Phiên bản mới nhất tự động được trả
-                về tại <Text code>/api/latest</Text>
-              </Paragraph>
-            </div>
-            <Button type="link" href="/" icon={<ScissorOutlined />} style={{ paddingInline: 0 }}>
-              Xem trang giới thiệu
-            </Button>
-          </Flex>
+    <AdminShell
+      active="releases"
+      title="Quản trị cập nhật"
+      subtitle={`Xin chào ${session.username ?? ''} · Bản phát hành mới nhất tự động trả về tại /api/latest`}
+      extra={
+        <Tag
+          color={session.blobEnabled ? 'green' : 'orange'}
+          icon={<CloudDownloadOutlined />}
+          style={{ marginInlineEnd: 0 }}
+        >
+          {session.blobEnabled ? 'Vercel Blob: sẵn sàng' : 'Vercel Blob: chưa bật'}
+        </Tag>
+      }
+    >
 
           {error ? (
             <Alert
@@ -936,8 +889,6 @@ export default function AdminPage() {
               </Card>
             </Col>
           </Row>
-        </div>
-      </Content>
-    </Layout>
+    </AdminShell>
   );
 }
