@@ -318,6 +318,9 @@ pub struct App {
     /// Login/register popup (opened from the bottom-left account button on the dashboard).
     show_login_modal: bool,
     show_plans_modal: bool,
+    show_auto_modal: bool,
+    auto_engine: String,
+    auto_source_platform: bool,
     auth_register: bool,
     /// Background model-info probe for the custom AI provider fields.
     probe_sig: String,
@@ -982,6 +985,9 @@ impl App {
             acc_provider: String::new(),
             show_login_modal: false,
             show_plans_modal: false,
+            show_auto_modal: false,
+            auto_engine: "whisper".into(),
+            auto_source_platform: false,
             auth_register: false,
             probe_sig: String::new(),
             probe_pending_sig: String::new(),
@@ -1357,6 +1363,12 @@ impl App {
             AutoStage::Translation => {
                 if segment_count == 0 {
                     self.toast_err("Chưa có câu phụ đề để dịch.");
+                    return false;
+                }
+                if self.settings.use_platform_ai && crate::account::token().is_none() {
+                    self.toast_err(
+                        "Bạn chọn dịch bằng QCut AI nền tảng nhưng chưa đăng nhập. Hãy đăng nhập hoặc chọn AI tự cấu hình.",
+                    );
                     return false;
                 }
             }
@@ -4247,6 +4259,7 @@ impl eframe::App for App {
         }
         self.login_modal(&ctx);
         self.plans_modal(&ctx);
+        self.auto_modal(&ctx);
         self.update_modal(&ctx);
         self.show_toast(&ctx);
         ui_shell::window_chrome(&ctx);

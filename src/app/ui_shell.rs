@@ -13,7 +13,7 @@ use crate::model::*;
 use crate::theme;
 
 use super::{
-    elide_for_width, job_result_path, kind_label, note, status_color, status_label, RightTab,
+    card, elide_for_width, job_result_path, kind_label, note, status_color, status_label, RightTab,
     Tab, TlSel,
 };
 
@@ -2751,6 +2751,387 @@ impl super::App {
             || ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
             self.show_plans_modal = false;
+        }
+    }
+
+    /// Popup for configuring the automatic 4-step pipeline before starting:
+    /// Whisper/OCR, platform AI vs custom AI, and export video options.
+    pub(super) fn auto_modal(&mut self, ctx: &Context) {
+        if !self.show_auto_modal {
+            return;
+        }
+        let screen = ctx.viewport_rect();
+        let mut backdrop_clicked = false;
+        egui::Area::new(Id::new("qcut_auto_backdrop"))
+            .order(Order::Background)
+            .fixed_pos(screen.min)
+            .interactable(true)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter()
+                    .rect_filled(rect, 0.0, Color32::from_black_alpha(140));
+                if resp.clicked() {
+                    backdrop_clicked = true;
+                }
+            });
+        let acc = self
+            .account
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        let has_media = self
+            .project
+            .as_ref()
+            .map(|p| p.media.is_some())
+            .unwrap_or(false);
+        let (canvas_w, canvas_h) = self
+            .project
+            .as_ref()
+            .map(|p| (p.canvas.width, p.canvas.height))
+            .unwrap_or((1920.0, 1080.0));
+        let win_w = 560.0_f32.min((screen.width() - 48.0).max(360.0));
+        let win_h = 650.0_f32.min((screen.height() - 48.0).max(360.0));
+        let mut close = false;
+        let mut start = false;
+        egui::Window::new("Tự động toàn bộ")
+            .id(Id::new("qcut_auto_modal"))
+            .collapsible(false)
+            .resizable(false)
+            .title_bar(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .fixed_size([win_w, win_h])
+            .frame(
+                Frame::new()
+                    .fill(theme::panel())
+                    .stroke(Stroke::new(1.0, theme::line()))
+                    .corner_radius(CornerRadius::same(14))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 12],
+                        blur: 32,
+                        spread: 0,
+                        color: theme::shadow(),
+                    })
+                    .inner_margin(Margin::same(0)),
+            )
+            .show(ctx, |ui| {
+                let avail = ui.available_size();
+                ui.set_width(avail.x);
+                let (header, _) = ui.allocate_exact_size(Vec2::new(avail.x, 56.0), Sense::hover());
+                ui.painter().rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(header.left(), header.bottom() - 1.0),
+                        header.right_bottom(),
+                    ),
+                    0,
+                    theme::line(),
+                );
+                {
+                    let inner = header.shrink2(Vec2::new(20.0, 0.0));
+                    let mut hui = ui.new_child(
+                        UiBuilder::new()
+                            .max_rect(inner)
+                            .layout(Layout::left_to_right(Align::Center)),
+                    );
+                    hui.spacing_mut().item_spacing.x = 8.0;
+                    let (icon_rect, _) = hui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+                    paint_icon_center(&mut hui, Ic::Sparkles, icon_rect.center(), 20.0, theme::accent(), 1.9);
+                    hui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.label(
+                            RichText::new("Tự động toàn bộ 4 bước")
+                                .font(theme::font_semibold(16.0))
+                                .color(theme::text()),
+                        );
+                        ui.label(
+                            RichText::new("Nhận dạng → Dịch → Lồng tiếng → Xuất video")
+                                .font(theme::font(11.5))
+                                .color(theme::muted()),
+                        );
+                    });
+                    hui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icons::icon_btn(ui, Ic::X, 16.0, false, true, "Đóng") {
+                            close = true;
+                        }
+                    });
+                }
+                let body_h = (avail.y - 56.0 - 58.0).max(120.0);
+                let (body_rect, _) = ui.allocate_exact_size(Vec2::new(avail.x, body_h), Sense::hover());
+                let mut body = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(body_rect)
+                        .layout(Layout::top_down(Align::Min)),
+                );
+                ScrollArea::vertical()
+                    .id_salt("auto_modal_scroll")
+                    .auto_shrink([false, false])
+                    .show(&mut body, |ui| {
+                        Frame::new()
+                            .inner_margin(Margin {
+                                left: 20,
+                                right: 12,
+                                top: 14,
+                                bottom: 14,
+                            })
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                                if !has_media {
+                                    note(
+                                        ui,
+                                        "Chưa có media nguồn. Hãy nhập media ở tab Nhận dạng trước khi chạy tự động.",
+                                        theme::warn(),
+                                        12.0,
+                                    );
+                                }
+                                card(ui, "1. Nhận dạng", |ui| {
+                                    ui.radio_value(
+                                        &mut self.auto_engine,
+                                        "whisper".to_string(),
+                                        "Whisper (ASR từ âm thanh)",
+                                    );
+                                    ui.radio_value(
+                                        &mut self.auto_engine,
+                                        "rapidocr".to_string(),
+                                        "RapidOCR (quét phụ đề cứng trên video)",
+                                    );
+                                    if self.auto_engine == "rapidocr" {
+                                        note(
+                                            ui,
+                                            "RapidOCR phù hợp video có phụ đề cứng trong hình; không hỗ trợ file chỉ có âm thanh.",
+                                            theme::muted(),
+                                            11.5,
+                                        );
+                                    } else {
+                                        let env = self.whisper_env_json();
+                                        let installed = env
+                                            .get("installed")
+                                            .and_then(Value::as_bool)
+                                            .unwrap_or(false);
+                                        if !installed || self.settings.whisper_model.trim().is_empty() {
+                                            note(
+                                                ui,
+                                                "Whisper cần môi trường Python + faster-whisper và model đã tải trong Cài đặt → Model Whisper.",
+                                                theme::warn(),
+                                                11.5,
+                                            );
+                                        } else {
+                                            note(
+                                                ui,
+                                                &format!(
+                                                    "Model Whisper: {}",
+                                                    crate::process::basename(&self.settings.whisper_model)
+                                                ),
+                                                theme::muted(),
+                                                11.5,
+                                            );
+                                        }
+                                    }
+                                });
+                                card(ui, "2. Dịch bằng AI", |ui| {
+                                    ui.radio_value(
+                                        &mut self.auto_source_platform,
+                                        true,
+                                        "QCut AI nền tảng (proxy, trừ số dư VND theo giá /1M token)",
+                                    );
+                                    ui.radio_value(
+                                        &mut self.auto_source_platform,
+                                        false,
+                                        "AI tự cấu hình (nhà cung cấp/model riêng trong Cài đặt)",
+                                    );
+                                    if self.auto_source_platform {
+                                        if acc.logged_in {
+                                            note(
+                                                ui,
+                                                &format!(
+                                                    "Đã đăng nhập: {} · Số dư: {:.0}đ · Giá {:.0}đ/1M vào · {:.0}đ/1M ra",
+                                                    acc.email,
+                                                    acc.tokens,
+                                                    acc.pricing_input,
+                                                    acc.pricing_output
+                                                ),
+                                                theme::muted(),
+                                                11.5,
+                                            );
+                                        } else {
+                                            note(
+                                                ui,
+                                                "Chưa đăng nhập QCut AI. Hãy đăng nhập trước hoặc chọn AI tự cấu hình.",
+                                                theme::warn(),
+                                                11.5,
+                                            );
+                                            if icons::btn_small(
+                                                ui,
+                                                Some(Ic::LockKeyhole),
+                                                "Đăng nhập QCut AI",
+                                                Btn::Secondary,
+                                            ) {
+                                                self.show_auto_modal = false;
+                                                self.show_login_modal = true;
+                                                let base = crate::account::api_base(
+                                                    &self.settings.update_url,
+                                                );
+                                                crate::account::load_packages(
+                                                    self.account.clone(),
+                                                    base,
+                                                    Some(ctx.clone()),
+                                                );
+                                            }
+                                        }
+                                    } else {
+                                        note(
+                                            ui,
+                                            "Dùng danh sách nhà cung cấp AI đang bật trong Cài đặt → Nhà cung cấp AI.",
+                                            theme::muted(),
+                                            11.5,
+                                        );
+                                    }
+                                });
+                                card(ui, "3. Cấu hình xuất video", |ui| {
+                                    let before_res = self.export.resolution.clone();
+                                    super::field(ui, "Độ phân giải", |ui| {
+                                        super::combo_pairs(
+                                            ui,
+                                            "auto_export_res",
+                                            &mut self.export.resolution,
+                                            &[
+                                                ("source", "Giữ kích thước video gốc"),
+                                                ("1080", "1080p"),
+                                                ("720", "720p"),
+                                                ("480", "480p"),
+                                            ],
+                                        );
+                                    });
+                                    if self.export.resolution != before_res {
+                                        let res = self.export.resolution.clone();
+                                        super::studio_extra::apply_export_resolution(
+                                            &mut self.export,
+                                            &res,
+                                            canvas_w,
+                                            canvas_h,
+                                        );
+                                    }
+                                    super::field(ui, "Codec", |ui| {
+                                        super::combo_pairs(
+                                            ui,
+                                            "auto_export_codec",
+                                            &mut self.export.codec,
+                                            &[("h264", "H.264 (tương thích cao)"), ("h265", "H.265 / HEVC")],
+                                        );
+                                    });
+                                    super::field(ui, "Phụ đề", |ui| {
+                                        super::combo_pairs(
+                                            ui,
+                                            "auto_export_sub",
+                                            &mut self.export.subtitle_mode,
+                                            &[
+                                                ("hard", "Ghi cứng vào hình"),
+                                                ("soft", "Track mềm"),
+                                                ("none", "Không xuất phụ đề"),
+                                            ],
+                                        );
+                                    });
+                                    super::field(ui, "FPS", |ui| {
+                                        super::combo_pairs(
+                                            ui,
+                                            "auto_export_fps",
+                                            &mut self.export.fps,
+                                            &[
+                                                ("original", "Theo video gốc"),
+                                                ("30", "30 fps"),
+                                                ("25", "25 fps"),
+                                                ("24", "24 fps"),
+                                            ],
+                                        );
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new("Chất lượng (CRF)").size(12.0).color(theme::muted()));
+                                        ui.add(
+                                            egui::DragValue::new(&mut self.export.quality)
+                                                .range(16.0..=32.0)
+                                                .speed(0.5),
+                                        );
+                                    });
+                                    ui.checkbox(
+                                        &mut self.export.hardware,
+                                        "Dùng tăng tốc phần cứng khi có (tự fallback CPU)",
+                                    );
+                                    note(
+                                        ui,
+                                        &format!(
+                                            "Xuất {}×{} · {} fps · {} · phụ đề {}",
+                                            self.export.width.max(0.0) as i64,
+                                            self.export.height.max(0.0) as i64,
+                                            if self.export.fps == "original" {
+                                                "gốc".to_string()
+                                            } else {
+                                                self.export.fps.clone()
+                                            },
+                                            self.export.codec,
+                                            self.export.subtitle_mode
+                                        ),
+                                        theme::muted(),
+                                        11.5,
+                                    );
+                                });
+                                ui.add_space(4.0);
+                                note(
+                                    ui,
+                                    "Sau khi bắt đầu, tiến trình hiển thị ở footer cột trái; có thể dừng bằng nút Dừng tự động trên header timeline.",
+                                    theme::muted(),
+                                    11.5,
+                                );
+                            });
+                    });
+                let footer = Rect::from_min_size(
+                    Pos2::new(0.0, avail.y - 58.0),
+                    Vec2::new(avail.x, 58.0),
+                );
+                let _ = footer;
+                ui.painter().rect_filled(
+                    Rect::from_min_size(
+                        Pos2::new(0.0, avail.y - 58.0),
+                        Vec2::new(avail.x, 1.0),
+                    ),
+                    0,
+                    theme::line(),
+                );
+                let footer_rect = Rect::from_min_max(
+                    Pos2::new(20.0, avail.y - 58.0),
+                    Pos2::new(avail.x - 20.0, avail.y),
+                );
+                let mut fui = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(footer_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                fui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if icons::btn(ui, "Hủy", Btn::Secondary) {
+                        close = true;
+                    }
+                    if icons::btn_icon(ui, Ic::Play, "Bắt đầu tự động", Btn::Primary) {
+                        start = true;
+                    }
+                });
+            });
+        if close
+            || backdrop_clicked
+            || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            self.show_auto_modal = false;
+        }
+        if start {
+            if self.project.is_some() {
+                if let Some(p) = self.project.as_mut() {
+                    p.recognition_engine = self.auto_engine.clone();
+                }
+                self.settings.use_platform_ai = self.auto_source_platform;
+                self.save_settings_from_ui();
+                self.save_self_project(false);
+                self.show_auto_modal = false;
+                self.start_auto_pipeline(ctx);
+            } else {
+                self.toast_err("Không có dự án để chạy tự động.");
+            }
         }
     }
 }

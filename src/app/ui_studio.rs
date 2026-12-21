@@ -3477,7 +3477,9 @@ impl App {
                 if running {
                     self.stop_auto_pipeline();
                 } else {
-                    self.start_auto_pipeline(ctx);
+                    self.auto_engine = p.recognition_engine.clone();
+                    self.auto_source_platform = self.settings.use_platform_ai;
+                    self.show_auto_modal = true;
                 }
             }
         }

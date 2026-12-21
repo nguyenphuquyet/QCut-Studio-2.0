@@ -197,7 +197,12 @@ fn even_round(v: f64) -> f64 {
     ((v / 2.0).round() * 2.0).max(2.0)
 }
 
-fn apply_export_resolution(o: &mut ExportOptions, res: &str, canvas_w: f64, canvas_h: f64) {
+pub(crate) fn apply_export_resolution(
+    o: &mut ExportOptions,
+    res: &str,
+    canvas_w: f64,
+    canvas_h: f64,
+) {
     o.resolution = res.to_string();
     let aspect = if canvas_h > 0.0 { canvas_w / canvas_h } else { 16.0 / 9.0 };
     let aspect = if aspect.is_finite() && aspect > 0.05 { aspect } else { 16.0 / 9.0 };
