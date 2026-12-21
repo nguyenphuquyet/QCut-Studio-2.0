@@ -25,8 +25,8 @@ const { Content } = Layout;
 const { Title, Text } = Typography;
 
 interface Pricing {
-  inputVndPer1k: number;
-  outputVndPer1k: number;
+  inputVndPer1m: number;
+  outputVndPer1m: number;
   freeTokensOnSignup: number;
 }
 
@@ -360,30 +360,30 @@ export default function AdminPlatformPage() {
                   <Alert
                     type="info"
                     showIcon
-                    message="Giá token tính bằng VND: 1 token credit = 1 VND. Ví dụ 1000 token AI (upstream) đầu vào có giá 10đ, đầu ra 30đ."
+                    message="Giá token tính bằng VND trên 1.000.000 token AI (1M token): 1 token credit = 1 VND. Ví dụ đầu vào 10.000đ/1M, đầu ra 30.000đ/1M."
                   />
-                  <Card title="Giá token (VND / 1000 token upstream)">
+                  <Card title="Giá token (VND / 1.000.000 token upstream)">
                     <Row gutter={16}>
                       <Col span={8}>
-                        <Text>Giá đầu vào (VND / 1000 token)</Text>
+                        <Text>Giá đầu vào (VND / 1M token)</Text>
                         <InputNumber
                           style={{ width: '100%' }}
                           min={0}
-                          step={1}
+                          step={1000}
                           addonAfter="đ"
-                          value={config.pricing.inputVndPer1k}
-                          onChange={(v) => updatePricing({ inputVndPer1k: Number(v ?? 0) })}
+                          value={config.pricing.inputVndPer1m}
+                          onChange={(v) => updatePricing({ inputVndPer1m: Number(v ?? 0) })}
                         />
                       </Col>
                       <Col span={8}>
-                        <Text>Giá đầu ra (VND / 1000 token)</Text>
+                        <Text>Giá đầu ra (VND / 1M token)</Text>
                         <InputNumber
                           style={{ width: '100%' }}
                           min={0}
-                          step={1}
+                          step={1000}
                           addonAfter="đ"
-                          value={config.pricing.outputVndPer1k}
-                          onChange={(v) => updatePricing({ outputVndPer1k: Number(v ?? 0) })}
+                          value={config.pricing.outputVndPer1m}
+                          onChange={(v) => updatePricing({ outputVndPer1m: Number(v ?? 0) })}
                         />
                       </Col>
                       <Col span={8}>

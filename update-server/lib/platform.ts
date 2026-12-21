@@ -21,10 +21,10 @@ export const PAYMENT_PROVIDER_LABELS: Record<PaymentProviderId, string> = {
 };
 
 export interface Pricing {
-  /** VND charged per 1000 upstream input tokens (1 token credit = 1 VND). */
-  inputVndPer1k: number;
-  /** VND charged per 1000 upstream output tokens (1 token credit = 1 VND). */
-  outputVndPer1k: number;
+  /** VND charged per 1,000,000 upstream input tokens (1 token credit = 1 VND). */
+  inputVndPer1m: number;
+  /** VND charged per 1,000,000 upstream output tokens (1 token credit = 1 VND). */
+  outputVndPer1m: number;
   /** Free token credit (VND) granted on signup. */
   freeTokensOnSignup: number;
 }
@@ -141,8 +141,8 @@ function paymentDefaults(): PaymentProviderConfig {
 export function defaultConfig(): PlatformConfig {
   return {
     pricing: {
-      inputVndPer1k: 10,
-      outputVndPer1k: 30,
+      inputVndPer1m: 10_000,
+      outputVndPer1m: 30_000,
       freeTokensOnSignup: 20_000,
     },
     packages: [
@@ -221,13 +221,23 @@ function normalizeConfig(raw: unknown): PlatformConfig {
   }
   return {
     pricing: {
-      inputVndPer1k: normalizePrice(
-        pricingRaw.inputVndPer1k ?? pricingRaw.inputTokensPer1k,
-        def.pricing.inputVndPer1k
+      inputVndPer1m: normalizePrice(
+        pricingRaw.inputVndPer1m ??
+          (pricingRaw.inputVndPer1k !== undefined
+            ? num(pricingRaw.inputVndPer1k, 0) * 1000
+            : pricingRaw.inputTokensPer1k !== undefined
+              ? num(pricingRaw.inputTokensPer1k, 0) * 1000
+              : undefined),
+        def.pricing.inputVndPer1m
       ),
-      outputVndPer1k: normalizePrice(
-        pricingRaw.outputVndPer1k ?? pricingRaw.outputTokensPer1k,
-        def.pricing.outputVndPer1k
+      outputVndPer1m: normalizePrice(
+        pricingRaw.outputVndPer1m ??
+          (pricingRaw.outputVndPer1k !== undefined
+            ? num(pricingRaw.outputVndPer1k, 0) * 1000
+            : pricingRaw.outputTokensPer1k !== undefined
+              ? num(pricingRaw.outputTokensPer1k, 0) * 1000
+              : undefined),
+        def.pricing.outputVndPer1m
       ),
       freeTokensOnSignup: Math.max(
         0,
@@ -621,8 +631,8 @@ export function computeTokenCost(
   outputTokens: number
 ): number {
   const cost =
-    (Math.max(0, inputTokens) / 1000) * Math.max(0, pricing.inputVndPer1k) +
-    (Math.max(0, outputTokens) / 1000) * Math.max(0, pricing.outputVndPer1k);
+    (Math.max(0, inputTokens) / 1_000_000) * Math.max(0, pricing.inputVndPer1m) +
+    (Math.max(0, outputTokens) / 1_000_000) * Math.max(0, pricing.outputVndPer1m);
   return Math.round(cost * 10000) / 10000;
 }
 

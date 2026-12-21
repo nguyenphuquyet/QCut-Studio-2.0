@@ -3259,7 +3259,7 @@ impl App {
                     note(
                         ui,
                         &format!(
-                            "Giá token: {:.2}đ/1k đầu vào · {:.2}đ/1k đầu ra",
+                            "Giá token: {:.0}đ/1M đầu vào · {:.0}đ/1M đầu ra",
                             acc.pricing_input, acc.pricing_output
                         ),
                         theme::muted(),

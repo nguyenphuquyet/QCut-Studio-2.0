@@ -3440,7 +3440,7 @@ impl App {
                 settings_note(
                     ui,
                     &format!(
-                        "Tổng token upstream đã dùng: {} vào / {} ra · Giá: {:.2}đ/1k vào · {:.2}đ/1k ra · Token tặng đăng ký: {:.0}đ",
+                        "Tổng token upstream đã dùng: {} vào / {} ra · Giá: {:.0}đ/1M vào · {:.0}đ/1M ra · Token tặng đăng ký: {:.0}đ",
                         acc.total_input_tokens.round() as i64,
                         acc.total_output_tokens.round() as i64,
                         acc.pricing_input,

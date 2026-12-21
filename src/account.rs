@@ -223,14 +223,26 @@ fn apply_me(state: &mut AccountState, data: &Value) {
     }
     if let Some(pricing) = data.get("pricing") {
         state.pricing_input = pricing
-            .get("inputVndPer1k")
+            .get("inputVndPer1m")
             .and_then(Value::as_f64)
-            .or_else(|| pricing.get("inputTokensPer1k").and_then(Value::as_f64))
+            .or_else(|| {
+                pricing
+                    .get("inputVndPer1k")
+                    .and_then(Value::as_f64)
+                    .map(|v| v * 1000.0)
+            })
+            .or_else(|| pricing.get("inputTokensPer1k").and_then(Value::as_f64).map(|v| v * 1000.0))
             .unwrap_or(0.0);
         state.pricing_output = pricing
-            .get("outputVndPer1k")
+            .get("outputVndPer1m")
             .and_then(Value::as_f64)
-            .or_else(|| pricing.get("outputTokensPer1k").and_then(Value::as_f64))
+            .or_else(|| {
+                pricing
+                    .get("outputVndPer1k")
+                    .and_then(Value::as_f64)
+                    .map(|v| v * 1000.0)
+            })
+            .or_else(|| pricing.get("outputTokensPer1k").and_then(Value::as_f64).map(|v| v * 1000.0))
             .unwrap_or(0.0);
         state.free_tokens = f64_field(pricing, "freeTokensOnSignup");
     }
@@ -465,14 +477,36 @@ pub fn load_packages(state: Arc<Mutex<AccountState>>, base: String, ctx: Option<
                 }
                 if let Some(pricing) = data.get("pricing") {
                     s.pricing_input = pricing
-                        .get("inputVndPer1k")
+                        .get("inputVndPer1m")
                         .and_then(Value::as_f64)
-                        .or_else(|| pricing.get("inputTokensPer1k").and_then(Value::as_f64))
+                        .or_else(|| {
+                            pricing
+                                .get("inputVndPer1k")
+                                .and_then(Value::as_f64)
+                                .map(|v| v * 1000.0)
+                        })
+                        .or_else(|| {
+                            pricing
+                                .get("inputTokensPer1k")
+                                .and_then(Value::as_f64)
+                                .map(|v| v * 1000.0)
+                        })
                         .unwrap_or(0.0);
                     s.pricing_output = pricing
-                        .get("outputVndPer1k")
+                        .get("outputVndPer1m")
                         .and_then(Value::as_f64)
-                        .or_else(|| pricing.get("outputTokensPer1k").and_then(Value::as_f64))
+                        .or_else(|| {
+                            pricing
+                                .get("outputVndPer1k")
+                                .and_then(Value::as_f64)
+                                .map(|v| v * 1000.0)
+                        })
+                        .or_else(|| {
+                            pricing
+                                .get("outputTokensPer1k")
+                                .and_then(Value::as_f64)
+                                .map(|v| v * 1000.0)
+                        })
                         .unwrap_or(0.0);
                     s.free_tokens = f64_field(pricing, "freeTokensOnSignup");
                 }
