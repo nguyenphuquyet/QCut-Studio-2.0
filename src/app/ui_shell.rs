@@ -2816,6 +2816,7 @@ impl super::App {
             .show(ctx, |ui| {
                 let avail = ui.available_size();
                 ui.set_width(avail.x);
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
                 let (header, _) = ui.allocate_exact_size(Vec2::new(avail.x, 56.0), Sense::hover());
                 ui.painter().rect_filled(
                     Rect::from_min_max(
@@ -3127,27 +3128,24 @@ impl super::App {
                                 );
                             });
                     });
-                let footer = Rect::from_min_size(
-                    Pos2::new(0.0, avail.y - 58.0),
-                    Vec2::new(avail.x, 58.0),
-                );
-                let _ = footer;
+                let (footer_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(avail.x, 58.0), Sense::hover());
                 ui.painter().rect_filled(
                     Rect::from_min_size(
-                        Pos2::new(0.0, avail.y - 58.0),
-                        Vec2::new(avail.x, 1.0),
+                        footer_rect.min,
+                        Vec2::new(footer_rect.width(), 1.0),
                     ),
                     0,
                     theme::line(),
                 );
-                let footer_rect = Rect::from_min_max(
-                    Pos2::new(20.0, avail.y - 58.0),
-                    Pos2::new(avail.x - 20.0, avail.y),
+                let inner_footer = Rect::from_min_max(
+                    Pos2::new(footer_rect.left() + 20.0, footer_rect.top() + 1.0),
+                    Pos2::new(footer_rect.right() - 20.0, footer_rect.bottom()),
                 );
                 let mut fui = ui.new_child(
                     UiBuilder::new()
-                        .max_rect(footer_rect)
-                        .layout(Layout::left_to_right(Align::Center)),
+                        .max_rect(inner_footer)
+                        .layout(Layout::right_to_left(Align::Center)),
                 );
                 fui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if icons::btn(ui, "Hủy", Btn::Secondary) {
