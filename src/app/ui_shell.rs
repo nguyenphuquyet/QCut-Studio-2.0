@@ -2905,7 +2905,7 @@ impl super::App {
                                         let env = self.whisper_env_json();
                                         let installed = env
                                             .get("installed")
-                                            .and_then(Value::as_bool)
+                                            .and_then(|v| v.as_bool())
                                             .unwrap_or(false);
                                         if !installed || self.settings.whisper_model.trim().is_empty() {
                                             note(
