@@ -1417,7 +1417,7 @@ impl App {
             theme::line(),
         );
         let banner = self.progress_banner();
-        let footer_h = if banner.is_some() { 132.0_f32 } else { 96.0_f32 };
+        let footer_h = if banner.is_some() { 104.0_f32 } else { 64.0_f32 };
         let content = Rect::from_min_max(
             Pos2::new(rect.left() + 20.0, rect.top() + 12.0),
             // The solid scroll bar reserves its own width inside the ScrollArea
@@ -1500,7 +1500,7 @@ impl App {
                         ui.add_space(20.0);
                     });
 
-        // ---- pinned footer: progress + important action + auto pipeline ----
+        // ---- pinned footer: progress + important action ----
         let footer_top = rect.bottom() - footer_h;
         region.painter().rect_filled(
             Rect::from_min_max(
@@ -1515,8 +1515,6 @@ impl App {
             Pos2::new(rect.right() - 22.0, rect.bottom() - 8.0),
         );
         let mut pin_primary = false;
-        let mut pin_auto = false;
-        let mut pin_stop = false;
         {
             let mut f = region_ui(&mut region, footer_rect, "left_footer", Layout::top_down(Align::Min));
             f.set_width(footer_rect.width());
@@ -1564,26 +1562,6 @@ impl App {
             ) {
                 pin_primary = true;
             }
-            f.add_space(6.0);
-            if self.auto_pipeline.is_some() {
-                if icons::btn_full(
-                    &mut f,
-                    Some(Ic::X),
-                    "Dừng tự động",
-                    icons::Btn::DangerSoft,
-                    34.0,
-                ) {
-                    pin_stop = true;
-                }
-            } else if icons::btn_full(
-                &mut f,
-                Some(Ic::Sparkles),
-                "Tự động toàn bộ (4 bước)",
-                icons::Btn::Soft,
-                34.0,
-            ) {
-                pin_auto = true;
-            }
         }
         if pin_primary {
             match self.tab {
@@ -1617,12 +1595,6 @@ impl App {
                 }
                 _ => {}
             }
-        }
-        if pin_auto {
-            self.start_auto_pipeline(ctx);
-        }
-        if pin_stop {
-            self.stop_auto_pipeline();
         }
     }
 }
@@ -3468,11 +3440,20 @@ impl App {
         let right_x0 = right_x1 - right_w;
         let cy_bar = bar_rect.center().y - 0.5;
 
-        // left title (clipped before the right cluster)
+        // Auto pipeline button in the timeline header (left of the right cluster).
+        let auto_w = 158.0_f32;
+        let auto_gap = 8.0_f32;
+        let auto_rect = Rect::from_min_max(
+            Pos2::new(right_x0 - auto_gap - auto_w, bar_rect.top() + 8.0),
+            Pos2::new(right_x0 - auto_gap, bar_rect.bottom() - 8.0),
+        );
+        let content_right = (auto_rect.left() - 8.0).max(left_x0);
+
+        // left title (clipped before the auto button / right cluster)
         {
             let clip = Rect::from_min_max(
                 Pos2::new(left_x0, bar_rect.top() + 1.0),
-                Pos2::new((right_x0 - 8.0).max(left_x0), bar_rect.bottom() - 1.0),
+                Pos2::new(content_right, bar_rect.bottom() - 1.0),
             );
             let lp = painter.with_clip_rect(clip);
             let g1 = lp.layout_no_wrap("Timeline".to_owned(), title_font, theme::text());
@@ -3489,10 +3470,32 @@ impl App {
             );
         }
 
+        {
+            let mut au = region_ui(
+                &mut region,
+                auto_rect,
+                "tl_auto",
+                Layout::left_to_right(Align::Center),
+            );
+            let running = self.auto_pipeline.is_some();
+            let (ic, label, kind) = if running {
+                (Ic::X, "Dừng tự động", icons::Btn::DangerSoft)
+            } else {
+                (Ic::Sparkles, "Tự động toàn bộ", icons::Btn::Soft)
+            };
+            if icons::btn_small_icon_w(&mut au, Some(ic), label, kind, auto_w) {
+                if running {
+                    self.stop_auto_pipeline();
+                } else {
+                    self.start_auto_pipeline(ctx);
+                }
+            }
+        }
+
         // center transport (responsive: shrink/hide slider first, then hide time/mute/skips)
         {
             let cs0 = (left_x1 + 8.0).max(bar_rect.left() + 8.0);
-            let cs1 = (right_x0 - 8.0).min(bar_rect.right() - 8.0);
+            let cs1 = content_right.min(bar_rect.right() - 8.0);
             let avail_c = (cs1 - cs0).max(0.0);
             let time_full = format!("{} / {}", format_time(self.playhead), format_time(dur));
             let time_font = theme::font_medium(12.0);

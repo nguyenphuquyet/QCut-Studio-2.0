@@ -8,7 +8,7 @@
 - Model faster-whisper chuẩn: `tiny`, `base`, `small`, `medium`, `large-v3-turbo` (tải trong ứng dụng, lưu tại `<data_dir>/models/faster-whisper/<id>/`)
 - Quét phụ đề cứng bằng **RapidOCR + ONNX Runtime** native, mặc định CPU-only, có thể chuyển sang GPU nếu có thư viện/phần cứng hỗ trợ
 - Dịch phụ đề bằng AI theo bộ 10 prompt thể loại + prompt tùy chỉnh, có cửa sổ ngữ cảnh
-- **Chạy tự động từ đầu đến cuối:** nút ghim cuối cột trái "Tự động toàn bộ (4 bước)" lần lượt chạy Nhận dạng → Dịch → Lồng tiếng → Xuất video; thanh tiến trình hiển thị trên header timeline và trong cột trái, kèm nút ghim hành động chính theo tab (ví dụ "Bắt đầu nhận dạng Whisper")
+- **Chạy tự động từ đầu đến cuối:** nút "Tự động toàn bộ" trên header timeline lần lượt chạy Nhận dạng → Dịch → Lồng tiếng → Xuất video; thanh tiến trình hiển thị trên header timeline và trong cột trái, kèm nút ghim hành động chính theo tab ở cuối cột trái (ví dụ "Bắt đầu nhận dạng Whisper")
 - **Dịch toàn bộ file SRT:** QCut Studio gửi toàn bộ file SRT (đủ số thứ tự + mốc thời gian) cùng prompt dịch, ghi chú ngữ cảnh cho AI đọc và dịch trong một lượt; chỉ tự chia nhỏ khi provider báo vượt context window. Không còn cấu hình Batch size / Temperature; có thể tùy chỉnh giới hạn ngữ cảnh đầu vào/đầu ra và xem mức sử dụng ngữ cảnh trong Cài đặt
 - **Reasoning levels:** bật/tắt và tùy biến danh sách mức suy nghĩ (Level + API value) trong Cài đặt; tab Dịch có dropdown chọn mức suy nghĩ gửi tới provider
 - **Kiểm tra cập nhật:** tự động kiểm tra máy chủ cập nhật khi khởi động, hiện hộp thoại căn giữa màn hình với nút Tải xuống / Cập nhật (tải, kiểm tra SHA-256 và mở bộ cài đặt)
