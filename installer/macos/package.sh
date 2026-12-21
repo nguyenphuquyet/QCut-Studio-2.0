@@ -107,7 +107,11 @@ printf 'APPL????' > "${APP}/Contents/PkgInfo"
 # square with transparent margins); otherwise the Dock icon looks oversized
 # next to native apps.
 ICON_SOURCE="${WORK}/icon-source-1024.png"
-if command -v swift >/dev/null 2>&1; then
+if [ -f "public/icon-macos-1024.png" ]; then
+  # Pre-rendered standard macOS icon grid (788x788 rounded artwork inside a
+  # 1024x1024 transparent canvas) so the Dock icon never looks oversized.
+  cp "public/icon-macos-1024.png" "${ICON_SOURCE}"
+elif command -v swift >/dev/null 2>&1; then
   if ! swift installer/macos/make_icon.swift "public/logo.png" "${ICON_SOURCE}"; then
     echo "Cảnh báo: không tạo được icon macOS cách điệu, dùng logo gốc" >&2
     cp "public/logo.png" "${ICON_SOURCE}"
