@@ -3663,63 +3663,26 @@ impl App {
                     ),
                 );
                 ui.add_space(8.0);
-                field(ui, "Email", |ui| {
-                    TextEdit::singleline(&mut self.acc_email)
-                        .desired_width(ui.available_width())
-                        .hint_text("ban@example.com")
-                        .show_ctx(ui);
-                });
-                field(ui, "Tên hiển thị (khi đăng ký)", |ui| {
-                    TextEdit::singleline(&mut self.acc_name)
-                        .desired_width(ui.available_width())
-                        .hint_text("Tên của bạn")
-                        .show_ctx(ui);
-                });
-                field(ui, "Mật khẩu", |ui| {
-                    TextEdit::singleline(&mut self.acc_password)
-                        .password(true)
-                        .desired_width(ui.available_width())
-                        .hint_text("Ít nhất 6 ký tự")
-                        .show_ctx_secret(ui);
-                });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if icons::btn(
-                        ui,
-                        "Đăng nhập",
-                        Btn::Primary,
-                    ) && !self.acc_email.trim().is_empty()
-                        && !self.acc_password.is_empty()
-                    {
-                        crate::account::login_async(
-                            self.account.clone(),
-                            base.clone(),
-                            self.db.root.clone(),
-                            self.acc_email.clone(),
-                            self.acc_password.clone(),
-                            Some(ctx.clone()),
-                        );
-                    }
-                    if icons::btn(ui, "Đăng ký", Btn::Secondary)
-                        && !self.acc_email.trim().is_empty()
-                        && self.acc_password.len() >= 6
-                    {
-                        crate::account::register_async(
-                            self.account.clone(),
-                            base.clone(),
-                            self.db.root.clone(),
-                            self.acc_email.clone(),
-                            self.acc_password.clone(),
-                            self.acc_name.clone(),
-                            Some(ctx.clone()),
-                        );
-                    }
-                });
-                if !self.acc_password.is_empty() && self.acc_password.len() < 6 {
-                    settings_note(ui, "Mật khẩu cần ít nhất 6 ký tự để đăng ký.");
+                if icons::btn_full(
+                    ui,
+                    Some(Ic::LockKeyhole),
+                    "Đăng nhập / Đăng ký QCut AI",
+                    Btn::Primary,
+                    36.0,
+                ) {
+                    self.show_login_modal = true;
+                    let api_base = crate::account::api_base(&self.settings.update_url);
+                    crate::account::load_packages(self.account.clone(), api_base, Some(ctx.clone()));
                 }
             });
             ui.add_space(12.0);
+            if !acc.message.is_empty() {
+                note(ui, &acc.message, theme::ok(), 12.5);
+            }
+            if !acc.error.is_empty() {
+                note(ui, &acc.error, theme::err(), 12.5);
+            }
+            return;
         }
 
         // ---- Token packages + payment ----

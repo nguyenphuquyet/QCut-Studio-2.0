@@ -318,6 +318,8 @@ pub struct App {
     /// Login/register popup (opened from the bottom-left account button on the dashboard).
     show_login_modal: bool,
     show_plans_modal: bool,
+    /// After a successful login from "Gói & Token", open the packages modal.
+    open_plans_after_login: bool,
     show_auto_modal: bool,
     auto_engine: String,
     auto_source_platform: bool,
@@ -985,6 +987,7 @@ impl App {
             acc_provider: String::new(),
             show_login_modal: false,
             show_plans_modal: false,
+            open_plans_after_login: false,
             show_auto_modal: false,
             auto_engine: "whisper".into(),
             auto_source_platform: false,
@@ -1582,6 +1585,24 @@ impl App {
                 .unwrap_or_default();
             if acc.logged_in {
                 self.show_login_modal = false;
+                if self.open_plans_after_login {
+                    self.open_plans_after_login = false;
+                    self.show_plans_modal = true;
+                    let base = crate::account::api_base(&self.settings.update_url);
+                    crate::account::load_packages(
+                        self.account.clone(),
+                        base.clone(),
+                        Some(ctx.clone()),
+                    );
+                    if let Some(token) = crate::account::token() {
+                        crate::account::refresh(
+                            self.account.clone(),
+                            base,
+                            token,
+                            Some(ctx.clone()),
+                        );
+                    }
+                }
             }
         }
         // Audio preview first: while a new audio window is priming (FFmpeg

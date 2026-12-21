@@ -2636,12 +2636,28 @@ impl super::App {
             || ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
             self.show_login_modal = false;
+            self.open_plans_after_login = false;
         }
     }
 
     /// Packages / pricing / top-up popup opened from the project dashboard sidebar.
     pub(super) fn plans_modal(&mut self, ctx: &Context) {
         if !self.show_plans_modal {
+            return;
+        }
+        let logged_in = self
+            .account
+            .lock()
+            .map(|s| s.logged_in)
+            .unwrap_or(false);
+        if !logged_in {
+            // Packages/payment require an account: show the shared login/register
+            // popup instead, then continue to this modal after login.
+            self.show_plans_modal = false;
+            self.show_login_modal = true;
+            self.open_plans_after_login = true;
+            let base = crate::account::api_base(&self.settings.update_url);
+            crate::account::load_packages(self.account.clone(), base, Some(ctx.clone()));
             return;
         }
         let screen = ctx.viewport_rect();
