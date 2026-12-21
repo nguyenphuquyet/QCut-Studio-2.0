@@ -278,13 +278,13 @@ function decryptText(value: string): string {
   }
 }
 
-const SECRET_FIELDS: (keyof PaymentProviderConfig)[] = [
+const SECRET_FIELDS = [
   'secretKey',
   'apiKey',
   'clientId',
   'checksumKey',
   'webhookSecret',
-];
+] as const;
 
 function hideSecrets(config: PlatformConfig): PlatformConfig {
   const next = normalizeConfig(JSON.parse(JSON.stringify(config)));
