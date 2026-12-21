@@ -89,7 +89,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   res.setHeader('Content-Disposition', contentDisposition(found.download.fileName));
   res.setHeader('Accept-Ranges', upstream.headers.get('accept-ranges') || 'bytes');
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Cache-Control', 'public, max-age=300');
+  // Prevent Vercel from compressing the binary stream: compression drops
+  // Content-Length and makes browsers show an unknown file size.
+  res.setHeader('Cache-Control', 'public, max-age=300, no-transform');
+  res.setHeader('Content-Encoding', 'identity');
   for (const name of ['content-range', 'etag', 'last-modified']) {
     const value = upstream.headers.get(name);
     if (value) res.setHeader(name, value);
