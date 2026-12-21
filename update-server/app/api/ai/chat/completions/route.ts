@@ -105,6 +105,11 @@ export async function POST(request: Request) {
   if (!Array.isArray(messages) || messages.length === 0) {
     return NextResponse.json({ error: 'Thiếu messages' }, { status: 400 });
   }
+  const requestStarted = Date.now();
+  const estimatedInput = estimateTokens(messagesText(messages));
+  console.log(
+    `[QCut AI] → Yêu cầu mới từ ${user.email} · ${messages.length} message · ~${estimatedInput} token vào · số dư ${Math.round(user.tokens)}đ`
+  );
   const candidates: Candidate[] = [];
   for (const provider of data.config.aiProviders) {
     if (!provider.enabled || !provider.baseUrl.trim()) continue;
@@ -127,10 +132,21 @@ export async function POST(request: Request) {
   const now = Date.now();
   const ready = candidates.filter((c) => (cooldowns.get(c.key) ?? 0) <= now);
   const order = ready.length > 0 ? ready : candidates;
+  if (candidates.length > order.length) {
+    console.log(
+      `[QCut AI] Bỏ qua ${candidates.length - order.length} provider/model đang tạm nghỉ (cooldown)`
+    );
+  }
+  console.log(
+    `[QCut AI] Bắt đầu thử ${order.length} provider/model: ${order
+      .map((c) => `${c.provider.name}/${c.modelCfg.name || c.modelCfg.model}`)
+      .join(' → ')}`
+  );
 
   const failures: string[] = [];
   let lastStatus = 502;
-  for (const candidate of order) {
+  for (let index = 0; index < order.length; index += 1) {
+    const candidate = order[index];
     const { provider, modelCfg, key } = candidate;
     const label = `${provider.name}/${modelCfg.name || modelCfg.model}`;
     const forward: Record<string, unknown> = { messages };
@@ -160,32 +176,53 @@ export async function POST(request: Request) {
     }
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (provider.apiKey.trim()) headers.Authorization = `Bearer ${provider.apiKey.trim()}`;
+    const attemptStarted = Date.now();
+    console.log(
+      `[QCut AI] ▶ [${index + 1}/${order.length}] Gửi tới ${label} (model ${model}) · ~${estimatedInput} token vào · đang chờ AI xử lý...`
+    );
+    const heartbeat = setInterval(() => {
+      const secs = Math.floor((Date.now() - attemptStarted) / 1000);
+      console.log(`[QCut AI] … ${label} vẫn đang xử lý (${secs}s)`);
+    }, 10_000);
     let upstream: Response;
+    let text = '';
     try {
-      upstream = await fetch(upstreamUrl(provider.baseUrl), {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(forward),
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'network error';
-      cooldowns.set(key, Date.now() + 60_000);
-      failures.push(`${label}: ${message}`);
-      continue;
+      try {
+        upstream = await fetch(upstreamUrl(provider.baseUrl), {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(forward),
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'network error';
+        const elapsed = ((Date.now() - attemptStarted) / 1000).toFixed(1);
+        cooldowns.set(key, Date.now() + 60_000);
+        console.warn(`[QCut AI] ✖ ${label} lỗi kết nối sau ${elapsed}s: ${message}`);
+        failures.push(`${label}: ${message}`);
+        continue;
+      }
+      text = await upstream.text();
+    } finally {
+      clearInterval(heartbeat);
     }
-    const text = await upstream.text();
+    const elapsed = ((Date.now() - attemptStarted) / 1000).toFixed(1);
     if (!upstream.ok) {
       cooldowns.set(key, Date.now() + cooldownMs(upstream.status, text));
       lastStatus = upstream.status;
       const short = text.replace(/\s+/g, ' ').slice(0, 180);
+      console.warn(
+        `[QCut AI] ✖ ${label} trả về HTTP ${upstream.status} sau ${elapsed}s: ${short}`
+      );
       failures.push(`${label} (HTTP ${upstream.status}): ${short}`);
       continue;
     }
+    console.log(`[QCut AI] ↳ ${label} phản hồi HTTP ${upstream.status} sau ${elapsed}s · đang đọc kết quả...`);
     let json: Record<string, unknown>;
     try {
       json = JSON.parse(text) as Record<string, unknown>;
     } catch {
       cooldowns.set(key, Date.now() + 60_000);
+      console.warn(`[QCut AI] ✖ ${label} trả về dữ liệu không phải JSON (${text.length} ký tự)`);
       failures.push(`${label}: phản hồi không phải JSON`);
       continue;
     }
@@ -194,6 +231,7 @@ export async function POST(request: Request) {
         ? JSON.stringify(json.error).slice(0, 180)
         : 'không có choices';
       cooldowns.set(key, Date.now() + 120_000);
+      console.warn(`[QCut AI] ✖ ${label} không có choices: ${err}`);
       failures.push(`${label}: ${err}`);
       continue;
     }
@@ -250,11 +288,20 @@ export async function POST(request: Request) {
         user: publicUser(updatedUser),
       };
     }
+    const totalElapsed = ((Date.now() - requestStarted) / 1000).toFixed(1);
+    console.log(
+      `[QCut AI] ✔ Hoàn tất sau ${totalElapsed}s · ${label} · token vào ${inputTokens}, ra ${outputTokens} · trừ ${charged.toFixed(1)}đ · còn ${Math.round(
+        updatedUser?.tokens ?? user.tokens
+      )}đ · fallback ${index} lần`
+    );
     return NextResponse.json(response);
   }
   // Detailed provider errors are kept only in server logs (Vercel); clients
   // receive a short generic message so raw upstream details never leak to users.
-  console.error(`[QCut AI] All providers failed (last HTTP ${lastStatus}): ${failures.join(' | ')}`);
+  const totalElapsed = ((Date.now() - requestStarted) / 1000).toFixed(1);
+  console.error(
+    `[QCut AI] All providers failed (last HTTP ${lastStatus}) sau ${totalElapsed}s: ${failures.join(' | ')}`
+  );
   return NextResponse.json(
     {
       error: 'Dịch vụ AI nền tảng tạm thời không khả dụng. Vui lòng thử lại sau ít phút.',
