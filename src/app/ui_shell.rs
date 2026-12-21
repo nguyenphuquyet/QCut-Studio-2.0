@@ -540,15 +540,8 @@ pub(super) fn window_controls(ui: &mut Ui, area: Rect) {
 }
 
 /// Titlebar drag surface: drag moves the native window, double-click toggles maximize/restore.
-/// On macOS the titlebar is merged with the app header, so dragging the header
-/// also moves the window (zoom is left to the native traffic-light button).
+/// On macOS the titlebar is merged with the app header, so this works there too.
 pub(super) fn titlebar_drag_handle(ctx: &Context, resp: &egui::Response) {
-    if is_macos() {
-        if resp.drag_started_by(egui::PointerButton::Primary) {
-            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-        }
-        return;
-    }
     if resp.double_clicked() {
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
