@@ -1049,7 +1049,23 @@ where
     }
 }
 
-fn provider_list(s: &Settings) -> Vec<ProviderCfg> {
+fn provider_list(s: &Settings) -> Result<Vec<ProviderCfg>, String> {
+    if s.use_platform_ai {
+        let Some(token) = crate::account::token() else {
+            return Err(
+                "Bạn chọn model AI của nền tảng nhưng chưa đăng nhập. Vào Cài đặt → Tài khoản & Token để đăng nhập hoặc chọn nhà cung cấp AI riêng."
+                    .into(),
+            );
+        };
+        return Ok(vec![ProviderCfg {
+            name: "QCut AI (nền tảng)".into(),
+            provider: "openai".into(),
+            base_url: crate::account::ai_proxy_base(&s.update_url),
+            api_key: token,
+            model: "qcut-platform".into(),
+            enabled: true,
+        }]);
+    }
     let mut list: Vec<ProviderCfg> = s
         .providers
         .iter()
@@ -1089,9 +1105,10 @@ fn provider_list(s: &Settings) -> Vec<ProviderCfg> {
             enabled: true,
         });
     }
-    list.into_iter()
+    Ok(list
+        .into_iter()
         .filter(|c| c.enabled && !c.base_url.is_empty() && !c.model.is_empty())
-        .collect()
+        .collect())
 }
 
 fn truncate_chars(s: &str, max: usize) -> String {
@@ -1491,7 +1508,7 @@ pub fn translate(
         reasoning: reasoning.clone(),
     };
 
-    let list = provider_list(&s);
+    let list = provider_list(&s)?;
     if list.is_empty() {
         return Err("Chưa cấu hình provider dịch nào".into());
     }
@@ -1596,7 +1613,7 @@ pub fn shorten_translation(
         "desiredLengthRatio": ((target_duration * 1.25) / raw_duration).min(0.9),
     });
     let user = serde_json::to_string(&json!({ "segments": [seg_obj] })).unwrap_or_else(|_| "{}".into());
-    let list = provider_list(&settings);
+    let list = provider_list(&settings)?;
     if list.is_empty() {
         return Err("Chưa cấu hình provider dịch nào".into());
     }

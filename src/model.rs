@@ -1340,6 +1340,9 @@ pub struct Settings {
     pub providers: Vec<ProviderConfig>,
     pub translation_input_tokens: f64,
     pub translation_output_tokens: f64,
+    /// When true, translation uses the logged-in QCut AI platform proxy
+    /// instead of the locally configured providers below.
+    pub use_platform_ai: bool,
     pub translation_auto_compress: bool,
     pub reasoning_levels_enabled: bool,
     pub reasoning_levels: Vec<ReasoningLevel>,
@@ -1367,6 +1370,7 @@ impl Default for Settings {
             providers: Vec::new(),
             translation_input_tokens: 8192.0,
             translation_output_tokens: 4096.0,
+            use_platform_ai: false,
             translation_auto_compress: true,
             reasoning_levels_enabled: false,
             reasoning_levels: default_reasoning_levels(),

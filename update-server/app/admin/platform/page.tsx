@@ -1,0 +1,642 @@
+'use client';
+
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import {
+  Alert,
+  Button,
+  Card,
+  Col,
+  Input,
+  InputNumber,
+  Layout,
+  Row,
+  Space,
+  Switch,
+  Table,
+  Tabs,
+  Tag,
+  Typography,
+} from 'antd';
+import { SaveOutlined, ArrowLeftOutlined, PlusOutlined, DeleteOutlined } from '@ant-design/icons';
+
+const { Header, Content } = Layout;
+const { Title, Text } = Typography;
+
+interface Pricing {
+  inputTokensPer1k: number;
+  outputTokensPer1k: number;
+  freeTokensOnSignup: number;
+}
+
+interface TokenPackage {
+  id: string;
+  name: string;
+  tokens: number;
+  bonusTokens: number;
+  priceVnd: number;
+}
+
+interface PaymentConfig {
+  enabled: boolean;
+  merchantId: string;
+  secretKey: string;
+  apiKey: string;
+  clientId: string;
+  checksumKey: string;
+  webhookSecret: string;
+  endpoint: string;
+  bankId: string;
+  bankAccount: string;
+  accountName: string;
+  returnUrl: string;
+}
+
+interface PlatformConfig {
+  pricing: Pricing;
+  packages: TokenPackage[];
+  ai: { baseUrl: string; apiKey: string; model: string };
+  payments: Record<'sepay' | 'gpmpay' | 'payos' | 'tinopay', PaymentConfig>;
+}
+
+interface UserRow {
+  id: string;
+  email: string;
+  name: string;
+  tokens: number;
+  usagePercent: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  tokensSpent: number;
+  tokensPurchased: number;
+  createdAt: string;
+}
+
+interface TxRow {
+  id: string;
+  userId: string;
+  provider: string;
+  packageId: string;
+  amountVnd: number;
+  tokens: number;
+  status: string;
+  createdAt: string;
+  paidAt: string;
+}
+
+interface SessionInfo {
+  authenticated: boolean;
+  username: string | null;
+}
+
+interface PlatformPayload {
+  config: PlatformConfig;
+  users: UserRow[];
+  transactions: TxRow[];
+}
+
+const PROVIDERS: { id: keyof PlatformConfig['payments']; label: string }[] = [
+  { id: 'sepay', label: 'SePay' },
+  { id: 'gpmpay', label: 'GPMPay' },
+  { id: 'payos', label: 'PayOS' },
+  { id: 'tinopay', label: 'TinoPay' },
+];
+
+function VSpace({ children }: { children: ReactNode }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, width: '100%' }}>
+      {children}
+    </div>
+  );
+}
+
+export default function AdminPlatformPage() {
+  const [session, setSession] = useState<SessionInfo | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [config, setConfig] = useState<PlatformConfig | null>(null);
+  const [users, setUsers] = useState<UserRow[]>([]);
+  const [transactions, setTransactions] = useState<TxRow[]>([]);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const [adjustUser, setAdjustUser] = useState('');
+  const [adjustDelta, setAdjustDelta] = useState<number>(100000);
+
+  const loadSession = useCallback(async () => {
+    const res = await fetch('/api/admin/session', { cache: 'no-store' });
+    const data = (await res.json()) as SessionInfo;
+    setSession(data);
+    return data;
+  }, []);
+
+  const loadPlatform = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const res = await fetch('/api/admin/platform', { cache: 'no-store' });
+      if (res.status === 401) {
+        await loadSession();
+        return;
+      }
+      const data = (await res.json()) as Partial<PlatformPayload> & { error?: string };
+      if (!res.ok) throw new Error(data.error ?? 'Không tải được dữ liệu');
+      if (data.config) setConfig(data.config);
+      setUsers(data.users ?? []);
+      setTransactions(data.transactions ?? []);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Không tải được dữ liệu');
+    } finally {
+      setLoading(false);
+    }
+  }, [loadSession]);
+
+  useEffect(() => {
+    void (async () => {
+      const s = await loadSession();
+      if (s.authenticated) await loadPlatform();
+      else setLoading(false);
+    })();
+  }, [loadSession, loadPlatform]);
+
+  function updateConfig(patch: Partial<PlatformConfig>) {
+    setConfig((prev) => (prev ? { ...prev, ...patch } : prev));
+  }
+
+  function updatePricing(patch: Partial<Pricing>) {
+    setConfig((prev) => (prev ? { ...prev, pricing: { ...prev.pricing, ...patch } } : prev));
+  }
+
+  function updateAi(patch: Partial<PlatformConfig['ai']>) {
+    setConfig((prev) => (prev ? { ...prev, ai: { ...prev.ai, ...patch } } : prev));
+  }
+
+  function updatePayment(provider: keyof PlatformConfig['payments'], patch: Partial<PaymentConfig>) {
+    setConfig((prev) =>
+      prev
+        ? { ...prev, payments: { ...prev.payments, [provider]: { ...prev.payments[provider], ...patch } } }
+        : prev
+    );
+  }
+
+  function updatePackage(index: number, patch: Partial<TokenPackage>) {
+    setConfig((prev) => {
+      if (!prev) return prev;
+      const packages = prev.packages.map((p, i) => (i === index ? { ...p, ...patch } : p));
+      return { ...prev, packages };
+    });
+  }
+
+  function addPackage() {
+    setConfig((prev) => {
+      if (!prev) return prev;
+      const id = `pack-${Date.now().toString(36)}`;
+      return {
+        ...prev,
+        packages: [
+          ...prev.packages,
+          { id, name: 'Gói mới', tokens: 100000, bonusTokens: 0, priceVnd: 20000 },
+        ],
+      };
+    });
+  }
+
+  function removePackage(index: number) {
+    setConfig((prev) => {
+      if (!prev || prev.packages.length <= 1) return prev;
+      return { ...prev, packages: prev.packages.filter((_, i) => i !== index) };
+    });
+  }
+
+  async function saveConfig() {
+    if (!config) return;
+    setSaving(true);
+    setError('');
+    setMessage('');
+    try {
+      const res = await fetch('/api/admin/platform', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ config }),
+      });
+      const data = (await res.json()) as Partial<PlatformPayload> & { error?: string };
+      if (!res.ok) throw new Error(data.error ?? 'Không lưu được cấu hình');
+      if (data.config) setConfig(data.config);
+      setUsers(data.users ?? users);
+      setTransactions(data.transactions ?? transactions);
+      setMessage('Đã lưu cấu hình QCut AI / token / thanh toán');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Không lưu được cấu hình');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function adjustTokens() {
+    if (!adjustUser || !adjustDelta) {
+      setError('Chọn người dùng và nhập số token cần cộng/trừ');
+      return;
+    }
+    setError('');
+    setMessage('');
+    try {
+      const res = await fetch('/api/admin/platform', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'adjustTokens', userId: adjustUser, delta: adjustDelta }),
+      });
+      const data = (await res.json()) as Partial<PlatformPayload> & { error?: string };
+      if (!res.ok) throw new Error(data.error ?? 'Không điều chỉnh được token');
+      setUsers(data.users ?? users);
+      setMessage('Đã điều chỉnh token người dùng');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Không điều chỉnh được token');
+    }
+  }
+
+  if (loading) {
+    return (
+      <Layout style={{ minHeight: '100vh' }}>
+        <Content style={{ padding: 32 }}>
+          <Card loading />
+        </Content>
+      </Layout>
+    );
+  }
+
+  if (!session?.authenticated) {
+    return (
+      <Layout style={{ minHeight: '100vh' }}>
+        <Content style={{ display: 'flex', justifyContent: 'center', padding: 32 }}>
+          <Card style={{ maxWidth: 480, width: '100%' }}>
+            <Title level={4}>Cần đăng nhập quản trị</Title>
+            <Text type="secondary">Đăng nhập tại trang /admin trước khi quản lý QCut AI.</Text>
+            <div style={{ marginTop: 16 }}>
+              <Button type="primary" href="/admin">
+                Đến trang đăng nhập
+              </Button>
+            </div>
+          </Card>
+        </Content>
+      </Layout>
+    );
+  }
+
+  if (!config) {
+    return (
+      <Layout style={{ minHeight: '100vh' }}>
+        <Content style={{ padding: 32 }}>
+          <Alert type="error" message={error || 'Không có cấu hình'} />
+        </Content>
+      </Layout>
+    );
+  }
+
+  const providerFields: Record<string, { key: keyof PaymentConfig; label: string; secret?: boolean }[]> = {
+    sepay: [
+      { key: 'bankId', label: 'Bank ID (VietQR, vd: 970436)' },
+      { key: 'bankAccount', label: 'Số tài khoản' },
+      { key: 'accountName', label: 'Tên chủ tài khoản' },
+      { key: 'apiKey', label: 'API Key (dùng kiểm tra webhook)', secret: true },
+      { key: 'webhookSecret', label: 'Webhook secret (tùy chọn)', secret: true },
+    ],
+    payos: [
+      { key: 'clientId', label: 'Client ID' },
+      { key: 'apiKey', label: 'API Key', secret: true },
+      { key: 'checksumKey', label: 'Checksum Key', secret: true },
+      { key: 'endpoint', label: 'API endpoint (mặc định PayOS v2)' },
+      { key: 'returnUrl', label: 'Return URL (tùy chọn)' },
+    ],
+    gpmpay: [
+      { key: 'merchantId', label: 'Merchant ID' },
+      { key: 'apiKey', label: 'API Key', secret: true },
+      { key: 'secretKey', label: 'Secret Key', secret: true },
+      { key: 'endpoint', label: 'API endpoint tạo thanh toán' },
+      { key: 'returnUrl', label: 'Return URL (tùy chọn)' },
+    ],
+    tinopay: [
+      { key: 'merchantId', label: 'Merchant ID' },
+      { key: 'apiKey', label: 'API Key', secret: true },
+      { key: 'secretKey', label: 'Secret Key', secret: true },
+      { key: 'endpoint', label: 'API endpoint tạo thanh toán' },
+      { key: 'returnUrl', label: 'Return URL (tùy chọn)' },
+    ],
+  };
+
+  return (
+    <Layout style={{ minHeight: '100vh' }}>
+      <Header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <Space>
+          <Button icon={<ArrowLeftOutlined />} href="/admin">
+            Quản trị cập nhật
+          </Button>
+          <Title level={4} style={{ margin: 0 }}>
+            QCut AI · Token · Thanh toán
+          </Title>
+        </Space>
+        <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={saveConfig}>
+          Lưu cấu hình
+        </Button>
+      </Header>
+      <Content style={{ padding: 24, maxWidth: 1200, margin: '0 auto', width: '100%' }}>
+        {error ? <Alert type="error" message={error} style={{ marginBottom: 16 }} /> : null}
+        {message ? <Alert type="success" message={message} style={{ marginBottom: 16 }} /> : null}
+
+        <Tabs
+          items={[
+            {
+              key: 'pricing',
+              label: 'Giá token & gói nạp',
+              children: (
+                <VSpace>
+                  <Card title="Giá token (credit / 1000 token upstream)">
+                    <Row gutter={16}>
+                      <Col span={8}>
+                        <Text>Token đầu vào / 1000</Text>
+                        <InputNumber
+                          style={{ width: '100%' }}
+                          min={0}
+                          step={0.1}
+                          value={config.pricing.inputTokensPer1k}
+                          onChange={(v) => updatePricing({ inputTokensPer1k: Number(v ?? 0) })}
+                        />
+                      </Col>
+                      <Col span={8}>
+                        <Text>Token đầu ra / 1000</Text>
+                        <InputNumber
+                          style={{ width: '100%' }}
+                          min={0}
+                          step={0.1}
+                          value={config.pricing.outputTokensPer1k}
+                          onChange={(v) => updatePricing({ outputTokensPer1k: Number(v ?? 0) })}
+                        />
+                      </Col>
+                      <Col span={8}>
+                        <Text>Token tặng khi đăng ký</Text>
+                        <InputNumber
+                          style={{ width: '100%' }}
+                          min={0}
+                          value={config.pricing.freeTokensOnSignup}
+                          onChange={(v) => updatePricing({ freeTokensOnSignup: Number(v ?? 0) })}
+                        />
+                      </Col>
+                    </Row>
+                  </Card>
+                  <Card
+                    title="Gói token bán cho người dùng"
+                    extra={
+                      <Button icon={<PlusOutlined />} onClick={addPackage}>
+                        Thêm gói
+                      </Button>
+                    }
+                  >
+                    <VSpace>
+                      {config.packages.map((pkg, index) => (
+                        <Card key={`${pkg.id}-${index}`} size="small">
+                          <Row gutter={12} align="middle">
+                            <Col span={4}>
+                              <Text>Mã</Text>
+                              <Input
+                                value={pkg.id}
+                                onChange={(e) => updatePackage(index, { id: e.target.value })}
+                              />
+                            </Col>
+                            <Col span={5}>
+                              <Text>Tên gói</Text>
+                              <Input
+                                value={pkg.name}
+                                onChange={(e) => updatePackage(index, { name: e.target.value })}
+                              />
+                            </Col>
+                            <Col span={4}>
+                              <Text>Token</Text>
+                              <InputNumber
+                                style={{ width: '100%' }}
+                                min={0}
+                                value={pkg.tokens}
+                                onChange={(v) => updatePackage(index, { tokens: Number(v ?? 0) })}
+                              />
+                            </Col>
+                            <Col span={4}>
+                              <Text>Token tặng</Text>
+                              <InputNumber
+                                style={{ width: '100%' }}
+                                min={0}
+                                value={pkg.bonusTokens}
+                                onChange={(v) => updatePackage(index, { bonusTokens: Number(v ?? 0) })}
+                              />
+                            </Col>
+                            <Col span={4}>
+                              <Text>Giá (VND)</Text>
+                              <InputNumber
+                                style={{ width: '100%' }}
+                                min={0}
+                                value={pkg.priceVnd}
+                                onChange={(v) => updatePackage(index, { priceVnd: Number(v ?? 0) })}
+                              />
+                            </Col>
+                            <Col span={3}>
+                              <Button
+                                danger
+                                icon={<DeleteOutlined />}
+                                disabled={config.packages.length <= 1}
+                                onClick={() => removePackage(index)}
+                              >
+                                Xóa
+                              </Button>
+                            </Col>
+                          </Row>
+                        </Card>
+                      ))}
+                    </VSpace>
+                  </Card>
+                </VSpace>
+              ),
+            },
+            {
+              key: 'ai',
+              label: 'AI nền tảng (proxy)',
+              children: (
+                <Card title="Kết nối tới API AI bên thứ ba (OpenAI-compatible)">
+                  <VSpace>
+                    <div>
+                      <Text>Base URL (ví dụ https://api.openai.com/v1)</Text>
+                      <Input
+                        value={config.ai.baseUrl}
+                        placeholder="https://api.openai.com/v1"
+                        onChange={(e) => updateAi({ baseUrl: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <Text>API Key (mã hóa khi lưu)</Text>
+                      <Input.Password
+                        value={config.ai.apiKey}
+                        placeholder="sk-..."
+                        onChange={(e) => updateAi({ apiKey: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <Text>Model (app không gửi tên model, server dùng model này)</Text>
+                      <Input
+                        value={config.ai.model}
+                        placeholder="gpt-4o-mini / deepseek-chat / ..."
+                        onChange={(e) => updateAi({ model: e.target.value })}
+                      />
+                    </div>
+                    <Alert
+                      type="info"
+                      showIcon
+                      message="App gọi /api/ai/chat/completions bằng token đăng nhập; server trừ token theo giá đầu vào/đầu ra ở tab Giá token."
+                    />
+                  </VSpace>
+                </Card>
+              ),
+            },
+            {
+              key: 'payments',
+              label: 'Thanh toán',
+              children: (
+                <VSpace>
+                  {PROVIDERS.map((provider) => {
+                    const cfg = config.payments[provider.id];
+                    return (
+                      <Card
+                        key={provider.id}
+                        title={provider.label}
+                        extra={
+                          <Space>
+                            <Text>Bật</Text>
+                            <Switch
+                              checked={cfg.enabled}
+                              onChange={(checked) => updatePayment(provider.id, { enabled: checked })}
+                            />
+                          </Space>
+                        }
+                      >
+                        <VSpace>
+                          {providerFields[provider.id].map((field) => (
+                            <div key={String(field.key)}>
+                              <Text>{field.label}</Text>
+                              {field.secret ? (
+                                <Input.Password
+                                  value={String(cfg[field.key] ?? '')}
+                                  onChange={(e) =>
+                                    updatePayment(provider.id, {
+                                      [field.key]: e.target.value,
+                                    } as Partial<PaymentConfig>)
+                                  }
+                                />
+                              ) : (
+                                <Input
+                                  value={String(cfg[field.key] ?? '')}
+                                  onChange={(e) =>
+                                    updatePayment(provider.id, {
+                                      [field.key]: e.target.value,
+                                    } as Partial<PaymentConfig>)
+                                  }
+                                />
+                              )}
+                            </div>
+                          ))}
+                          <Text type="secondary">
+                            Webhook URL: {typeof window !== 'undefined' ? window.location.origin : ''}
+                            /api/payments/webhook/{provider.id}
+                          </Text>
+                        </VSpace>
+                      </Card>
+                    );
+                  })}
+                </VSpace>
+              ),
+            },
+            {
+              key: 'users',
+              label: 'Người dùng & giao dịch',
+              children: (
+                <VSpace>
+                  <Card title="Cộng / trừ token thủ công">
+                    <Space wrap>
+                      <Input
+                        placeholder="User ID"
+                        value={adjustUser}
+                        onChange={(e) => setAdjustUser(e.target.value)}
+                        style={{ width: 320 }}
+                      />
+                      <InputNumber
+                        value={adjustDelta}
+                        onChange={(v) => setAdjustDelta(Number(v ?? 0))}
+                      />
+                      <Button type="primary" onClick={adjustTokens}>
+                        Điều chỉnh token
+                      </Button>
+                    </Space>
+                  </Card>
+                  <Card title={`Người dùng (${users.length})`}>
+                    <Table<UserRow>
+                      rowKey="id"
+                      size="small"
+                      pagination={{ pageSize: 10 }}
+                      dataSource={users}
+                      columns={[
+                        { title: 'Email', dataIndex: 'email' },
+                        { title: 'Tên', dataIndex: 'name' },
+                        {
+                          title: 'Token còn',
+                          dataIndex: 'tokens',
+                          render: (v: number) => Number(v).toLocaleString('vi-VN'),
+                        },
+                        {
+                          title: 'Đã dùng %',
+                          dataIndex: 'usagePercent',
+                          render: (v: number) => `${Number(v).toFixed(1)}%`,
+                        },
+                        { title: 'Input tokens', dataIndex: 'totalInputTokens' },
+                        { title: 'Output tokens', dataIndex: 'totalOutputTokens' },
+                        {
+                          title: 'Đã mua',
+                          dataIndex: 'tokensPurchased',
+                          render: (v: number) => Number(v).toLocaleString('vi-VN'),
+                        },
+                      ]}
+                    />
+                  </Card>
+                  <Card title={`Giao dịch (${transactions.length})`}>
+                    <Table<TxRow>
+                      rowKey="id"
+                      size="small"
+                      pagination={{ pageSize: 10 }}
+                      dataSource={transactions}
+                      columns={[
+                        { title: 'Mã GD', dataIndex: 'id' },
+                        { title: 'User', dataIndex: 'userId' },
+                        { title: 'Provider', dataIndex: 'provider' },
+                        {
+                          title: 'Số tiền',
+                          dataIndex: 'amountVnd',
+                          render: (v: number) => `${Number(v).toLocaleString('vi-VN')}đ`,
+                        },
+                        {
+                          title: 'Token',
+                          dataIndex: 'tokens',
+                          render: (v: number) => Number(v).toLocaleString('vi-VN'),
+                        },
+                        {
+                          title: 'Trạng thái',
+                          dataIndex: 'status',
+                          render: (v: string) => (
+                            <Tag color={v === 'paid' ? 'green' : v === 'pending' ? 'blue' : 'red'}>
+                              {v}
+                            </Tag>
+                          ),
+                        },
+                        { title: 'Tạo lúc', dataIndex: 'createdAt' },
+                      ]}
+                    />
+                  </Card>
+                </VSpace>
+              ),
+            },
+          ]}
+        />
+      </Content>
+    </Layout>
+  );
+}

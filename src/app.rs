@@ -70,6 +70,7 @@ enum SettingsTab {
     Tools,
     Models,
     Appearance,
+    Account,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -307,6 +308,13 @@ pub struct App {
     update_state: Arc<Mutex<update::UpdateState>>,
     /// Automatic end-to-end pipeline (Recognition → Translation → Dubbing → Export).
     auto_pipeline: Option<AutoPipeline>,
+    /// QCut AI account/token state shared with background network threads.
+    account: Arc<Mutex<crate::account::AccountState>>,
+    acc_email: String,
+    acc_password: String,
+    acc_name: String,
+    acc_package_id: String,
+    acc_provider: String,
 }
 
 // ---------- shared UI helpers ----------
@@ -863,6 +871,9 @@ impl App {
         let video_ffmpeg = resolve_tools(settings.clone(), &db.root).ffmpeg;
         let audio_ffmpeg = video_ffmpeg.clone();
         let update_state = Arc::new(Mutex::new(update::UpdateState::default()));
+        crate::account::init(&db.root);
+        let account_state = Arc::new(Mutex::new(crate::account::AccountState::default()));
+        let saved_account_email = crate::account::saved_email();
         let mut app = Self {
             db,
             settings,
@@ -952,8 +963,25 @@ impl App {
             show_original_subtitle: false,
             update_state: update_state.clone(),
             auto_pipeline: None,
+            account: account_state.clone(),
+            acc_email: saved_account_email,
+            acc_password: String::new(),
+            acc_name: String::new(),
+            acc_package_id: String::new(),
+            acc_provider: String::new(),
         };
         app.refresh_projects();
+        let account_base = crate::account::api_base(&app.settings.update_url);
+        if let Some(token) = crate::account::token() {
+            crate::account::refresh(
+                account_state,
+                account_base,
+                token,
+                Some(cc.egui_ctx.clone()),
+            );
+        } else {
+            crate::account::load_packages(account_state, account_base, Some(cc.egui_ctx.clone()));
+        }
         if app.settings.update_check_on_startup && !app.settings.update_url.trim().is_empty() {
             update::spawn_check(
                 app.settings.update_url.clone(),
@@ -1489,6 +1517,13 @@ impl App {
         self.model_status = None;
         self.last_model_poll = Instant::now() - Duration::from_secs(5);
         self.deps = None;
+        if self.settings_tab == SettingsTab::Account {
+            let base = crate::account::api_base(&self.settings.update_url);
+            crate::account::load_packages(self.account.clone(), base.clone(), None);
+            if let Some(token) = crate::account::token() {
+                crate::account::refresh(self.account.clone(), base, token, None);
+            }
+        }
         if let Ok(mut m) = self.provider_tests.lock() {
             m.clear();
         }
@@ -3156,6 +3191,80 @@ impl App {
                 format!("Nguồn: {}", p.source)
             };
             note(ui, &source_note, theme::muted(), 12.0);
+        });
+        ui.add_space(10.0);
+
+        // ---------- Nguồn AI dịch (nhà cung cấp riêng / QCut AI nền tảng) ----------
+        card(ui, "Nguồn AI dịch", |ui| {
+            let before = self.settings.use_platform_ai;
+            ui.radio_value(
+                &mut self.settings.use_platform_ai,
+                false,
+                "Dùng nhà cung cấp AI riêng (cấu hình trong Cài đặt)",
+            );
+            ui.radio_value(
+                &mut self.settings.use_platform_ai,
+                true,
+                "Dùng model AI của nền tảng QCut AI (proxy, trừ token)",
+            );
+            if self.settings.use_platform_ai != before {
+                self.save_settings_from_ui();
+            }
+            let acc = self
+                .account
+                .lock()
+                .map(|s| s.clone())
+                .unwrap_or_default();
+            if self.settings.use_platform_ai {
+                if acc.logged_in {
+                    note(
+                        ui,
+                        &format!(
+                            "Đã đăng nhập: {} · Token còn: {:.0} · Đã dùng: {:.1}%",
+                            acc.email, acc.tokens, acc.usage_percent
+                        ),
+                        theme::muted(),
+                        12.0,
+                    );
+                    ui.add(
+                        ProgressBar::new((acc.usage_percent / 100.0).clamp(0.0, 1.0) as f32)
+                            .desired_width(ui.available_width())
+                            .fill(theme::accent()),
+                    );
+                    note(
+                        ui,
+                        &format!(
+                            "Giá token: {:.2} token/1k đầu vào · {:.2} token/1k đầu ra",
+                            acc.pricing_input, acc.pricing_output
+                        ),
+                        theme::muted(),
+                        12.0,
+                    );
+                    if soft_button(ui, "Nạp token / Tài khoản QCut AI...") {
+                        self.open_settings(Some(SettingsTab::Account));
+                    }
+                } else {
+                    note(
+                        ui,
+                        "Chưa đăng nhập QCut AI. Đăng nhập để dùng model AI của nền tảng và nhận token miễn phí khi đăng ký.",
+                        theme::warn(),
+                        12.0,
+                    );
+                    if action_button(ui, "Đăng nhập / Đăng ký QCut AI") {
+                        self.open_settings(Some(SettingsTab::Account));
+                    }
+                }
+            } else {
+                note(
+                    ui,
+                    &format!("Đang dùng provider riêng: {}", provider_info),
+                    theme::muted(),
+                    12.0,
+                );
+            }
+            if acc.busy {
+                ui.ctx().request_repaint_after(Duration::from_millis(250));
+            }
         });
         ui.add_space(10.0);
 

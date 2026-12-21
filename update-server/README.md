@@ -34,6 +34,16 @@ Máy chủ Next.js (App Router) triển khai trên Vercel để phát hành bả
 
 Ứng dụng QCut Studio gọi `/api/latest` khi khởi động (và khi bấm **Kiểm tra cập nhật** trong Cài đặt → Giao diện). Nếu phiên bản máy chủ cao hơn phiên bản ứng dụng, một hộp thoại căn giữa màn hình hiện ra với nút **Tải xuống** (mở link proxy) và **Cập nhật** (tải qua proxy trong ứng dụng, chọn đúng tệp theo hệ điều hành/kiến trúc, kiểm tra SHA-256 nếu có rồi mở bộ cài đặt).
 
+## QCut AI: tài khoản, token, proxy AI & thanh toán
+
+Máy chủ này cũng là backend cho QCut AI (dùng chung Vercel Blob/local `.data/platform.json`):
+
+- **Tài khoản người dùng:** `POST /api/auth/register` (email, password, name) tặng token miễn phí theo cấu hình; `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me` (trả token còn lại, `usagePercent`, tổng token input/output, giá token, gói nạp, provider thanh toán). App lưu token đăng nhập trong `<data>/account.json` và gửi `Authorization: Bearer <token>`.
+- **Proxy AI nền tảng:** `POST /api/ai/chat/completions` (OpenAI-compatible) yêu cầu đăng nhập; server chuyển request sang API AI bên thứ ba đã cấu hình (baseUrl/apiKey/model) rồi trừ token theo giá `inputTokensPer1k`/`outputTokensPer1k`, cộng dồn thống kê input/output và trả thêm `qcutUsage`. App chọn "Dùng model AI của nền tảng QCut AI" trong tab Dịch để gọi route này.
+- **Thanh toán mua token:** `GET /api/payments/packages`, `POST /api/payments/create` (packageId, provider), `GET /api/payments/status/[id]`, webhook `POST /api/payments/webhook/[provider]` cho `sepay`, `gpmpay`, `payos`, `tinopay`. SePay dùng VietQR + webhook chuyển khoản; PayOS dùng API v2 + chữ ký HMAC; GPMPay/TinoPay dùng endpoint + secret cấu hình trong admin (payload `{orderCode, amount, description, returnUrl, signature}`, webhook xác thực secret và cộng token khi giao dịch thành công).
+- **Trang quản trị:** `/admin/platform` (cần đăng nhập admin) cấu hình giá token đầu vào/đầu ra, token tặng đăng ký, các gói token, API AI upstream (baseUrl/apiKey/model), bật/tắt và cấu hình 4 cổng thanh toán, xem người dùng/giao dịch và cộng/trừ token thủ công. API tương ứng: `GET/POST /api/admin/platform`.
+- **Mã hóa:** mật khẩu người dùng băm scrypt; API key AI và secret thanh toán được mã hóa AES-256-GCM trước khi ghi vào kho lưu trữ. Đặt `USER_SESSION_SECRET` và `PLATFORM_DATA_SECRET` (hoặc `ADMIN_SESSION_SECRET`) trên Vercel.
+
 ## Lưu trữ
 
 - **Khuyến nghị:** bật **Vercel Blob** cho project Vercel (Storage → Blob). Vercel tự thêm biến `BLOB_READ_WRITE_TOKEN`; khi đó admin có thể upload file cài đặt trực tiếp (tối đa 1 GB) và metadata được lưu tại `qcut-updates/releases.json` trên Blob.

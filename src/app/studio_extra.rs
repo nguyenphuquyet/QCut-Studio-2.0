@@ -2259,6 +2259,7 @@ impl App {
                     nav.spacing_mut().item_spacing = vec2(0.0, 4.0);
                     for (tab, ic, label) in [
                         (SettingsTab::Providers, Ic::Bot, "Nhà cung cấp AI"),
+                        (SettingsTab::Account, Ic::BadgeInfo, "Tài khoản & Token"),
                         (SettingsTab::Tools, Ic::Wrench, "Công cụ & thư mục"),
                         (SettingsTab::Models, Ic::Cpu, "Model Whisper"),
                         (SettingsTab::Appearance, Ic::Palette, "Giao diện"),
@@ -2303,6 +2304,9 @@ impl App {
                                     match self.settings_tab {
                                         SettingsTab::Providers => {
                                             self.settings_providers_ui(ui, ctx)
+                                        }
+                                        SettingsTab::Account => {
+                                            self.settings_account_ui(ui, ctx)
                                         }
                                         SettingsTab::Tools => self.settings_tools_ui(ui),
                                         SettingsTab::Models => {
@@ -2378,6 +2382,22 @@ impl App {
                     self.model_status = None;
                     self.last_model_poll = Instant::now() - Duration::from_secs(5);
                     self.load_model_status();
+                }
+                if tab == SettingsTab::Account {
+                    let base = crate::account::api_base(&self.settings.update_url);
+                    crate::account::load_packages(
+                        self.account.clone(),
+                        base.clone(),
+                        Some(ctx.clone()),
+                    );
+                    if let Some(token) = crate::account::token() {
+                        crate::account::refresh(
+                            self.account.clone(),
+                            base,
+                            token,
+                            Some(ctx.clone()),
+                        );
+                    }
                 }
                 ctx.request_repaint();
             }
@@ -3375,6 +3395,331 @@ impl App {
                 repaint.request_repaint();
             });
         }
+    }
+
+    fn settings_account_ui(&mut self, ui: &mut Ui, ctx: &Context) {
+        let base = crate::account::api_base(&self.settings.update_url);
+        let acc = self
+            .account
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        if acc.busy {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+        let token = crate::account::token();
+
+        if acc.logged_in {
+            card(ui, "Tài khoản QCut AI", |ui| {
+                ui.label(
+                    RichText::new(if acc.name.trim().is_empty() {
+                        acc.email.clone()
+                    } else {
+                        format!("{} ({})", acc.name, acc.email)
+                    })
+                    .strong()
+                    .size(15.0)
+                    .color(theme::text()),
+                );
+                ui.add_space(4.0);
+                let used = acc.usage_percent.clamp(0.0, 100.0);
+                settings_note(
+                    ui,
+                    &format!(
+                        "Token còn lại: {:.0} · Đã dùng: {:.1}% tổng token · Đã chi: {:.2} token",
+                        acc.tokens, used, acc.tokens_spent
+                    ),
+                );
+                ui.add_space(4.0);
+                ui.add(
+                    egui::ProgressBar::new((used / 100.0) as f32)
+                        .desired_width(ui.available_width())
+                        .fill(theme::accent()),
+                );
+                ui.add_space(6.0);
+                settings_note(
+                    ui,
+                    &format!(
+                        "Tổng token upstream đã dùng: {} vào / {} ra · Giá: {:.2} token/1k vào · {:.2} token/1k ra · Token tặng đăng ký: {:.0}",
+                        acc.total_input_tokens.round() as i64,
+                        acc.total_output_tokens.round() as i64,
+                        acc.pricing_input,
+                        acc.pricing_output,
+                        acc.free_tokens
+                    ),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if icons::btn_small(ui, Some(Ic::RefreshCw), "Làm mới", Btn::Secondary) {
+                        if let Some(t) = token.clone() {
+                            crate::account::refresh(
+                                self.account.clone(),
+                                base.clone(),
+                                t,
+                                Some(ctx.clone()),
+                            );
+                        }
+                    }
+                    if icons::btn_small(ui, Some(Ic::X), "Đăng xuất", Btn::Secondary) {
+                        if let Some(t) = token.clone() {
+                            crate::account::logout_async(
+                                self.account.clone(),
+                                base.clone(),
+                                self.db.root.clone(),
+                                t,
+                                Some(ctx.clone()),
+                            );
+                        }
+                    }
+                });
+            });
+            ui.add_space(12.0);
+        } else {
+            card(ui, "Đăng nhập / Đăng ký QCut AI", |ui| {
+                settings_note(
+                    ui,
+                    &format!(
+                        "Máy chủ QCut AI: {}. Đăng ký tài khoản để nhận {:.0} token miễn phí và dùng model AI của nền tảng (proxy trừ token).",
+                        base, acc.free_tokens
+                    ),
+                );
+                ui.add_space(8.0);
+                field(ui, "Email", |ui| {
+                    TextEdit::singleline(&mut self.acc_email)
+                        .desired_width(ui.available_width())
+                        .hint_text("ban@example.com")
+                        .show_ctx(ui);
+                });
+                field(ui, "Tên hiển thị (khi đăng ký)", |ui| {
+                    TextEdit::singleline(&mut self.acc_name)
+                        .desired_width(ui.available_width())
+                        .hint_text("Tên của bạn")
+                        .show_ctx(ui);
+                });
+                field(ui, "Mật khẩu", |ui| {
+                    TextEdit::singleline(&mut self.acc_password)
+                        .password(true)
+                        .desired_width(ui.available_width())
+                        .hint_text("Ít nhất 6 ký tự")
+                        .show_ctx_secret(ui);
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if icons::btn(
+                        ui,
+                        "Đăng nhập",
+                        Btn::Primary,
+                    ) && !self.acc_email.trim().is_empty()
+                        && !self.acc_password.is_empty()
+                    {
+                        crate::account::login_async(
+                            self.account.clone(),
+                            base.clone(),
+                            self.db.root.clone(),
+                            self.acc_email.clone(),
+                            self.acc_password.clone(),
+                            Some(ctx.clone()),
+                        );
+                    }
+                    if icons::btn(ui, "Đăng ký", Btn::Secondary)
+                        && !self.acc_email.trim().is_empty()
+                        && self.acc_password.len() >= 6
+                    {
+                        crate::account::register_async(
+                            self.account.clone(),
+                            base.clone(),
+                            self.db.root.clone(),
+                            self.acc_email.clone(),
+                            self.acc_password.clone(),
+                            self.acc_name.clone(),
+                            Some(ctx.clone()),
+                        );
+                    }
+                });
+                if !self.acc_password.is_empty() && self.acc_password.len() < 6 {
+                    settings_note(ui, "Mật khẩu cần ít nhất 6 ký tự để đăng ký.");
+                }
+            });
+            ui.add_space(12.0);
+        }
+
+        // ---- Token packages + payment ----
+        let package_opts: Vec<(String, String)> = acc
+            .packages
+            .iter()
+            .filter_map(|p| {
+                let id = p.get("id").and_then(Value::as_str)?.to_string();
+                let name = p.get("name").and_then(Value::as_str).unwrap_or(&id);
+                let tokens = p.get("tokens").and_then(Value::as_f64).unwrap_or(0.0);
+                let bonus = p.get("bonusTokens").and_then(Value::as_f64).unwrap_or(0.0);
+                let price = p.get("priceVnd").and_then(Value::as_f64).unwrap_or(0.0);
+                let total = tokens + bonus;
+                let label = if bonus > 0.0 {
+                    format!(
+                        "{} — {:.0} + {:.0} token — {:.0}đ",
+                        name, tokens, bonus, price
+                    )
+                } else {
+                    format!("{} — {:.0} token — {:.0}đ", name, total, price)
+                };
+                Some((id, label))
+            })
+            .collect();
+        if !package_opts.iter().any(|(id, _)| id == &self.acc_package_id) {
+            self.acc_package_id = package_opts
+                .first()
+                .map(|(id, _)| id.clone())
+                .unwrap_or_default();
+        }
+        let provider_opts: Vec<(String, String)> = acc
+            .providers
+            .iter()
+            .filter(|p| p.get("enabled").and_then(Value::as_bool).unwrap_or(false))
+            .filter_map(|p| {
+                let id = p.get("id").and_then(Value::as_str)?.to_string();
+                let label = p
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&id)
+                    .to_string();
+                Some((id, label))
+            })
+            .collect();
+        if !provider_opts.iter().any(|(id, _)| id == &self.acc_provider) {
+            self.acc_provider = provider_opts
+                .first()
+                .map(|(id, _)| id.clone())
+                .unwrap_or_default();
+        }
+
+        card(ui, "Nạp token / Mua token", |ui| {
+            if package_opts.is_empty() {
+                settings_note(ui, "Chưa tải được gói token từ máy chủ.");
+                if icons::btn_small(ui, Some(Ic::RefreshCw), "Tải gói token", Btn::Secondary) {
+                    crate::account::load_packages(
+                        self.account.clone(),
+                        base.clone(),
+                        Some(ctx.clone()),
+                    );
+                }
+            } else {
+                field(ui, "Gói token", |ui| {
+                    combo_owned(ui, "acc_package", &mut self.acc_package_id, &package_opts);
+                });
+                if provider_opts.is_empty() {
+                    settings_note(
+                        ui,
+                        "Chưa có phương thức thanh toán nào được bật (SePay / GPMPay / PayOS / TinoPay).",
+                    );
+                } else {
+                    field(ui, "Phương thức thanh toán", |ui| {
+                        combo_owned(ui, "acc_provider", &mut self.acc_provider, &provider_opts);
+                    });
+                }
+                ui.add_space(4.0);
+                let can_buy = acc.logged_in
+                    && token.is_some()
+                    && !self.acc_package_id.is_empty()
+                    && !self.acc_provider.is_empty()
+                    && !acc.busy;
+                if icons::btn_full(
+                    ui,
+                    Some(Ic::BadgeInfo),
+                    if acc.logged_in {
+                        "Tạo thanh toán mua token"
+                    } else {
+                        "Đăng nhập để mua token"
+                    },
+                    Btn::Primary,
+                    34.0,
+                ) && can_buy
+                {
+                    if let Some(t) = token.clone() {
+                        crate::account::create_payment_async(
+                            self.account.clone(),
+                            base.clone(),
+                            t,
+                            self.acc_package_id.clone(),
+                            self.acc_provider.clone(),
+                            Some(ctx.clone()),
+                        );
+                    }
+                }
+            }
+            if let Some(payment) = &acc.payment {
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(6.0);
+                let tx = payment.get("transaction");
+                let pay = payment.get("payment");
+                let tx_id = tx
+                    .and_then(|t| t.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let amount = tx
+                    .and_then(|t| t.get("amountVnd"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                let tokens = tx
+                    .and_then(|t| t.get("tokens"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                let instructions = pay
+                    .and_then(|p| p.get("instructions"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let checkout = pay
+                    .and_then(|p| p.get("checkoutUrl"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                settings_note(
+                    ui,
+                    &format!(
+                        "Giao dịch {} · {:.0}đ · {:.0} token",
+                        tx_id, amount, tokens
+                    ),
+                );
+                if !instructions.is_empty() {
+                    note(ui, instructions, theme::text(), 12.5);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if !checkout.is_empty()
+                        && icons::btn_small(ui, Some(Ic::Upload), "Mở link / QR thanh toán", Btn::Secondary)
+                    {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(checkout.to_string()));
+                    }
+                    if !tx_id.is_empty()
+                        && !acc.busy
+                        && icons::btn_small(ui, Some(Ic::RefreshCw), "Kiểm tra đã thanh toán", Btn::Primary)
+                    {
+                        if let Some(t) = token.clone() {
+                            crate::account::check_payment_async(
+                                self.account.clone(),
+                                base.clone(),
+                                t,
+                                tx_id.clone(),
+                                Some(ctx.clone()),
+                            );
+                        }
+                    }
+                });
+            }
+        });
+
+        if !acc.message.is_empty() {
+            ui.add_space(8.0);
+            note(ui, &acc.message, theme::ok(), 12.5);
+        }
+        if !acc.error.is_empty() {
+            ui.add_space(8.0);
+            note(ui, &acc.error, theme::err(), 12.5);
+        }
+        ui.add_space(8.0);
+        settings_note(
+            ui,
+            "Token là credit dùng cho model AI của nền tảng (proxy sang API AI bên thứ ba). Giá token đầu vào/đầu ra, gói nạp và kết nối AI được quản trị viên cấu hình trên web tại /admin/platform.",
+        );
     }
 
     fn settings_tools_ui(&mut self, ui: &mut Ui) {

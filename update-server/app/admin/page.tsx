@@ -513,6 +513,9 @@ export default function AdminPage() {
             >
               {session.blobEnabled ? 'Vercel Blob: sẵn sàng' : 'Vercel Blob: chưa bật'}
             </Tag>
+            <Button icon={<SettingOutlined />} href="/admin/platform">
+              QCut AI / Token
+            </Button>
             <Button icon={<LogoutOutlined />} onClick={handleLogout}>
               Đăng xuất
             </Button>

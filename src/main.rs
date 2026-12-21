@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod account;
 mod app;
 mod asr;
 mod audio_play;
