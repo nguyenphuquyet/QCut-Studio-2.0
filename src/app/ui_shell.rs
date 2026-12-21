@@ -1877,9 +1877,16 @@ impl super::App {
         }
         if open_login_modal {
             self.show_login_modal = true;
+            let base = crate::account::api_base(&self.settings.update_url);
+            crate::account::load_packages(self.account.clone(), base, Some(ctx.clone()));
         }
         if open_plans_modal {
             self.show_plans_modal = true;
+            let base = crate::account::api_base(&self.settings.update_url);
+            crate::account::load_packages(self.account.clone(), base.clone(), Some(ctx.clone()));
+            if let Some(token) = crate::account::token() {
+                crate::account::refresh(self.account.clone(), base, token, Some(ctx.clone()));
+            }
         }
         if open_blank_modal {
             self.dash_create_open = true;

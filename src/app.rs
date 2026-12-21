@@ -3281,6 +3281,12 @@ impl App {
                     );
                     if action_button(ui, "Đăng nhập / Đăng ký QCut AI") {
                         self.show_login_modal = true;
+                        let base = crate::account::api_base(&self.settings.update_url);
+                        crate::account::load_packages(
+                            self.account.clone(),
+                            base,
+                            Some(ui.ctx().clone()),
+                        );
                     }
                 }
             } else {
