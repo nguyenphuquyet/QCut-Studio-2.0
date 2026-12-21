@@ -147,6 +147,16 @@ export async function POST(request: Request) {
       if (body[field] !== undefined) forward[field] = body[field];
     }
     forward.stream = false;
+    // OpenRouter uses { reasoning: { effort } } while most OpenAI-compatible
+    // providers use reasoning_effort; normalise when the upstream is OpenRouter.
+    if (
+      provider.baseUrl.toLowerCase().includes('openrouter.ai') &&
+      forward.reasoning_effort !== undefined &&
+      forward.reasoning === undefined
+    ) {
+      forward.reasoning = { effort: forward.reasoning_effort };
+      delete forward.reasoning_effort;
+    }
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (provider.apiKey.trim()) headers.Authorization = `Bearer ${provider.apiKey.trim()}`;
     let upstream: Response;
