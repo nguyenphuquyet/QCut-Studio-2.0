@@ -315,6 +315,10 @@ pub struct App {
     acc_name: String,
     acc_package_id: String,
     acc_provider: String,
+    /// Full-screen login/register gate shown before the main dashboard.
+    auth_gate: bool,
+    auth_checking: bool,
+    auth_register: bool,
 }
 
 // ---------- shared UI helpers ----------
@@ -874,6 +878,8 @@ impl App {
         crate::account::init(&db.root);
         let account_state = Arc::new(Mutex::new(crate::account::AccountState::default()));
         let saved_account_email = crate::account::saved_email();
+        let saved_account_token = crate::account::token();
+        let auth_checking = saved_account_token.is_some();
         let mut app = Self {
             db,
             settings,
@@ -969,10 +975,13 @@ impl App {
             acc_name: String::new(),
             acc_package_id: String::new(),
             acc_provider: String::new(),
+            auth_gate: true,
+            auth_checking,
+            auth_register: false,
         };
         app.refresh_projects();
         let account_base = crate::account::api_base(&app.settings.update_url);
-        if let Some(token) = crate::account::token() {
+        if let Some(token) = saved_account_token {
             crate::account::refresh(
                 account_state,
                 account_base,
@@ -1543,6 +1552,22 @@ impl App {
     }
 
     fn poll(&mut self, ctx: &Context) {
+        {
+            let acc = self
+                .account
+                .lock()
+                .map(|s| s.clone())
+                .unwrap_or_default();
+            if self.auth_checking && !acc.busy && acc.loaded {
+                self.auth_checking = false;
+                if acc.logged_in {
+                    self.auth_gate = false;
+                }
+            }
+            if self.auth_gate && acc.logged_in {
+                self.auth_gate = false;
+            }
+        }
         // Audio preview first: while a new audio window is priming (FFmpeg
         // startup / first decoded chunk), hold the playback clock so video,
         // subtitles and dubbing voice always start together.
@@ -4184,6 +4209,12 @@ impl eframe::App for App {
             }
         }
         self.poll(&ctx);
+        if self.auth_gate {
+            self.auth_gate_screen(ui, &ctx);
+            self.show_toast(&ctx);
+            ui_shell::window_chrome(&ctx);
+            return;
+        }
         if self.project.is_some() {
             let mut p = self.project.take().unwrap();
             self.studio_shell(ui, &ctx, &mut p);

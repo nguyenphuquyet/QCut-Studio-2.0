@@ -3470,6 +3470,19 @@ impl App {
                                 Some(ctx.clone()),
                             );
                         }
+                        if let Ok(mut s) = self.account.lock() {
+                            s.logged_in = false;
+                            s.email.clear();
+                            s.name.clear();
+                            s.tokens = 0.0;
+                            s.usage_percent = 0.0;
+                            s.busy = false;
+                        }
+                        self.show_settings = false;
+                        self.auth_gate = true;
+                        self.auth_checking = false;
+                        self.auth_register = false;
+                        self.acc_password.clear();
                     }
                 });
             });

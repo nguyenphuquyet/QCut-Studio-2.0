@@ -269,6 +269,7 @@ fn set_busy(state: &Arc<Mutex<AccountState>>, ctx: Option<&Context>) {
 fn set_error(state: &Arc<Mutex<AccountState>>, error: String, ctx: Option<&Context>) {
     if let Ok(mut s) = state.lock() {
         s.busy = false;
+        s.loaded = true;
         s.error = error;
     }
     if let Some(c) = ctx {
@@ -304,7 +305,15 @@ pub fn refresh(
                     s.loaded = true;
                 }
             }
-            Err(e) => set_error(&state, e, ctx.as_ref()),
+            Err(e) => {
+                if e.contains("Chưa đăng nhập") || e.contains("không tồn tại") {
+                    let root = session().lock().ok().and_then(|s| s.root.clone());
+                    if let Some(root) = root {
+                        set_session(&root, None, "");
+                    }
+                }
+                set_error(&state, e, ctx.as_ref());
+            }
         }
         finish(&state, ctx.as_ref());
     });

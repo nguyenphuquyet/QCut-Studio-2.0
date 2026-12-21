@@ -2389,6 +2389,269 @@ impl super::App {
     }
 }
 
+impl super::App {
+    /// Full-screen login/register gate shown before the main dashboard (like
+    /// CapCut's sign-in screen). Users can also continue offline with their own
+    /// AI provider.
+    pub(super) fn auth_gate_screen(&mut self, ui: &mut Ui, ctx: &Context) {
+        let full = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(full, 0, theme::bg());
+        // Soft accent strip at the top for a branded welcome screen.
+        ui.painter().rect_filled(
+            Rect::from_min_max(full.min, Pos2::new(full.right(), full.top() + 6.0)),
+            0,
+            theme::accent(),
+        );
+
+        // Titlebar: drag + window controls so the gate screen is movable/closable.
+        let bar = Rect::from_min_size(full.min, Vec2::new(full.width(), 48.0));
+        let drag = ui.interact(bar, Id::new("auth_titlebar_drag"), Sense::click_and_drag());
+        titlebar_drag_handle(ctx, &drag);
+        if is_macos() {
+            let strip = Rect::from_min_size(full.min, Vec2::new(MAC_TITLE_INSET, 48.0));
+            window_controls(ui, strip);
+        } else {
+            let strip = Rect::from_min_max(
+                Pos2::new(full.right() - 138.0, full.top()),
+                Pos2::new(full.right(), full.top() + 48.0),
+            );
+            window_controls(ui, strip);
+        }
+
+        let acc = self
+            .account
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        if acc.busy || self.auth_checking {
+            ctx.request_repaint_after(std::time::Duration::from_millis(180));
+        }
+        let base = crate::account::api_base(&self.settings.update_url);
+
+        let card_w = 440.0_f32.min((full.width() - 40.0).max(320.0));
+        let card_h = if self.auth_checking {
+            260.0_f32
+        } else if self.auth_register {
+            560.0_f32
+        } else {
+            492.0_f32
+        };
+        let card_h = card_h.min((full.height() - 90.0).max(300.0));
+        let card = Rect::from_center_size(full.center(), Vec2::new(card_w, card_h));
+        ui.painter().rect(
+            card,
+            CornerRadius::same(18),
+            theme::panel(),
+            Stroke::new(1.0, theme::line()),
+            StrokeKind::Inside,
+        );
+        let inner = card.shrink2(Vec2::new(28.0, 22.0));
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .max_rect(inner)
+                .layout(Layout::top_down(Align::Center)),
+        );
+        child.set_width(inner.width());
+        child.set_max_width(inner.width());
+        child.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+
+        // Brand / logo
+        let (logo_rect, _) = child.allocate_exact_size(Vec2::splat(58.0), Sense::hover());
+        if let Some(tex) = self.logo_tex.clone() {
+            paint_tex_contain(child.painter(), &tex, logo_rect);
+        } else {
+            paint_icon_center(&mut child, Ic::Clapperboard, logo_rect.center(), 34.0, theme::accent(), 2.0);
+        }
+        child.add(
+            egui::Label::new(
+                RichText::new("QCut Studio")
+                    .font(theme::font_bold(24.0))
+                    .color(theme::text()),
+            )
+            .wrap(),
+        );
+        child.add(
+            egui::Label::new(
+                RichText::new("Đăng nhập để sử dụng QCut AI và đồng bộ token")
+                    .font(theme::font(12.5))
+                    .color(theme::muted()),
+            )
+            .wrap(),
+        );
+        child.add_space(4.0);
+
+        if self.auth_checking {
+            child.add_space(12.0);
+            child.add(
+                egui::Label::new(
+                    RichText::new("Đang kiểm tra phiên đăng nhập...")
+                        .font(theme::font_medium(13.0))
+                        .color(theme::muted()),
+                )
+                .wrap(),
+            );
+        } else {
+            // Mode switch: Đăng nhập / Đăng ký
+            child.horizontal(|ui| {
+                let w = ((inner.width() - 8.0) / 2.0).max(80.0);
+                if icons::btn_w(
+                    ui,
+                    "Đăng nhập",
+                    if self.auth_register { Btn::Secondary } else { Btn::Primary },
+                    w,
+                    34.0,
+                ) {
+                    self.auth_register = false;
+                }
+                if icons::btn_w(
+                    ui,
+                    "Đăng ký",
+                    if self.auth_register { Btn::Primary } else { Btn::Secondary },
+                    w,
+                    34.0,
+                ) {
+                    self.auth_register = true;
+                }
+            });
+            child.add_space(2.0);
+
+            let label = |ui: &mut Ui, text: &str| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(text)
+                            .font(theme::font_medium(12.0))
+                            .color(theme::muted()),
+                    )
+                    .wrap(),
+                );
+            };
+            label(&mut child, "Email");
+            let email_resp = TextEdit::singleline(&mut self.acc_email)
+                .desired_width(inner.width())
+                .hint_text("ban@example.com")
+                .show_ctx(&mut child);
+            child.add(email_resp);
+            if self.auth_register {
+                label(&mut child, "Tên hiển thị");
+                let name_resp = TextEdit::singleline(&mut self.acc_name)
+                    .desired_width(inner.width())
+                    .hint_text("Tên của bạn")
+                    .show_ctx(&mut child);
+                child.add(name_resp);
+            }
+            label(&mut child, "Mật khẩu");
+            let pass_resp = TextEdit::singleline(&mut self.acc_password)
+                .password(true)
+                .desired_width(inner.width())
+                .hint_text("Ít nhất 6 ký tự")
+                .show_ctx_secret(&mut child);
+            child.add(pass_resp);
+            child.add_space(4.0);
+            let busy = acc.busy;
+            let submit_label = if self.auth_register {
+                "Tạo tài khoản"
+            } else {
+                "Đăng nhập"
+            };
+            if icons::btn_full(
+                &mut child,
+                Some(Ic::LockKeyhole),
+                submit_label,
+                Btn::Primary,
+                38.0,
+            ) && !busy
+            {
+                if self.acc_email.trim().is_empty() || self.acc_password.is_empty() {
+                    self.toast_err("Nhập email và mật khẩu");
+                } else if self.auth_register && self.acc_password.len() < 6 {
+                    self.toast_err("Mật khẩu cần ít nhất 6 ký tự");
+                } else if self.auth_register {
+                    crate::account::register_async(
+                        self.account.clone(),
+                        base.clone(),
+                        self.db.root.clone(),
+                        self.acc_email.clone(),
+                        self.acc_password.clone(),
+                        self.acc_name.clone(),
+                        Some(ctx.clone()),
+                    );
+                } else {
+                    crate::account::login_async(
+                        self.account.clone(),
+                        base.clone(),
+                        self.db.root.clone(),
+                        self.acc_email.clone(),
+                        self.acc_password.clone(),
+                        Some(ctx.clone()),
+                    );
+                }
+            }
+            if busy {
+                child.add(
+                    egui::Label::new(
+                        RichText::new("Đang xử lý...")
+                            .font(theme::font_medium(12.0))
+                            .color(theme::accent()),
+                    )
+                    .wrap(),
+                );
+            }
+            if acc.free_tokens > 0.0 {
+                child.add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "Tặng {:.0}đ token miễn phí khi đăng ký · 1 token = 1 VND",
+                            acc.free_tokens
+                        ))
+                        .font(theme::font(12.0))
+                        .color(theme::muted()),
+                    )
+                    .wrap(),
+                );
+            }
+            if !acc.message.is_empty() {
+                child.add(
+                    egui::Label::new(
+                        RichText::new(acc.message.clone())
+                            .font(theme::font_medium(12.0))
+                            .color(theme::ok()),
+                    )
+                    .wrap(),
+                );
+            }
+            if !acc.error.is_empty() {
+                child.add(
+                    egui::Label::new(
+                        RichText::new(acc.error.clone())
+                            .font(theme::font_medium(12.0))
+                            .color(theme::err()),
+                    )
+                    .wrap(),
+                );
+            }
+            child.add_space(2.0);
+            if icons::btn_full(
+                &mut child,
+                None,
+                "Tiếp tục không đăng nhập (dùng AI riêng)",
+                Btn::Secondary,
+                32.0,
+            ) {
+                self.auth_gate = false;
+                self.auth_register = false;
+            }
+            child.add(
+                egui::Label::new(
+                    RichText::new(format!("Máy chủ: {}", base))
+                        .font(theme::font(11.0))
+                        .color(theme::muted()),
+                )
+                .wrap(),
+            );
+        }
+    }
+}
+
 // Keep RightTab/TlSel referenced from this module so future edits can reuse them.
 #[allow(dead_code)]
 fn _keep_types(_: RightTab, _: TlSel, _: HashSet<String>) {}
