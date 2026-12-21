@@ -3317,10 +3317,15 @@ impl App {
 
         // ---------- Prompt dịch ----------
         card(ui, "Prompt dịch", |ui| {
-            let mut prompt_opts: Vec<(&str, &str)> = TRANSLATION_PROMPTS
-                .iter()
-                .map(|(id, label, _, _)| (*id, *label))
-                .collect();
+            let mut prompt_opts: Vec<(&str, &str)> = vec![(
+                AUTO_PROMPT_ID,
+                "Tự động phân tích (AI tự chọn phong cách)",
+            )];
+            prompt_opts.extend(
+                TRANSLATION_PROMPTS
+                    .iter()
+                    .map(|(id, label, _, _)| (*id, *label)),
+            );
             prompt_opts.push((CUSTOM_PROMPT_ID, "Tùy chỉnh (tự nhập prompt)"));
             field(ui, "Bộ prompt theo thể loại", |ui| {
                 combo_pairs(

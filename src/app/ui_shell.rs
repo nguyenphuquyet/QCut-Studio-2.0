@@ -2986,7 +2986,52 @@ impl super::App {
                                         );
                                     }
                                 });
-                                card(ui, "3. Cấu hình xuất video", |ui| {
+                                card(ui, "3. Prompt dịch", |ui| {
+                                    let Some(p) = self.project.as_mut() else {
+                                        note(ui, "Chưa có dự án.", theme::warn(), 11.5);
+                                        return;
+                                    };
+                                    let mut prompt_opts: Vec<(&str, &str)> = vec![(
+                                        AUTO_PROMPT_ID,
+                                        "Tự động phân tích (AI tự chọn phong cách)",
+                                    )];
+                                    prompt_opts.extend(
+                                        TRANSLATION_PROMPTS
+                                            .iter()
+                                            .map(|(id, label, _, _)| (*id, *label)),
+                                    );
+                                    prompt_opts.push((
+                                        CUSTOM_PROMPT_ID,
+                                        "Tùy chỉnh (tự nhập prompt)",
+                                    ));
+                                    super::field(ui, "Bộ prompt theo thể loại", |ui| {
+                                        super::combo_pairs(
+                                            ui,
+                                            "auto_prompt_preset",
+                                            &mut p.translation_prompt_preset,
+                                            &prompt_opts,
+                                        );
+                                    });
+                                    if p.translation_prompt_preset == AUTO_PROMPT_ID {
+                                        note(
+                                            ui,
+                                            "AI sẽ tự đọc toàn bộ file SRT để phân tích thể loại, bối cảnh, nhân vật, cách xưng hô và phong cách phù hợp rồi dịch nhất quán.",
+                                            theme::muted(),
+                                            11.5,
+                                        );
+                                    } else if p.translation_prompt_preset == CUSTOM_PROMPT_ID {
+                                        super::field(ui, "Prompt tùy chỉnh", |ui| {
+                                            let w = ui.available_width().max(80.0);
+                                            let _ = TextEdit::multiline(
+                                                &mut p.translation_custom_prompt,
+                                            )
+                                            .desired_width(w)
+                                            .desired_rows(4)
+                                            .show_ctx_multiline(ui);
+                                        });
+                                    }
+                                });
+                                card(ui, "4. Cấu hình xuất video", |ui| {
                                     let before_res = self.export.resolution.clone();
                                     super::field(ui, "Độ phân giải", |ui| {
                                         super::combo_pairs(

@@ -1094,6 +1094,9 @@ pub fn canvas_svg_empty(out_w: f64, out_h: f64) -> String {
 
 // ---------- bộ prompt dịch SRT ----------
 pub const CUSTOM_PROMPT_ID: &str = "custom";
+/// Let the AI analyse the whole subtitle file and choose genre/style/pronouns itself.
+pub const AUTO_PROMPT_ID: &str = "auto";
+pub const AUTO_PROMPT_TEMPLATE: &str = "Dịch file sau sang tiếng Việt. Trước khi dịch, hãy tự đọc và phân tích toàn bộ nội dung phụ đề để xác định thể loại, bối cảnh, quan hệ nhân vật, cách xưng hô và phong cách ngôn ngữ phù hợp; sau đó dịch nhất quán theo phân tích đó. Bản dịch cần đầy đủ {SO_DOAN} đoạn theo tệp đính kèm, không bỏ sót, không gộp đoạn và giữ nguyên mốc thời gian của file srt.";
 pub const DEFAULT_CUSTOM_PROMPT: &str =
     "Dịch file sau sang tiếng Việt. Bản dịch cần đầy đủ {SO_DOAN} đoạn theo tệp đính kèm và giữ nguyên mốc thời gian của file srt.";
 
@@ -1162,7 +1165,9 @@ pub const TRANSLATION_PROMPTS: [(&str, &str, &str, &str); 10] = [
 ];
 
 pub fn translation_prompt_template(p: &Project) -> String {
-    if p.translation_prompt_preset == CUSTOM_PROMPT_ID {
+    if p.translation_prompt_preset == AUTO_PROMPT_ID {
+        AUTO_PROMPT_TEMPLATE.to_string()
+    } else if p.translation_prompt_preset == CUSTOM_PROMPT_ID {
         if p.translation_custom_prompt.trim().is_empty() {
             DEFAULT_CUSTOM_PROMPT.to_string()
         } else {
