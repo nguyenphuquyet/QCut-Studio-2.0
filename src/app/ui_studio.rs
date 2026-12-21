@@ -1417,7 +1417,7 @@ impl App {
             theme::line(),
         );
         let banner = self.progress_banner();
-        let footer_h = if banner.is_some() { 116.0_f32 } else { 68.0_f32 };
+        let footer_h = if banner.is_some() { 94.0_f32 } else { 58.0_f32 };
         let content = Rect::from_min_max(
             Pos2::new(rect.left() + 20.0, rect.top() + 12.0),
             // The solid scroll bar reserves its own width inside the ScrollArea
@@ -1568,7 +1568,7 @@ impl App {
                 Some(primary_ic),
                 &primary_label,
                 icons::Btn::Primary,
-                34.0,
+                30.0,
             ) {
                 pin_primary = true;
             }
