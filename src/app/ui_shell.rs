@@ -847,27 +847,24 @@ pub(super) fn nav_step(ui: &mut Ui, ic: Ic, label: &str, active: bool) -> bool {
     let resp = ui.interact(rect, id, Sense::click());
     let hovered = resp.hovered();
     let pressed = resp.is_pointer_button_down_on();
-    if active || pressed {
-        ui.painter().rect(
-            rect.shrink(0.5),
-            CornerRadius::same(8),
-            theme::accent_soft(),
-            Stroke::new(1.0, theme::accent_line()),
-            StrokeKind::Inside,
-        );
-    } else if hovered {
+    if active {
         ui.painter()
-            .rect_filled(rect.shrink(0.5), CornerRadius::same(8), theme::panel2());
+            .rect_filled(rect.shrink(0.5), CornerRadius::same(6), theme::panel2());
+    } else if hovered || pressed {
+        ui.painter().rect_filled(
+            rect.shrink(0.5),
+            CornerRadius::same(6),
+            theme::panel2().gamma_multiply(0.65),
+        );
     }
-    let color = if active {
-        theme::accent()
-    } else if hovered {
+    let color = if active || hovered {
         theme::text()
     } else {
         theme::muted()
     };
+    let icon_color = if active { theme::accent() } else { color };
     let icon_center = Pos2::new(rect.left() + 12.0 + 8.0, rect.center().y);
-    paint_icon_center(ui, ic, icon_center, 16.0, color, 1.9);
+    paint_icon_center(ui, ic, icon_center, 16.0, icon_color, 1.9);
     ui.painter().text(
         Pos2::new(rect.left() + 12.0 + 16.0 + 7.0, rect.center().y),
         Align2::LEFT_CENTER,
@@ -875,6 +872,16 @@ pub(super) fn nav_step(ui: &mut Ui, ic: Ic, label: &str, active: bool) -> bool {
         font,
         color,
     );
+    if active {
+        ui.painter().rect_filled(
+            Rect::from_min_size(
+                Pos2::new(rect.left() + 10.0, rect.bottom() - 2.0),
+                Vec2::new(rect.width() - 20.0, 2.0),
+            ),
+            CornerRadius::same(1),
+            theme::accent(),
+        );
+    }
     if hovered {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -890,16 +897,14 @@ pub(super) fn nav_step_compact(ui: &mut Ui, ic: Ic, label: &str, active: bool) -
     let resp = ui.interact(rect, id, Sense::click());
     let hovered = resp.hovered();
     if active || resp.is_pointer_button_down_on() {
-        ui.painter().rect(
-            rect.shrink(0.5),
-            CornerRadius::same(8),
-            theme::accent_soft(),
-            Stroke::new(1.0, theme::accent_line()),
-            StrokeKind::Inside,
-        );
-    } else if hovered {
         ui.painter()
-            .rect_filled(rect.shrink(0.5), CornerRadius::same(8), theme::panel2());
+            .rect_filled(rect.shrink(0.5), CornerRadius::same(6), theme::panel2());
+    } else if hovered {
+        ui.painter().rect_filled(
+            rect.shrink(0.5),
+            CornerRadius::same(6),
+            theme::panel2().gamma_multiply(0.65),
+        );
     }
     let color = if active {
         theme::accent()
@@ -909,6 +914,16 @@ pub(super) fn nav_step_compact(ui: &mut Ui, ic: Ic, label: &str, active: bool) -
         theme::muted()
     };
     paint_icon_center(ui, ic, rect.center(), 16.0, color, 1.9);
+    if active {
+        ui.painter().rect_filled(
+            Rect::from_min_size(
+                Pos2::new(rect.left() + 7.0, rect.bottom() - 2.0),
+                Vec2::new(rect.width() - 14.0, 2.0),
+            ),
+            CornerRadius::same(1),
+            theme::accent(),
+        );
+    }
     if hovered {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         let _ = resp.clone().on_hover_text(label);
@@ -934,13 +949,13 @@ pub(super) fn segment_tab(
     let hovered = resp.hovered();
     if active {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(7), theme::accent_soft());
+            .rect_filled(rect, CornerRadius::same(6), theme::panel3());
     } else if hovered {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(7), theme::panel3());
+            .rect_filled(rect.shrink(0.5), CornerRadius::same(6), theme::panel2());
     }
     let color = if active {
-        theme::accent()
+        theme::text()
     } else if hovered {
         theme::text()
     } else {
@@ -1008,10 +1023,10 @@ pub(super) fn side_nav(
     let hovered = resp.hovered();
     if active {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(10), theme::panel2());
+            .rect_filled(rect, CornerRadius::same(7), theme::panel2());
     } else if hovered {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(10), theme::panel2().gamma_multiply(0.75));
+            .rect_filled(rect, CornerRadius::same(7), theme::panel2().gamma_multiply(0.65));
     }
     let color = if active {
         theme::text()
@@ -1080,10 +1095,10 @@ pub(super) fn modal_shell<R>(
             Frame::new()
                 .fill(theme::panel())
                 .stroke(Stroke::new(1.0, theme::line()))
-                .corner_radius(16)
+                .corner_radius(10)
                 .shadow(egui::epaint::Shadow {
-                    offset: [0, 10],
-                    blur: 32,
+                    offset: [0, 8],
+                    blur: 24,
                     spread: 0,
                     color: theme::shadow(),
                 }),
@@ -1099,10 +1114,10 @@ pub(super) fn modal_shell<R>(
                 })
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
+                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
                         ui.painter()
-                            .rect_filled(ir, CornerRadius::same(9), theme::accent_soft());
-                        paint_icon_center(ui, ic, ir.center(), 16.0, theme::accent(), 1.9);
+                            .rect_filled(ir, CornerRadius::same(6), theme::panel2());
+                        paint_icon_center(ui, ic, ir.center(), 15.0, theme::accent(), 1.9);
                         ui.add_space(2.0);
                         ui.label(
                             RichText::new(title)
@@ -1275,7 +1290,7 @@ fn project_card(
     let painter = ui.painter().with_clip_rect(rect.expand(2.0));
     painter.rect(
         rect,
-        CornerRadius::same(14),
+        CornerRadius::same(10),
         theme::panel(),
         Stroke::new(
             1.0,
@@ -1287,7 +1302,7 @@ fn project_card(
         ),
         StrokeKind::Inside,
     );
-    painter.rect_filled(thumb_rect, CornerRadius::same(9), theme::panel2());
+    painter.rect_filled(thumb_rect, CornerRadius::same(7), theme::panel2());
     if let Some(tex) = thumb {
         paint_tex_cover(&painter, tex, thumb_rect);
     } else {
@@ -1302,7 +1317,7 @@ fn project_card(
     }
     painter.rect_stroke(
         thumb_rect,
-        CornerRadius::same(9),
+        CornerRadius::same(7),
         Stroke::new(1.0, theme::line().gamma_multiply(0.8)),
         StrokeKind::Inside,
     );
@@ -1332,7 +1347,7 @@ fn project_card(
 
     // Hover overlay on the thumbnail.
     if hovered_thumb {
-        painter.rect_filled(thumb_rect, CornerRadius::same(9), Color32::from_black_alpha(95));
+        painter.rect_filled(thumb_rect, CornerRadius::same(7), Color32::from_black_alpha(95));
         paint_icon_center(ui, Ic::FolderOpen, thumb_rect.center(), 30.0, Color32::WHITE, 1.8);
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -1542,7 +1557,7 @@ impl super::App {
                 });
                 ui.add_space(24.0);
                 let _ = side_nav(ui, Ic::House, "Bắt đầu", true, 44.0, 14.0);
-                if side_nav(ui, Ic::Sparkles, "Gói & Token", false, 44.0, 14.0) {
+                if side_nav(ui, Ic::BadgeInfo, "Gói & Token", false, 44.0, 14.0) {
                     open_plans_modal = true;
                 }
                 if side_nav(ui, Ic::Settings2, "Cài đặt", false, 44.0, 14.0) {
@@ -1658,48 +1673,45 @@ impl super::App {
                         // Create area.
                         let avail_w = ui.available_width();
                         let (area_rect, area_resp) =
-                            ui.allocate_exact_size(Vec2::new(avail_w, 170.0), Sense::hover());
+                            ui.allocate_exact_size(Vec2::new(avail_w, 132.0), Sense::hover());
                         let area_hover = area_resp.contains_pointer();
-                        ui.painter().rect_filled(
+                        ui.painter().rect(
                             area_rect,
-                            CornerRadius::same(14),
-                            if area_hover { theme::accent_soft() } else { theme::panel() },
-                        );
-                        dashed_rect(
-                            &ui.painter(),
-                            area_rect.shrink(1.0),
+                            CornerRadius::same(10),
+                            if area_hover { theme::panel2() } else { theme::panel() },
                             Stroke::new(
-                                1.2,
-                                if area_hover { theme::accent() } else { theme::line_strong() },
+                                1.0,
+                                if area_hover { theme::accent_line() } else { theme::line() },
                             ),
+                            StrokeKind::Inside,
                         );
                         {
                             let mut child = ui.new_child(
                                 UiBuilder::new()
-                                    .max_rect(area_rect.shrink2(Vec2::new(24.0, 14.0)))
+                                    .max_rect(area_rect.shrink2(Vec2::new(20.0, 10.0)))
                                     .layout(Layout::top_down(Align::Center)),
                             );
-                            child.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-                            child.add_space(6.0);
+                            child.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                            child.add_space(4.0);
 
-                            // Main "Project mới" button.
+                            // Main "Dự án mới" button.
                             let (mrect, mresp) = child.allocate_exact_size(
-                                Vec2::new(230.0, 44.0),
+                                Vec2::new(208.0, 38.0),
                                 Sense::click(),
                             );
                             let mh = mresp.hovered();
-                            let circle_c = Pos2::new(mrect.left() + 22.0, mrect.center().y);
+                            let circle_c = Pos2::new(mrect.left() + 19.0, mrect.center().y);
                             child.painter().circle_filled(
                                 circle_c,
-                                21.0,
+                                17.0,
                                 if mh { theme::primary_hover() } else { theme::primary() },
                             );
-                            paint_icon_center(&mut child, Ic::Plus, circle_c, 20.0, Color32::WHITE, 2.2);
+                            paint_icon_center(&mut child, Ic::Plus, circle_c, 18.0, Color32::WHITE, 2.1);
                             child.painter().text(
-                                Pos2::new(mrect.left() + 54.0, mrect.center().y),
+                                Pos2::new(mrect.left() + 46.0, mrect.center().y),
                                 Align2::LEFT_CENTER,
-                                "Project mới",
-                                theme::font_semibold(20.0),
+                                "Dự án mới",
+                                theme::font_semibold(17.0),
                                 if mh { theme::accent() } else { theme::text() },
                             );
                             if mh {
@@ -1711,18 +1723,18 @@ impl super::App {
 
                             child.label(
                                 RichText::new(
-                                    "Chọn video / audio (dùng trực tiếp file gốc, không sao chép) · MP4 · MOV · MKV · MP3 · WAV. Kéo thả sẽ tải lên một bản sao.",
+                                    "Chọn video hoặc audio — MP4, MOV, MKV, MP3, WAV. Kéo thả file vào cửa sổ để tạo dự án.",
                                 )
-                                .font(theme::font(12.0))
+                                .font(theme::font(11.5))
                                 .color(theme::muted()),
                             );
 
                             // "hoặc tạo project trống"
                             let (brect, bresp) =
-                                child.allocate_exact_size(Vec2::new(200.0, 26.0), Sense::click());
+                                child.allocate_exact_size(Vec2::new(200.0, 22.0), Sense::click());
                             let bh = bresp.hovered();
                             let bc = if bh { theme::accent() } else { theme::muted() };
-                            let label = "hoặc tạo project trống";
+                            let label = "Tạo dự án trống";
                             let bw = 14.0
                                 + 6.0
                                 + child
@@ -1743,7 +1755,7 @@ impl super::App {
                                 Pos2::new(bx + 20.0, brect.center().y),
                                 Align2::LEFT_CENTER,
                                 label,
-                                theme::font_medium(12.0),
+                                theme::font_medium(11.5),
                                 bc,
                             );
                             if bh {
@@ -1760,17 +1772,17 @@ impl super::App {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             ui.label(
-                                RichText::new("Project")
-                                    .font(theme::font_semibold(18.0))
+                                RichText::new("Dự án của bạn")
+                                    .font(theme::font_semibold(17.0))
                                     .color(theme::text()),
                             );
                             ui.label(
-                                RichText::new(format!("({})", projects.len()))
-                                    .font(theme::font(16.0))
+                                RichText::new(format!("{}", projects.len()))
+                                    .font(theme::font_medium(12.5))
                                     .color(theme::muted()),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                search_box(ui, &mut self.dash_query, "Tìm project…", 260.0);
+                                search_box(ui, &mut self.dash_query, "Tìm dự án…", 240.0);
                             });
                         });
                         ui.add_space(12.0);
@@ -1804,7 +1816,7 @@ impl super::App {
                             child.add_space(6.0);
                             child.label(
                                 RichText::new(
-                                    "Project sẽ được lưu tự động. Hãy bắt đầu tạo video của bạn!",
+                                    "Dự án được lưu tự động. Bắt đầu bằng cách tạo dự án mới.",
                                 )
                                 .font(theme::font(13.0))
                                 .color(theme::muted()),
@@ -1814,7 +1826,7 @@ impl super::App {
                             ui.vertical_centered(|ui| {
                                 ui.label(
                                     RichText::new(format!(
-                                        "Không có project nào khớp “{}”.",
+                                        "Không có dự án nào khớp “{}”.",
                                         self.dash_query.trim()
                                     ))
                                     .font(theme::font(13.0))
@@ -2475,7 +2487,7 @@ impl super::App {
                 Frame::new()
                     .fill(theme::panel())
                     .stroke(Stroke::new(1.0, theme::line()))
-                    .corner_radius(CornerRadius::same(14))
+                    .corner_radius(CornerRadius::same(10))
                     .shadow(egui::epaint::Shadow {
                         offset: [0, 12],
                         blur: 32,
@@ -2688,7 +2700,7 @@ impl super::App {
                 Frame::new()
                     .fill(theme::panel())
                     .stroke(Stroke::new(1.0, theme::line()))
-                    .corner_radius(CornerRadius::same(14))
+                    .corner_radius(CornerRadius::same(10))
                     .shadow(egui::epaint::Shadow {
                         offset: [0, 12],
                         blur: 32,
@@ -2720,7 +2732,7 @@ impl super::App {
                     let (icon_rect, _) = hui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
                     paint_icon_center(
                         &mut hui,
-                        Ic::Sparkles,
+                        Ic::BadgeInfo,
                         icon_rect.center(),
                         18.0,
                         theme::accent(),
@@ -2820,7 +2832,7 @@ impl super::App {
                 Frame::new()
                     .fill(theme::panel())
                     .stroke(Stroke::new(1.0, theme::line()))
-                    .corner_radius(CornerRadius::same(14))
+                    .corner_radius(CornerRadius::same(10))
                     .shadow(egui::epaint::Shadow {
                         offset: [0, 12],
                         blur: 32,
@@ -2851,7 +2863,7 @@ impl super::App {
                     );
                     hui.spacing_mut().item_spacing.x = 8.0;
                     let (icon_rect, _) = hui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
-                    paint_icon_center(&mut hui, Ic::Sparkles, icon_rect.center(), 20.0, theme::accent(), 1.9);
+                    paint_icon_center(&mut hui, Ic::ListChecks, icon_rect.center(), 20.0, theme::accent(), 1.9);
                     hui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.label(

@@ -371,16 +371,20 @@ fn card<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     Frame::new()
         .fill(theme::panel())
         .stroke(Stroke::new(1.0, theme::line()))
-        .corner_radius(8)
-        .inner_margin(12)
+        .corner_radius(6)
+        .inner_margin(10)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             if !title.is_empty() {
                 ui.add(
-                    egui::Label::new(RichText::new(title).strong().size(15.0).color(theme::text()))
-                        .wrap(),
+                    egui::Label::new(
+                        RichText::new(title)
+                            .font(theme::font_semibold(13.5))
+                            .color(theme::text()),
+                    )
+                    .wrap(),
                 );
-                ui.add_space(2.0);
+                ui.add_space(4.0);
             }
             add(ui)
         })
@@ -391,8 +395,8 @@ fn stat_chip(ui: &mut Ui, label: &str, value: &str, color: Color32) {
     Frame::new()
         .fill(theme::panel2())
         .stroke(Stroke::new(1.0, theme::line()))
-        .corner_radius(7)
-        .inner_margin(Margin::symmetric(8, 5))
+        .corner_radius(5)
+        .inner_margin(Margin::symmetric(8, 4))
         .show(ui, |ui| {
             let w = ui.available_width();
             ui.set_min_width(w);
@@ -444,7 +448,12 @@ fn field(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
         // Sliders sit inside labels/values: keep them within the panel width.
         ui.spacing_mut().slider_width = (ui.available_width() - 56.0).clamp(60.0, 190.0);
         ui.add(
-            egui::Label::new(RichText::new(label).size(12.0).color(theme::muted())).wrap(),
+            egui::Label::new(
+                RichText::new(label)
+                    .font(theme::font_medium(11.5))
+                    .color(theme::muted()),
+            )
+            .wrap(),
         );
         add(ui);
     });
@@ -3109,27 +3118,20 @@ impl App {
             .find(|j| j.kind == "translation")
             .cloned();
 
-        // ---------- Thanh trợ lý AI ----------
+        // ---------- Trạng thái dịch ----------
         card(ui, "", |ui| {
             ui.horizontal(|ui| {
-                let (tile, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+                let (tile, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
                 ui.painter()
-                    .rect_filled(tile, CornerRadius::same(10), theme::accent_soft());
-                ui.painter().rect_stroke(
-                    tile,
-                    CornerRadius::same(10),
-                    Stroke::new(1.0, theme::accent_line()),
-                    StrokeKind::Inside,
-                );
-                ui_shell::paint_icon_center(ui, Ic::Bot, tile.center(), 21.0, theme::accent(), 1.9);
+                    .rect_filled(tile, CornerRadius::same(6), theme::panel2());
+                ui_shell::paint_icon_center(ui, Ic::Languages, tile.center(), 17.0, theme::accent(), 1.9);
                 ui.add_space(2.0);
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width().max(80.0));
                     ui.add(
                         egui::Label::new(
-                            RichText::new("Trợ lý dịch AI")
-                                .strong()
-                                .size(16.0)
+                            RichText::new("Dịch phụ đề")
+                                .font(theme::font_semibold(15.0))
                                 .color(theme::text()),
                         )
                         .wrap(),
@@ -3254,7 +3256,7 @@ impl App {
                     };
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        icons::icon(ui, Ic::Sparkles, 14.0, theme::accent());
+                        icons::icon(ui, Ic::ListChecks, 14.0, theme::accent());
                         ui.label(
                             RichText::new("Tiến trình AI")
                                 .font(theme::font_semibold(12.5))
@@ -3297,7 +3299,7 @@ impl App {
                                     ui.spacing_mut().item_spacing = Vec2::new(0.0, 6.0);
                                     for (kind, text) in &log_entries {
                                         let (icon, color) = match kind.as_str() {
-                                            "think" => (Ic::Sparkles, theme::accent()),
+                                            "think" => (Ic::Bot, theme::accent()),
                                             "wait" => (Ic::Clock3, theme::accent2()),
                                             "reply" | "ok" | "done" | "save" => {
                                                 (Ic::CircleCheck, theme::ok())
@@ -3306,7 +3308,7 @@ impl App {
                                                 (Ic::TriangleAlert, theme::warn())
                                             }
                                             "err" => (Ic::CircleAlert, theme::err()),
-                                            "model" => (Ic::Bot, theme::accent()),
+                                            "model" => (Ic::Cpu, theme::accent()),
                                             _ => (Ic::BadgeInfo, theme::muted()),
                                         };
                                         ui.horizontal(|ui| {
@@ -3808,7 +3810,7 @@ impl App {
                 stat_chip(&mut cols[1], "Đã chọn", &checked.len().to_string(), theme::accent2());
             });
             ui.add_space(4.0);
-            if action_button_icon(ui, Ic::Sparkles, "Dịch toàn bộ (ghi đè bản dịch)") {
+            if action_button_icon(ui, Ic::Languages, "Dịch toàn bộ (ghi đè bản dịch)") {
                 if p.segments.is_empty() {
                     self.toast_err("Chưa có câu phụ đề để dịch.");
                 } else {

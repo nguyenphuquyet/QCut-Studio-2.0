@@ -37,21 +37,21 @@ fn theme_tile(ui: &mut Ui, label: &str, dark_preview: bool, active: bool, width:
     );
     let (pbg, ppanel, pstage, ptext, paccent, pline) = if dark_preview {
         (
-            Color32::from_rgb(15, 17, 23),
-            Color32::from_rgb(23, 26, 35),
-            Color32::from_rgb(11, 13, 18),
-            Color32::from_rgb(148, 163, 184),
-            Color32::from_rgb(96, 165, 250),
-            Color32::from_rgb(42, 48, 62),
+            Color32::from_rgb(13, 14, 16),
+            Color32::from_rgb(20, 21, 24),
+            Color32::from_rgb(8, 9, 11),
+            Color32::from_rgb(142, 149, 165),
+            Color32::from_rgb(45, 212, 191),
+            Color32::from_rgb(42, 44, 51),
         )
     } else {
         (
-            Color32::from_rgb(244, 246, 251),
+            Color32::from_rgb(244, 245, 247),
             Color32::from_rgb(255, 255, 255),
-            Color32::from_rgb(238, 241, 247),
-            Color32::from_rgb(100, 112, 133),
-            Color32::from_rgb(37, 99, 235),
-            Color32::from_rgb(222, 227, 238),
+            Color32::from_rgb(230, 232, 236),
+            Color32::from_rgb(100, 108, 122),
+            Color32::from_rgb(13, 148, 136),
+            Color32::from_rgb(228, 230, 235),
         )
     };
     let painter = ui.painter().clone();
@@ -948,7 +948,7 @@ impl App {
                 );
                 let selected = self.selected_segment.as_deref() == Some(s.id.as_str());
                 let fill = if selected {
-                    Color32::from_rgb(67, 56, 202)
+                    theme::accent_soft()
                 } else {
                     theme::panel2()
                 };
@@ -1036,9 +1036,9 @@ impl App {
                     Pos2::new(x2, music_y + music_h),
                 );
                 let color = if m.muted {
-                    Color32::from_rgb(62, 48, 82)
+                    Color32::from_rgb(58, 61, 70)
                 } else {
-                    Color32::from_rgb(147, 51, 234)
+                    Color32::from_rgb(13, 148, 136)
                 };
                 painter.rect_filled(r, 3, color);
                 painter.rect_stroke(r, 3, Stroke::new(1.0, theme::line()), StrokeKind::Inside);
@@ -1125,7 +1125,7 @@ impl App {
                 let mut locked = p.layers[i].locked;
                 Frame::new()
                     .fill(if selected {
-                        Color32::from_rgb(38, 44, 68)
+                        theme::panel3()
                     } else {
                         theme::panel2()
                     })

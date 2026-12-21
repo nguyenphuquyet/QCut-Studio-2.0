@@ -148,7 +148,7 @@ fn layer_lucide(kind: &str) -> Ic {
     match kind {
         "text" => Ic::Type,
         "image" => Ic::ImagePlus,
-        "overlay" => Ic::Sparkles,
+        "overlay" => Ic::Layers,
         "subtitle" => Ic::Captions,
         "glass" => Ic::Layers,
         "video" => Ic::Film,
@@ -1441,53 +1441,56 @@ impl App {
                         let w = (ui.available_width() - 10.0).max(120.0);
                         ui.set_width(w);
                         ui.set_max_width(w);
-                        ui.add_space(8.0);
-                        let (eyebrow, title, desc) = match self.tab {
+                        ui.add_space(4.0);
+                        let (step, title, desc) = match self.tab {
                             Tab::Translation => (
-                                "BƯỚC 2/4",
-                                "Dịch",
-                                "Giữ ngữ cảnh. Trọn vẹn ý nghĩa.",
+                                "Bước 2/4",
+                                "Dịch phụ đề",
+                                "Dịch theo ngữ cảnh toàn bộ file phụ đề.",
                             ),
-                            Tab::Subtitle => {
-                                ("BƯỚC 3/4", "Phụ đề", "Phụ đề rõ ràng, đúng nhịp.")
-                            }
+                            Tab::Subtitle => (
+                                "Bước 3/4",
+                                "Phụ đề",
+                                "Chỉnh nội dung, thời gian và hiển thị phụ đề.",
+                            ),
                             Tab::Dubbing => (
-                                "BƯỚC 4/4",
+                                "Bước 4/4",
                                 "Lồng tiếng",
-                                "Giọng đọc tự nhiên. Chủ động từng câu.",
+                                "Tạo giọng đọc cho từng câu phụ đề.",
                             ),
                             Tab::Export => (
-                                "XUẤT BẢN",
+                                "Xuất bản",
                                 "Xuất video",
-                                "Kết xuất video hoàn chỉnh với FFmpeg.",
+                                "Thiết lập định dạng và kết xuất video.",
                             ),
                             _ => (
-                                "BƯỚC 1/4",
+                                "Bước 1/4",
                                 "Nhận dạng",
-                                "Tạo phụ đề từ giọng nói hoặc chữ trên video.",
+                                "Tạo phụ đề từ âm thanh hoặc chữ trên hình.",
                             ),
                         };
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(eyebrow)
-                                    .font(theme::font_semibold(12.0))
-                                    .color(theme::accent()),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(4.0);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(title)
-                                    .heading()
-                                    .strong()
-                                    .color(theme::text()),
-                            )
-                            .wrap(),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(title)
+                                        .font(theme::font_semibold(17.0))
+                                        .color(theme::text()),
+                                )
+                                .wrap(),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(step)
+                                        .font(theme::font_medium(11.0))
+                                        .color(theme::muted()),
+                                )
+                                .wrap(),
+                            );
+                        });
                         ui.add_space(2.0);
-                        note(ui, desc, theme::muted(), 12.5);
-                        ui.add_space(12.0);
+                        note(ui, desc, theme::muted(), 11.5);
+                        ui.add_space(10.0);
                         ui.set_width(ui.available_width());
                         match self.tab {
                             Tab::Recognition => self.tab_recognition(ui, ctx, p),
@@ -1782,7 +1785,7 @@ impl App {
                     });
                 if icons::btn_small_icon_w(
                     ui,
-                    Some(Ic::Sparkles),
+                    Some(Ic::Layers),
                     "Hiệu ứng",
                     Btn::Secondary,
                     add_w,
@@ -3471,7 +3474,7 @@ impl App {
             let (ic, label, kind) = if running {
                 (Ic::X, "Dừng tự động", icons::Btn::DangerSoft)
             } else {
-                (Ic::Sparkles, "Tự động toàn bộ", icons::Btn::Soft)
+                (Ic::ListChecks, "Tự động toàn bộ", icons::Btn::Soft)
             };
             if icons::btn_small_icon_w(&mut au, Some(ic), label, kind, auto_w) {
                 if running {
@@ -3752,7 +3755,7 @@ impl App {
                 },
             ),
             (Ic::ListMusic, "Nhạc nền", theme::accent()),
-            (Ic::Sparkles, "Hiệu ứng", theme::accent()),
+            (Ic::Layers, "Hiệu ứng", theme::accent()),
             (Ic::Type, "Lớp chữ", Color32::from_rgb(203, 175, 110)),
             (Ic::Image, "Ảnh / Logo", Color32::from_rgb(108, 176, 196)),
         ];

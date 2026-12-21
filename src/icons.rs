@@ -231,7 +231,7 @@ fn paint_button(
     let pressed = enabled && resp.is_pointer_button_down_on();
     let (fill, stroke, fg) = btn_colors(kind, hovered, enabled);
     let r = rect.shrink(if pressed { 0.4 } else { 0.0 });
-    let radius = 8;
+    let radius = 6;
     if fill.a() > 0 || stroke.a() > 0 {
         ui.painter().rect(
             r,

@@ -11,8 +11,8 @@ pub fn is_dark() -> bool {
 
 pub fn init(root: &Path) {
     let dark = std::fs::read_to_string(root.join("ui-theme"))
-        .map(|s| s.trim() == "dark")
-        .unwrap_or(false);
+        .map(|s| s.trim() != "light")
+        .unwrap_or(true);
     DARK.store(dark, Ordering::Relaxed);
 }
 
@@ -40,81 +40,79 @@ fn c(dark: [u8; 3], light: [u8; 3]) -> Color32 {
 
 /// Main application background.
 pub fn bg() -> Color32 {
-    c([19, 23, 34], [244, 245, 250])
+    c([13, 14, 16], [244, 245, 247])
 }
 /// Canvas/stage background behind the preview.
 pub fn stage() -> Color32 {
-    c([13, 17, 27], [228, 232, 242])
+    c([8, 9, 11], [230, 232, 236])
 }
 /// Panel and header surface.
 pub fn panel() -> Color32 {
-    c([24, 29, 43], [255, 255, 255])
+    c([20, 21, 24], [255, 255, 255])
 }
 /// Secondary raised surface.
 pub fn panel2() -> Color32 {
-    c([31, 38, 55], [240, 243, 250])
+    c([27, 28, 32], [247, 248, 250])
 }
 /// Third-level surface (hover, chips).
 pub fn panel3() -> Color32 {
-    c([40, 49, 71], [227, 232, 245])
+    c([37, 39, 44], [236, 238, 242])
 }
 pub fn line() -> Color32 {
-    c([44, 53, 75], [219, 224, 239])
+    c([42, 44, 51], [228, 230, 235])
 }
 pub fn line_strong() -> Color32 {
-    c([67, 80, 111], [182, 192, 222])
+    c([65, 68, 79], [196, 200, 208])
 }
 pub fn text() -> Color32 {
-    c([230, 235, 245], [28, 34, 51])
+    c([237, 239, 243], [20, 22, 26])
 }
 pub fn muted() -> Color32 {
-    c([152, 166, 193], [96, 106, 130])
+    c([142, 149, 165], [100, 108, 122])
 }
 /// Bright accent used for active highlights, icons and outlines.
 pub fn accent() -> Color32 {
-    c([96, 165, 250], [37, 99, 235])
+    c([45, 212, 191], [13, 148, 136])
 }
 /// Secondary / lighter accent (gradient end, highlights).
 pub fn accent2() -> Color32 {
-    c([125, 183, 255], [59, 130, 246])
+    c([94, 234, 212], [15, 118, 110])
 }
 /// Primary solid button color (mapped from the old purple token).
 pub fn primary() -> Color32 {
-    c([59, 130, 246], [37, 99, 235])
+    c([15, 143, 136], [13, 148, 136])
 }
 pub fn primary_hover() -> Color32 {
-    c([96, 165, 250], [29, 78, 216])
+    c([20, 184, 166], [15, 118, 110])
 }
 pub fn accent_soft() -> Color32 {
-    let v = if is_dark() {
-        [96.0, 165.0, 250.0, 0.15]
+    if is_dark() {
+        Color32::from_rgba_unmultiplied(45, 212, 191, 28)
     } else {
-        [37.0, 99.0, 235.0, 0.10]
-    };
-    Color32::from_rgba_unmultiplied(v[0] as u8, v[1] as u8, v[2] as u8, (v[3] * 255.0) as u8)
+        Color32::from_rgba_unmultiplied(13, 148, 136, 22)
+    }
 }
 pub fn accent_line() -> Color32 {
     if is_dark() {
-        Color32::from_rgba_unmultiplied(96, 165, 250, 115)
+        Color32::from_rgba_unmultiplied(45, 212, 191, 105)
     } else {
-        Color32::from_rgba_unmultiplied(37, 99, 235, 105)
+        Color32::from_rgba_unmultiplied(13, 148, 136, 95)
     }
 }
 pub fn ok() -> Color32 {
-    c([110, 220, 170], [22, 110, 74])
+    c([52, 211, 153], [5, 122, 85])
 }
 pub fn warn() -> Color32 {
-    // Orange with enough contrast on both surfaces (>= 4.5:1).
-    c([253, 186, 116], [180, 83, 9])
+    c([250, 204, 21], [161, 98, 7])
 }
 pub fn err() -> Color32 {
-    c([252, 165, 165], [190, 40, 66])
+    c([248, 113, 113], [185, 28, 28])
 }
 pub fn scrollbar() -> Color32 {
-    c([53, 64, 90], [197, 208, 232])
+    c([58, 61, 70], [201, 205, 213])
 }
 pub fn scrollbar_hover() -> Color32 {
-    c([75, 90, 122], [174, 189, 221])
+    c([85, 90, 101], [168, 174, 186])
 }
 pub fn white() -> Color32 {
     Color32::WHITE
@@ -127,7 +125,7 @@ pub fn shadow() -> Color32 {
     }
 }
 pub fn preview_bg() -> Color32 {
-    c([8, 11, 18], [255, 255, 255])
+    c([8, 9, 11], [255, 255, 255])
 }
 
 pub fn font(size: f32) -> FontId {
@@ -151,9 +149,9 @@ pub fn apply_style(ctx: &Context) {
     let accent_soft = accent_soft();
     let accent_line = accent_line();
     ctx.all_styles_mut(|style| {
-        style.spacing.item_spacing = egui::Vec2::new(8.0, 8.0);
-        style.spacing.button_padding = egui::Vec2::new(10.0, 6.0);
-        style.spacing.window_margin = egui::Margin::same(12);
+        style.spacing.item_spacing = egui::Vec2::new(6.0, 6.0);
+        style.spacing.button_padding = egui::Vec2::new(10.0, 5.0);
+        style.spacing.window_margin = egui::Margin::same(10);
         // Consistent, readable type scale (never below 12 px).
         use egui::{FontFamily as FF, FontId as F, TextStyle as TS};
         style.text_styles.insert(TS::Small, F::new(12.0, FF::Proportional));
@@ -161,7 +159,7 @@ pub fn apply_style(ctx: &Context) {
         style.text_styles.insert(TS::Button, F::new(13.0, FF::Proportional));
         style.text_styles.insert(TS::Monospace, F::new(12.5, FF::Monospace));
         style.text_styles.insert(TS::Heading, F::new(20.0, FF::Proportional));
-        style.spacing.interact_size = egui::Vec2::new(36.0, 30.0);
+        style.spacing.interact_size = egui::Vec2::new(34.0, 28.0);
         style.spacing.combo_width = 140.0;
         style.spacing.slider_width = 160.0;
         // Solid scroll bars that reserve their own space, so they never overlap
@@ -183,8 +181,8 @@ pub fn apply_style(ctx: &Context) {
         v.extreme_bg_color = bg;
         v.faint_bg_color = panel2;
         v.window_stroke = Stroke::new(1.0, line);
-        v.window_corner_radius = egui::CornerRadius::same(12);
-        v.menu_corner_radius = egui::CornerRadius::same(8);
+        v.window_corner_radius = egui::CornerRadius::same(10);
+        v.menu_corner_radius = egui::CornerRadius::same(6);
         v.override_text_color = Some(text);
         v.hyperlink_color = accent;
         v.warn_fg_color = warn();
@@ -195,38 +193,38 @@ pub fn apply_style(ctx: &Context) {
         w.noninteractive.weak_bg_fill = panel;
         w.noninteractive.bg_stroke = Stroke::new(1.0, line);
         w.noninteractive.fg_stroke = Stroke::new(1.0, muted);
-        w.noninteractive.corner_radius = egui::CornerRadius::same(8);
+        w.noninteractive.corner_radius = egui::CornerRadius::same(6);
 
         w.inactive.bg_fill = panel2;
         w.inactive.weak_bg_fill = panel2;
         w.inactive.bg_stroke = Stroke::new(1.0, line);
         w.inactive.fg_stroke = Stroke::new(1.0, text);
-        w.inactive.corner_radius = egui::CornerRadius::same(7);
+        w.inactive.corner_radius = egui::CornerRadius::same(5);
 
         w.hovered.bg_fill = panel3;
         w.hovered.weak_bg_fill = panel3;
         w.hovered.bg_stroke = Stroke::new(1.0, line_strong);
         w.hovered.fg_stroke = Stroke::new(1.0, text);
-        w.hovered.corner_radius = egui::CornerRadius::same(7);
+        w.hovered.corner_radius = egui::CornerRadius::same(5);
         w.hovered.expansion = 0.0;
 
         w.active.bg_fill = accent_soft;
         w.active.weak_bg_fill = accent_soft;
         w.active.bg_stroke = Stroke::new(1.0, accent_line);
         w.active.fg_stroke = Stroke::new(1.0, accent);
-        w.active.corner_radius = egui::CornerRadius::same(7);
+        w.active.corner_radius = egui::CornerRadius::same(5);
         w.active.expansion = 0.0;
 
         w.open.bg_fill = panel3;
         w.open.weak_bg_fill = panel3;
         w.open.bg_stroke = Stroke::new(1.0, accent_line);
         w.open.fg_stroke = Stroke::new(1.0, text);
-        w.open.corner_radius = egui::CornerRadius::same(7);
+        w.open.corner_radius = egui::CornerRadius::same(5);
 
         v.selection.bg_fill = if dark {
-            Color32::from_rgba_unmultiplied(59, 130, 246, 130)
+            Color32::from_rgba_unmultiplied(45, 212, 191, 110)
         } else {
-            Color32::from_rgba_unmultiplied(37, 99, 235, 70)
+            Color32::from_rgba_unmultiplied(13, 148, 136, 64)
         };
         v.selection.stroke = Stroke::new(1.0, accent);
         v.text_cursor.stroke = Stroke::new(1.5, accent);
