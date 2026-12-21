@@ -118,8 +118,9 @@ export async function POST(request: Request) {
     }
   }
   if (candidates.length === 0) {
+    console.error('[QCut AI] No enabled AI provider/model configured');
     return NextResponse.json(
-      { error: 'Máy chủ chưa cấu hình nhà cung cấp/model AI nền tảng nào.' },
+      { error: 'Dịch vụ AI nền tảng tạm thời không khả dụng. Vui lòng thử lại sau ít phút.' },
       { status: 503 }
     );
   }
@@ -251,10 +252,13 @@ export async function POST(request: Request) {
     }
     return NextResponse.json(response);
   }
+  // Detailed provider errors are kept only in server logs (Vercel); clients
+  // receive a short generic message so raw upstream details never leak to users.
+  console.error(`[QCut AI] All providers failed (last HTTP ${lastStatus}): ${failures.join(' | ')}`);
   return NextResponse.json(
     {
-      error: `Tất cả nhà cung cấp AI đều thất bại: ${failures.join(' | ')}`,
+      error: 'Dịch vụ AI nền tảng tạm thời không khả dụng. Vui lòng thử lại sau ít phút.',
     },
-    { status: lastStatus >= 400 && lastStatus < 600 ? lastStatus : 502 }
+    { status: 502 }
   );
 }

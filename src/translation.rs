@@ -776,6 +776,22 @@ fn call_one(
                 }
             }
             if !(200..300).contains(&status) {
+                if cfg.model.eq_ignore_ascii_case("qcut-platform") {
+                    if let Some(id) = entry_id.take() {
+                        release_tokens(&rl_key, id);
+                    }
+                    let msg = match status {
+                        401 => "Phiên đăng nhập QCut AI đã hết hạn. Vui lòng đăng nhập lại.",
+                        402 => "Số dư QCut AI không đủ. Vui lòng nạp thêm tiền trong ứng dụng.",
+                        429 => "Dịch vụ AI nền tảng đang quá tải. Vui lòng thử lại sau ít phút.",
+                        _ => "Dịch vụ AI nền tảng tạm thời không khả dụng. Vui lòng thử lại sau ít phút.",
+                    };
+                    return Err(AttemptFail {
+                        kind: ErrKind::Fatal,
+                        msg: msg.to_string(),
+                        wait_ms: 0.0,
+                    });
+                }
                 let msg = format!("HTTP {}: {}", status, text.chars().take(300).collect::<String>());
                 if let Some(id) = entry_id.take() {
                     release_tokens(&rl_key, id);
@@ -915,6 +931,14 @@ fn call_one(
             };
             if let Some(err) = data.get("error").filter(|e| !e.is_null()) {
                 o.json_mode = false;
+                if cfg.model.eq_ignore_ascii_case("qcut-platform") {
+                    return Err(AttemptFail {
+                        kind: ErrKind::Fatal,
+                        msg: "Dịch vụ AI nền tảng tạm thời không khả dụng. Vui lòng thử lại sau ít phút."
+                            .into(),
+                        wait_ms: 0.0,
+                    });
+                }
                 let msg = err
                     .get("message")
                     .and_then(Value::as_str)
@@ -1574,6 +1598,15 @@ pub fn translate(
             Err(e) => {
                 if e.kind == ErrKind::Cancelled || check() {
                     return Err("Đã hủy".into());
+                }
+                if cfg.model.eq_ignore_ascii_case("qcut-platform") {
+                    let msg = match e.kind {
+                        ErrKind::Fatal => e.msg,
+                        _ => "Dịch vụ AI nền tảng tạm thời không khả dụng. Vui lòng thử lại sau ít phút."
+                            .to_string(),
+                    };
+                    cooldown_set(&key_of(cfg), 60);
+                    return Err(msg);
                 }
                 let secs = if e.kind == ErrKind::Fatal {
                     30 * 60
