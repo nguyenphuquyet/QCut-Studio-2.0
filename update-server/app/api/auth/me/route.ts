@@ -27,6 +27,8 @@ export async function GET(request: Request) {
     pricing: pub.pricing,
     packages: pub.packages,
     providers: pub.providers,
-    aiConfigured: Boolean(data.config.ai.baseUrl && data.config.ai.model),
+    aiConfigured: data.config.aiProviders.some(
+      (p) => p.enabled && p.baseUrl.trim() && p.model.trim()
+    ),
   });
 }

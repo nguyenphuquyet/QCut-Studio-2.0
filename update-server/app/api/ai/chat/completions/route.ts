@@ -6,12 +6,21 @@ import {
   readPlatform,
   requestUserId,
   updatePlatform,
+  type AiProviderConfig,
   type PlatformUser,
 } from '@/lib/platform';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
+
+// In-memory cooldown per provider/model so a provider that just failed (quota,
+// rate limit, bad key, outage) is skipped in favour of the next configured one.
+const cooldowns = new Map<string, number>();
+
+function providerKey(provider: AiProviderConfig): string {
+  return `${provider.id}|${provider.baseUrl}|${provider.model}`;
+}
 
 function estimateTokens(text: string): number {
   if (!text) return 0;
@@ -44,10 +53,29 @@ function upstreamUrl(baseUrl: string): string {
   return `${base}/chat/completions`;
 }
 
+function cooldownMs(status: number, text: string): number {
+  const low = text.toLowerCase();
+  const quota =
+    status === 401 ||
+    status === 402 ||
+    status === 403 ||
+    status === 429 ||
+    low.includes('quota') ||
+    low.includes('insufficient') ||
+    low.includes('credit') ||
+    low.includes('rate limit') ||
+    low.includes('billing') ||
+    low.includes('exceeded');
+  return quota ? 10 * 60 * 1000 : 60 * 1000;
+}
+
 export async function POST(request: Request) {
   const userId = requestUserId(request);
   if (!userId) {
-    return NextResponse.json({ error: 'Cần đăng nhập QCut AI để dùng model nền tảng' }, { status: 401 });
+    return NextResponse.json(
+      { error: 'Cần đăng nhập QCut AI để dùng model nền tảng' },
+      { status: 401 }
+    );
   }
   let body: Record<string, unknown>;
   try {
@@ -62,103 +90,142 @@ export async function POST(request: Request) {
   }
   if (user.tokens <= 0) {
     return NextResponse.json(
-      { error: 'Hết token QCut AI. Hãy nạp thêm token trong ứng dụng.' },
+      { error: 'Hết số dư QCut AI. Hãy nạp thêm tiền trong ứng dụng.' },
       { status: 402 }
-    );
-  }
-  const ai = data.config.ai;
-  if (!ai.baseUrl.trim() || !ai.model.trim()) {
-    return NextResponse.json(
-      { error: 'Máy chủ chưa cấu hình model AI nền tảng (baseUrl/model).' },
-      { status: 503 }
     );
   }
   const messages = body.messages;
   if (!Array.isArray(messages) || messages.length === 0) {
     return NextResponse.json({ error: 'Thiếu messages' }, { status: 400 });
   }
-  const forward: Record<string, unknown> = { messages };
-  const model = ai.model.trim() || String(body.model ?? '').trim();
-  if (model) forward.model = model;
-  for (const key of [
-    'temperature',
-    'max_tokens',
-    'max_completion_tokens',
-    'response_format',
-    'reasoning_effort',
-    'reasoning',
-    'top_p',
-  ]) {
-    if (body[key] !== undefined) forward[key] = body[key];
+  const providers = data.config.aiProviders.filter(
+    (p) => p.enabled && p.baseUrl.trim() && p.model.trim()
+  );
+  if (providers.length === 0) {
+    return NextResponse.json(
+      { error: 'Máy chủ chưa cấu hình nhà cung cấp/model AI nền tảng nào.' },
+      { status: 503 }
+    );
   }
-  forward.stream = false;
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (ai.apiKey.trim()) headers.Authorization = `Bearer ${ai.apiKey.trim()}`;
-  let upstream: Response;
-  try {
-    upstream = await fetch(upstreamUrl(ai.baseUrl), {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(forward),
-    });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Không kết nối được upstream AI';
-    return NextResponse.json({ error: `Upstream AI: ${message}` }, { status: 502 });
-  }
-  const text = await upstream.text();
-  if (!upstream.ok) {
-    return new NextResponse(text, {
-      status: upstream.status,
-      headers: { 'Content-Type': upstream.headers.get('content-type') ?? 'application/json' },
-    });
-  }
-  let json: Record<string, unknown>;
-  try {
-    json = JSON.parse(text) as Record<string, unknown>;
-  } catch {
-    return NextResponse.json({ error: 'Upstream AI trả về không phải JSON' }, { status: 502 });
-  }
-  const usageRaw = (json.usage ?? {}) as Record<string, unknown>;
-  const choice = Array.isArray(json.choices) ? (json.choices[0] as Record<string, unknown> | undefined) : undefined;
-  const message = choice && typeof choice === 'object'
-    ? (choice.message as Record<string, unknown> | undefined)
-    : undefined;
-  const content = typeof message?.content === 'string' ? message.content : '';
-  let inputTokens = Number(usageRaw.prompt_tokens ?? usageRaw.input_tokens ?? 0);
-  let outputTokens = Number(usageRaw.completion_tokens ?? usageRaw.output_tokens ?? 0);
-  if (!Number.isFinite(inputTokens) || inputTokens <= 0) {
-    inputTokens = estimateTokens(messagesText(messages));
-  }
-  if (!Number.isFinite(outputTokens) || outputTokens <= 0) {
-    outputTokens = estimateTokens(content);
-  }
-  let updatedUser: PlatformUser | null = null;
-  let charged = 0;
-  try {
-    const updated = await updatePlatform((store) => {
-      const u = findUserById(store, userId);
-      if (!u) throw new Error('Tài khoản không tồn tại');
-      charged = computeTokenCost(store.config.pricing, inputTokens, outputTokens);
-      u.tokens = Math.max(0, Math.round((u.tokens - charged) * 10000) / 10000);
-      u.totalInputTokens += inputTokens;
-      u.totalOutputTokens += outputTokens;
-      u.tokensSpent = Math.round((u.tokensSpent + charged) * 10000) / 10000;
-      return { ...u };
-    });
-    updatedUser = updated;
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : 'Không trừ được token';
-    return NextResponse.json({ error: msg }, { status: 500 });
-  }
-  const response: Record<string, unknown> = { ...json };
-  if (updatedUser) {
-    response.qcutUsage = {
-      inputTokens,
-      outputTokens,
-      chargedVnd: charged,
-      chargedTokens: charged,
-      user: publicUser(updatedUser),
+  const now = Date.now();
+  const ready = providers.filter((p) => (cooldowns.get(providerKey(p)) ?? 0) <= now);
+  const order = ready.length > 0 ? ready : providers;
+
+  const failures: string[] = [];
+  let lastStatus = 502;
+  for (const provider of order) {
+    const key = providerKey(provider);
+    const forward: Record<string, unknown> = { messages };
+    const model = provider.model.trim() || String(body.model ?? '').trim();
+    if (model) forward.model = model;
+    for (const field of [
+      'temperature',
+      'max_tokens',
+      'max_completion_tokens',
+      'response_format',
+      'reasoning_effort',
+      'reasoning',
+      'top_p',
+    ]) {
+      if (body[field] !== undefined) forward[field] = body[field];
+    }
+    forward.stream = false;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (provider.apiKey.trim()) headers.Authorization = `Bearer ${provider.apiKey.trim()}`;
+    let upstream: Response;
+    try {
+      upstream = await fetch(upstreamUrl(provider.baseUrl), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(forward),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'network error';
+      cooldowns.set(key, Date.now() + 60_000);
+      failures.push(`${provider.name}: ${message}`);
+      continue;
+    }
+    const text = await upstream.text();
+    if (!upstream.ok) {
+      cooldowns.set(key, Date.now() + cooldownMs(upstream.status, text));
+      lastStatus = upstream.status;
+      const short = text.replace(/\s+/g, ' ').slice(0, 180);
+      failures.push(`${provider.name} (HTTP ${upstream.status}): ${short}`);
+      continue;
+    }
+    let json: Record<string, unknown>;
+    try {
+      json = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      cooldowns.set(key, Date.now() + 60_000);
+      failures.push(`${provider.name}: phản hồi không phải JSON`);
+      continue;
+    }
+    if (!Array.isArray(json.choices) || json.choices.length === 0) {
+      const err = json.error
+        ? JSON.stringify(json.error).slice(0, 180)
+        : 'không có choices';
+      cooldowns.set(key, Date.now() + 120_000);
+      failures.push(`${provider.name}: ${err}`);
+      continue;
+    }
+    // Success: charge the user based on actual (or estimated) input/output tokens.
+    cooldowns.delete(key);
+    const usageRaw = (json.usage ?? {}) as Record<string, unknown>;
+    const choice = json.choices[0] as Record<string, unknown> | undefined;
+    const message =
+      choice && typeof choice === 'object'
+        ? (choice.message as Record<string, unknown> | undefined)
+        : undefined;
+    const content = typeof message?.content === 'string' ? message.content : '';
+    let inputTokens = Number(usageRaw.prompt_tokens ?? usageRaw.input_tokens ?? 0);
+    let outputTokens = Number(usageRaw.completion_tokens ?? usageRaw.output_tokens ?? 0);
+    if (!Number.isFinite(inputTokens) || inputTokens <= 0) {
+      inputTokens = estimateTokens(messagesText(messages));
+    }
+    if (!Number.isFinite(outputTokens) || outputTokens <= 0) {
+      outputTokens = estimateTokens(content);
+    }
+    let updatedUser: PlatformUser | null = null;
+    let charged = 0;
+    try {
+      const updated = await updatePlatform((store) => {
+        const u = findUserById(store, userId);
+        if (!u) throw new Error('Tài khoản không tồn tại');
+        charged = computeTokenCost(store.config.pricing, inputTokens, outputTokens);
+        u.tokens = Math.max(0, Math.round((u.tokens - charged) * 10000) / 10000);
+        u.totalInputTokens += inputTokens;
+        u.totalOutputTokens += outputTokens;
+        u.tokensSpent = Math.round((u.tokensSpent + charged) * 10000) / 10000;
+        return { ...u };
+      });
+      updatedUser = updated;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Không trừ được số dư';
+      return NextResponse.json({ error: msg }, { status: 500 });
+    }
+    const response: Record<string, unknown> = { ...json };
+    response.qcutProvider = {
+      id: provider.id,
+      name: provider.name,
+      model,
+      fallbackCount: order.indexOf(provider),
     };
+    if (updatedUser) {
+      response.qcutUsage = {
+        inputTokens,
+        outputTokens,
+        chargedVnd: charged,
+        chargedTokens: charged,
+        user: publicUser(updatedUser),
+      };
+    }
+    return NextResponse.json(response);
   }
-  return NextResponse.json(response);
+  return NextResponse.json(
+    {
+      error: `Tất cả nhà cung cấp AI đều thất bại: ${failures.join(' | ')}`,
+    },
+    { status: lastStatus >= 400 && lastStatus < 600 ? lastStatus : 502 }
+  );
 }

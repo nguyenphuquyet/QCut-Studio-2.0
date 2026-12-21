@@ -37,10 +37,13 @@ export interface TokenPackage {
   priceVnd: number;
 }
 
-export interface AiUpstreamConfig {
+export interface AiProviderConfig {
+  id: string;
+  name: string;
   baseUrl: string;
   apiKey: string;
   model: string;
+  enabled: boolean;
 }
 
 export interface PaymentProviderConfig {
@@ -61,7 +64,8 @@ export interface PaymentProviderConfig {
 export interface PlatformConfig {
   pricing: Pricing;
   packages: TokenPackage[];
-  ai: AiUpstreamConfig;
+  /** Ordered fallback list: when the first provider/model fails or runs out, the next is used. */
+  aiProviders: AiProviderConfig[];
   payments: Record<PaymentProviderId, PaymentProviderConfig>;
 }
 
@@ -107,12 +111,15 @@ export interface PublicUser {
   email: string;
   name: string;
   tokens: number;
+  balanceVnd: number;
   usagePercent: number;
   remainingPercent: number;
   totalInputTokens: number;
   totalOutputTokens: number;
   tokensSpent: number;
+  tokensSpentVnd: number;
   tokensPurchased: number;
+  tokensPurchasedVnd: number;
   createdAt: string;
 }
 
@@ -150,7 +157,7 @@ export function defaultConfig(): PlatformConfig {
       { id: 'pro', name: 'Gói chuyên nghiệp', tokens: 90_000, bonusTokens: 5_000, priceVnd: 90_000 },
       { id: 'studio', name: 'Gói studio', tokens: 170_000, bonusTokens: 15_000, priceVnd: 170_000 },
     ],
-    ai: { baseUrl: '', apiKey: '', model: '' },
+    aiProviders: [],
     payments: {
       sepay: paymentDefaults(),
       gpmpay: paymentDefaults(),
@@ -183,6 +190,7 @@ function normalizeConfig(raw: unknown): PlatformConfig {
   const r = raw as Record<string, unknown>;
   const pricingRaw = (r.pricing ?? {}) as Record<string, unknown>;
   const aiRaw = (r.ai ?? {}) as Record<string, unknown>;
+  const aiProvidersRaw = Array.isArray(r.aiProviders) ? r.aiProviders : [];
   const packagesRaw = Array.isArray(r.packages) ? r.packages : [];
   const packages: TokenPackage[] = packagesRaw
     .map((item) => {
@@ -219,6 +227,35 @@ function normalizeConfig(raw: unknown): PlatformConfig {
       returnUrl: str(src.returnUrl || base.returnUrl),
     };
   }
+  let aiProviders: AiProviderConfig[] = aiProvidersRaw
+    .map((item, index) => {
+      if (!item || typeof item !== 'object') return null;
+      const x = item as Record<string, unknown>;
+      const baseUrl = str(x.baseUrl).trim();
+      const model = str(x.model).trim();
+      if (!baseUrl && !model && !str(x.apiKey) && !str(x.name)) return null;
+      return {
+        id: str(x.id).trim() || `ai-${index + 1}`,
+        name: str(x.name).trim() || model || baseUrl || `Provider ${index + 1}`,
+        baseUrl,
+        apiKey: str(x.apiKey),
+        model,
+        enabled: x.enabled === undefined ? true : Boolean(x.enabled),
+      };
+    })
+    .filter((p): p is AiProviderConfig => p !== null);
+  if (aiProviders.length === 0 && (str(aiRaw.baseUrl).trim() || str(aiRaw.model).trim())) {
+    aiProviders = [
+      {
+        id: 'legacy-ai',
+        name: str(aiRaw.model).trim() || 'AI mặc định',
+        baseUrl: str(aiRaw.baseUrl).trim(),
+        apiKey: str(aiRaw.apiKey),
+        model: str(aiRaw.model).trim(),
+        enabled: true,
+      },
+    ];
+  }
   return {
     pricing: {
       inputVndPer1m: normalizePrice(
@@ -245,11 +282,7 @@ function normalizeConfig(raw: unknown): PlatformConfig {
       ),
     },
     packages: packages.length > 0 ? packages : def.packages,
-    ai: {
-      baseUrl: str(aiRaw.baseUrl).trim(),
-      apiKey: str(aiRaw.apiKey),
-      model: str(aiRaw.model).trim(),
-    },
+    aiProviders,
     payments,
   };
 }
@@ -308,7 +341,9 @@ const SECRET_FIELDS = [
 
 function hideSecrets(config: PlatformConfig): PlatformConfig {
   const next = normalizeConfig(JSON.parse(JSON.stringify(config)));
-  next.ai.apiKey = encryptText(next.ai.apiKey);
+  for (const provider of next.aiProviders) {
+    provider.apiKey = encryptText(provider.apiKey);
+  }
   for (const id of PAYMENT_PROVIDER_IDS) {
     const cfg = next.payments[id];
     for (const field of SECRET_FIELDS) {
@@ -321,7 +356,9 @@ function hideSecrets(config: PlatformConfig): PlatformConfig {
 
 function revealSecrets(config: PlatformConfig): PlatformConfig {
   const next = normalizeConfig(JSON.parse(JSON.stringify(config)));
-  next.ai.apiKey = decryptText(next.ai.apiKey);
+  for (const provider of next.aiProviders) {
+    provider.apiKey = decryptText(provider.apiKey);
+  }
   for (const id of PAYMENT_PROVIDER_IDS) {
     const cfg = next.payments[id];
     for (const field of SECRET_FIELDS) {

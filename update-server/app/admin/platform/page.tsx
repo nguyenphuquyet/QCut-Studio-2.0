@@ -17,7 +17,13 @@ import {
   Tag,
   Typography,
 } from 'antd';
-import { SaveOutlined, PlusOutlined, DeleteOutlined } from '@ant-design/icons';
+import {
+  SaveOutlined,
+  PlusOutlined,
+  DeleteOutlined,
+  ArrowUpOutlined,
+  ArrowDownOutlined,
+} from '@ant-design/icons';
 import AdminShell from '@/components/AdminShell';
 import { adminCache } from '@/lib/admin-cache';
 
@@ -53,10 +59,19 @@ interface PaymentConfig {
   returnUrl: string;
 }
 
+interface AiProvider {
+  id: string;
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  enabled: boolean;
+}
+
 interface PlatformConfig {
   pricing: Pricing;
   packages: TokenPackage[];
-  ai: { baseUrl: string; apiKey: string; model: string };
+  aiProviders: AiProvider[];
   payments: Record<'sepay' | 'gpmpay' | 'payos' | 'tinopay', PaymentConfig>;
 }
 
@@ -182,8 +197,54 @@ export default function AdminPlatformPage() {
     setConfig((prev) => (prev ? { ...prev, pricing: { ...prev.pricing, ...patch } } : prev));
   }
 
-  function updateAi(patch: Partial<PlatformConfig['ai']>) {
-    setConfig((prev) => (prev ? { ...prev, ai: { ...prev.ai, ...patch } } : prev));
+  function addAiProvider() {
+    setConfig((prev) => {
+      if (!prev) return prev;
+      const id = `ai-${Date.now().toString(36)}`;
+      return {
+        ...prev,
+        aiProviders: [
+          ...(prev.aiProviders ?? []),
+          {
+            id,
+            name: `Nhà cung cấp ${(prev.aiProviders?.length ?? 0) + 1}`,
+            baseUrl: '',
+            apiKey: '',
+            model: '',
+            enabled: true,
+          },
+        ],
+      };
+    });
+  }
+
+  function updateAiProvider(index: number, patch: Partial<AiProvider>) {
+    setConfig((prev) => {
+      if (!prev) return prev;
+      const aiProviders = (prev.aiProviders ?? []).map((p, i) =>
+        i === index ? { ...p, ...patch } : p
+      );
+      return { ...prev, aiProviders };
+    });
+  }
+
+  function removeAiProvider(index: number) {
+    setConfig((prev) => {
+      if (!prev) return prev;
+      return { ...prev, aiProviders: (prev.aiProviders ?? []).filter((_, i) => i !== index) };
+    });
+  }
+
+  function moveAiProvider(index: number, delta: number) {
+    setConfig((prev) => {
+      if (!prev) return prev;
+      const list = [...(prev.aiProviders ?? [])];
+      const target = index + delta;
+      if (target < 0 || target >= list.length) return prev;
+      const [item] = list.splice(index, 1);
+      list.splice(target, 0, item);
+      return { ...prev, aiProviders: list };
+    });
   }
 
   function updatePayment(provider: keyof PlatformConfig['payments'], patch: Partial<PaymentConfig>) {
@@ -479,39 +540,116 @@ export default function AdminPlatformPage() {
               key: 'ai',
               label: 'AI nền tảng (proxy)',
               children: (
-                <Card title="Kết nối tới API AI bên thứ ba (OpenAI-compatible)">
-                  <VSpace>
-                    <div>
-                      <Text>Base URL (ví dụ https://api.openai.com/v1)</Text>
-                      <Input
-                        value={config.ai.baseUrl}
-                        placeholder="https://api.openai.com/v1"
-                        onChange={(e) => updateAi({ baseUrl: e.target.value })}
+                <VSpace>
+                  <Alert
+                    type="info"
+                    showIcon
+                    message="Cấu hình nhiều nhà cung cấp / model (OpenAI-compatible) theo thứ tự ưu tiên từ trên xuống. Nếu provider đầu lỗi, hết quota, hết credit hoặc bị rate limit, server tự động chuyển sang provider kế tiếp và tạm cooldown provider lỗi."
+                  />
+                  <Card
+                    title={`Nhà cung cấp / model AI (${(config.aiProviders ?? []).length})`}
+                    extra={
+                      <Button icon={<PlusOutlined />} onClick={addAiProvider}>
+                        Thêm nhà cung cấp / model
+                      </Button>
+                    }
+                  >
+                    {(config.aiProviders ?? []).length === 0 ? (
+                      <Alert
+                        type="warning"
+                        showIcon
+                        message="Chưa có nhà cung cấp AI nào. Bấm Thêm nhà cung cấp / model để cấu hình."
                       />
-                    </div>
-                    <div>
-                      <Text>API Key (mã hóa khi lưu)</Text>
-                      <Input.Password
-                        value={config.ai.apiKey}
-                        placeholder="sk-..."
-                        onChange={(e) => updateAi({ apiKey: e.target.value })}
-                      />
-                    </div>
-                    <div>
-                      <Text>Model (app không gửi tên model, server dùng model này)</Text>
-                      <Input
-                        value={config.ai.model}
-                        placeholder="gpt-4o-mini / deepseek-chat / ..."
-                        onChange={(e) => updateAi({ model: e.target.value })}
-                      />
-                    </div>
-                    <Alert
-                      type="info"
-                      showIcon
-                      message="App gọi /api/ai/chat/completions bằng token đăng nhập; server trừ token theo giá đầu vào/đầu ra ở tab Giá token."
-                    />
-                  </VSpace>
-                </Card>
+                    ) : (
+                      <VSpace>
+                        {(config.aiProviders ?? []).map((provider, index) => (
+                          <Card
+                            key={`${provider.id}-${index}`}
+                            size="small"
+                            title={`#${index + 1} · ${provider.name || provider.model || 'Chưa đặt tên'}`}
+                            extra={
+                              <Space>
+                                <Text>Bật</Text>
+                                <Switch
+                                  checked={provider.enabled}
+                                  onChange={(checked) =>
+                                    updateAiProvider(index, { enabled: checked })
+                                  }
+                                />
+                                <Button
+                                  size="small"
+                                  icon={<ArrowUpOutlined />}
+                                  disabled={index === 0}
+                                  onClick={() => moveAiProvider(index, -1)}
+                                />
+                                <Button
+                                  size="small"
+                                  icon={<ArrowDownOutlined />}
+                                  disabled={index === (config.aiProviders ?? []).length - 1}
+                                  onClick={() => moveAiProvider(index, 1)}
+                                />
+                                <Button
+                                  size="small"
+                                  danger
+                                  icon={<DeleteOutlined />}
+                                  onClick={() => removeAiProvider(index)}
+                                />
+                              </Space>
+                            }
+                          >
+                            <Row gutter={12}>
+                              <Col span={8}>
+                                <Text>Tên hiển thị</Text>
+                                <Input
+                                  value={provider.name}
+                                  placeholder="DeepSeek / OpenAI / Claude..."
+                                  onChange={(e) =>
+                                    updateAiProvider(index, { name: e.target.value })
+                                  }
+                                />
+                              </Col>
+                              <Col span={10}>
+                                <Text>Base URL (OpenAI-compatible, vd https://api.deepseek.com/v1)</Text>
+                                <Input
+                                  value={provider.baseUrl}
+                                  placeholder="https://api.deepseek.com/v1"
+                                  onChange={(e) =>
+                                    updateAiProvider(index, { baseUrl: e.target.value })
+                                  }
+                                />
+                              </Col>
+                              <Col span={6}>
+                                <Text>Model</Text>
+                                <Input
+                                  value={provider.model}
+                                  placeholder="deepseek-chat"
+                                  onChange={(e) =>
+                                    updateAiProvider(index, { model: e.target.value })
+                                  }
+                                />
+                              </Col>
+                              <Col span={24} style={{ marginTop: 8 }}>
+                                <Text>API Key (mã hóa khi lưu)</Text>
+                                <Input.Password
+                                  value={provider.apiKey}
+                                  placeholder="sk-..."
+                                  onChange={(e) =>
+                                    updateAiProvider(index, { apiKey: e.target.value })
+                                  }
+                                />
+                              </Col>
+                            </Row>
+                          </Card>
+                        ))}
+                      </VSpace>
+                    )}
+                  </Card>
+                  <Alert
+                    type="info"
+                    showIcon
+                    message="App gọi /api/ai/chat/completions bằng token đăng nhập; server thử lần lượt các provider đang bật ở trên cho tới khi thành công rồi trừ chi phí theo input/output tokens với giá VND/1M ở tab Bảng giá."
+                  />
+                </VSpace>
               ),
             },
             {
