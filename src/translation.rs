@@ -22,36 +22,43 @@ pub enum ErrKind {
 pub struct CallError {
     pub kind: ErrKind,
     pub msg: String,
+    /// Already translated segments collected before a partial failure.
+    pub partial: HashMap<String, String>,
 }
 impl CallError {
     fn other(msg: impl Into<String>) -> Self {
         Self {
             kind: ErrKind::Other,
             msg: msg.into(),
+            partial: HashMap::new(),
         }
     }
     fn fatal(msg: impl Into<String>) -> Self {
         Self {
             kind: ErrKind::Fatal,
             msg: msg.into(),
+            partial: HashMap::new(),
         }
     }
     fn large(msg: impl Into<String>) -> Self {
         Self {
             kind: ErrKind::TooLarge,
             msg: msg.into(),
+            partial: HashMap::new(),
         }
     }
     fn cancelled() -> Self {
         Self {
             kind: ErrKind::Cancelled,
             msg: "Đã hủy".into(),
+            partial: HashMap::new(),
         }
     }
     fn parse(msg: impl Into<String>) -> Self {
         Self {
             kind: ErrKind::Parse,
             msg: msg.into(),
+            partial: HashMap::new(),
         }
     }
 }
@@ -701,12 +708,10 @@ fn call_one(
     check: &dyn Fn() -> bool,
 ) -> Result<HashMap<String, String>, CallError> {
     let kind = kind_of(cfg);
-    // Whole-file requests need room for every cue. Allow up to 16k output
-    // tokens by default (or the configured limit when higher); if a provider
-    // rejects the size the recursive splitter reduces the batch and retries.
+    // Follow the output token limit configured in Settings exactly; if the
+    // provider rejects the size the recursive splitter reduces the batch.
     let needed = (batch_ids.len() as f64 * 300.0).ceil();
-    let configured = max_output_tokens.clamp(TRANSLATION_OUTPUT_MIN, TRANSLATION_OUTPUT_MAX);
-    let cap = configured.max(needed.min(16_384.0));
+    let cap = max_output_tokens.clamp(TRANSLATION_OUTPUT_MIN, TRANSLATION_OUTPUT_MAX);
     let desired = needed.min(cap).max(cap.min(1024.0));
     let requested_reasoning = reasoning
         .map(str::trim)
@@ -987,12 +992,14 @@ fn call_one(
                         return Err(CallError {
                             kind: fail.kind,
                             msg: fail.msg,
+                            partial: HashMap::new(),
                         })
                     }
                     ErrKind::Parse if batch_ids.len() >= 2 => {
                         return Err(CallError {
                             kind: ErrKind::Parse,
                             msg: fail.msg,
+                            partial: HashMap::new(),
                         })
                     }
                     ErrKind::Other | ErrKind::Parse => {}
@@ -1058,17 +1065,51 @@ where
     ) {
         Ok(m) => Ok(m),
         Err(e) => {
-            let splittable = matches!(e.kind, ErrKind::TooLarge | ErrKind::Parse);
-            if !splittable || batch.len() < 2 {
+            let splittable = matches!(
+                e.kind,
+                ErrKind::TooLarge | ErrKind::Parse | ErrKind::Other
+            );
+            if !splittable
+                || batch.len() < 2
+                || matches!(e.kind, ErrKind::Fatal | ErrKind::Cancelled)
+            {
                 return Err(e);
             }
             let mid = (batch.len() + 1) / 2;
-            let mut a = call_split(cfg, temperature, system, make_user, &batch[..mid], limits, check)?;
-            let b = call_split(cfg, temperature, system, make_user, &batch[mid..], limits, check)?;
-            for (k, v) in b {
-                a.insert(k, v);
+            let a_res = call_split(cfg, temperature, system, make_user, &batch[..mid], limits, check);
+            let a_err_fatal = a_res
+                .as_ref()
+                .err()
+                .map(|e| matches!(e.kind, ErrKind::Fatal | ErrKind::Cancelled))
+                .unwrap_or(false);
+            if a_err_fatal {
+                return a_res.map(|_| HashMap::new());
             }
-            Ok(a)
+            let b_res = call_split(cfg, temperature, system, make_user, &batch[mid..], limits, check);
+            match (a_res, b_res) {
+                (Ok(mut a), Ok(b)) => {
+                    a.extend(b);
+                    Ok(a)
+                }
+                (Ok(a), Err(mut eb)) => {
+                    for (k, v) in a {
+                        eb.partial.entry(k).or_insert(v);
+                    }
+                    Err(eb)
+                }
+                (Err(mut ea), Ok(b)) => {
+                    for (k, v) in b {
+                        ea.partial.entry(k).or_insert(v);
+                    }
+                    Err(ea)
+                }
+                (Err(mut ea), Err(mut eb)) => {
+                    for (k, v) in eb.partial.drain() {
+                        ea.partial.entry(k).or_insert(v);
+                    }
+                    Err(ea)
+                }
+            }
         }
     }
 }
@@ -1599,6 +1640,14 @@ pub fn translate(
                 if e.kind == ErrKind::Cancelled || check() {
                     return Err("Đã hủy".into());
                 }
+                if !e.partial.is_empty() {
+                    // Partial results saved by the recursive splitter: return
+                    // them so the job can keep those translations and continue
+                    // from the failed segments on the next retry.
+                    let output_est: usize = e.partial.values().map(|t| estimate_tokens(t)).sum();
+                    memory.output_tokens = output_est.min(u32::MAX as usize) as u32;
+                    return Ok(e.partial);
+                }
                 if cfg.model.eq_ignore_ascii_case("qcut-platform") {
                     let msg = match e.kind {
                         ErrKind::Fatal => e.msg,
@@ -1686,6 +1735,290 @@ pub fn shorten_translation(
         segment.id,
         errors.join(" | ")
     ))
+}
+
+/// Built-in metadata for popular models used when the provider's API does not
+/// expose context/output limits or is temporarily unreachable.
+fn known_model_info(model: &str) -> (Option<f64>, Option<f64>, Option<bool>) {
+    let m = model.trim().to_lowercase();
+    if m.contains("gpt-5") {
+        (Some(400_000.0), Some(128_000.0), Some(true))
+    } else if m.contains("gpt-4.1") {
+        (Some(1_000_000.0), Some(32_768.0), Some(false))
+    } else if m.contains("gpt-4o") || m.contains("gpt-4-turbo") {
+        (Some(128_000.0), Some(16_384.0), Some(false))
+    } else if m.starts_with("o1") || m.contains("/o1") || m.contains("o3") || m.contains("o4") {
+        (Some(200_000.0), Some(100_000.0), Some(true))
+    } else if m.contains("claude") {
+        (
+            Some(200_000.0),
+            Some(if m.contains("sonnet-4") || m.contains("opus-4") {
+                64_000.0
+            } else {
+                8_192.0
+            }),
+            Some(true),
+        )
+    } else if m.contains("gemini") {
+        (
+            Some(1_000_000.0),
+            Some(8_192.0),
+            Some(m.contains("2.5") || m.contains("thinking")),
+        )
+    } else if m.contains("deepseek-reasoner") || m.contains("deepseek-r1") {
+        (Some(128_000.0), Some(65_536.0), Some(true))
+    } else if m.contains("deepseek") {
+        (Some(128_000.0), Some(8_192.0), Some(false))
+    } else if m.contains("qvq") || m.contains("qwq") {
+        (Some(131_072.0), Some(8_192.0), Some(true))
+    } else if m.contains("qwen") {
+        (Some(131_072.0), Some(8_192.0), Some(false))
+    } else if m.contains("nemotron") {
+        (Some(131_072.0), Some(8_192.0), None)
+    } else if m.contains("llama") || m.contains("mistral") || m.contains("mixtral") {
+        (Some(131_072.0), Some(8_192.0), Some(false))
+    } else {
+        (None, None, None)
+    }
+}
+
+fn json_num(v: &Value, keys: &[&str]) -> Option<f64> {
+    for key in keys {
+        if let Some(n) = v.get(*key).and_then(Value::as_f64) {
+            if n.is_finite() && n > 0.0 {
+                return Some(n);
+            }
+        }
+        if let Some(s) = v.get(*key).and_then(Value::as_str) {
+            if let Ok(n) = s.trim().parse::<f64>() {
+                if n.is_finite() && n > 0.0 {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Inspect a model via the provider API (and built-in metadata fallback) to
+/// auto-fill context limits and reasoning support when the user configures AI.
+pub fn inspect_model(
+    provider: &str,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+) -> Result<Value, String> {
+    let base = base_url.trim().trim_end_matches('/');
+    let model = model.trim();
+    if base.is_empty() || model.is_empty() {
+        return Err("Cần nhập Base URL và Model để kiểm tra".into());
+    }
+    let cfg = ProviderCfg {
+        name: String::new(),
+        provider: provider.trim().to_lowercase(),
+        base_url: base.to_string(),
+        api_key: api_key.trim().to_string(),
+        model: model.to_string(),
+        enabled: true,
+    };
+    let kind = kind_of(&cfg);
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(15))
+        .redirects(3)
+        .build();
+    let mut api_ctx: Option<f64> = None;
+    let mut api_out: Option<f64> = None;
+    let mut api_note = String::new();
+    let mut api_error = String::new();
+    match kind {
+        Kind::Gemini => {
+            let clean_base = base.trim_end_matches("/v1beta").trim_end_matches("/v1");
+            let model_id = model.trim_start_matches("models/");
+            let url = format!("{}/v1beta/models/{}", clean_base, percent_encode(model_id));
+            let mut req = agent.get(&url);
+            if !api_key.trim().is_empty() {
+                req = req.set("x-goog-api-key", api_key.trim());
+            }
+            match req.call() {
+                Ok(resp) => {
+                    if let Ok(v) = resp.into_json::<Value>() {
+                        api_ctx = json_num(&v, &["inputTokenLimit", "input_token_limit"]);
+                        api_out = json_num(&v, &["outputTokenLimit", "output_token_limit"]);
+                        api_note = "API Gemini".into();
+                    }
+                }
+                Err(e) => api_error = e.to_string(),
+            }
+        }
+        Kind::Anthropic => {
+            let clean_base = base.trim_end_matches("/v1");
+            let url = format!("{}/v1/models", clean_base);
+            let mut req = agent
+                .get(&url)
+                .set("anthropic-version", "2023-06-01");
+            if !api_key.trim().is_empty() {
+                req = req.set("x-api-key", api_key.trim());
+            }
+            match req.call() {
+                Ok(resp) => {
+                    if let Ok(v) = resp.into_json::<Value>() {
+                        if let Some(arr) = v.get("data").and_then(Value::as_array) {
+                            let found = arr.iter().find(|it| {
+                                it.get("id").and_then(Value::as_str).unwrap_or("") == model
+                            });
+                            if let Some(item) = found {
+                                api_ctx = json_num(item, &["context_window", "context_length"]);
+                                api_out = json_num(item, &["max_tokens", "max_output_tokens"]);
+                                api_note = "API Anthropic".into();
+                            } else {
+                                api_error = "Không thấy model trong danh sách API".into();
+                            }
+                        }
+                    }
+                }
+                Err(e) => api_error = e.to_string(),
+            }
+        }
+        Kind::Ollama => {
+            let url = format!("{}/api/show", base.trim_end_matches("/v1"));
+            let body = json!({ "name": model, "model": model }).to_string();
+            match agent
+                .post(&url)
+                .set("Content-Type", "application/json")
+                .send_string(&body)
+            {
+                Ok(resp) => {
+                    if let Ok(v) = resp.into_json::<Value>() {
+                        if let Some(info) = v.get("model_info") {
+                            if let Some(obj) = info.as_object() {
+                                for (k, val) in obj {
+                                    if k.ends_with(".context_length") || k == "context_length" {
+                                        if let Some(n) = val.as_f64() {
+                                            api_ctx = Some(n);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if api_ctx.is_none() {
+                            if let Some(params) = v.get("parameters").and_then(Value::as_str) {
+                                for line in params.lines() {
+                                    let mut it = line.split_whitespace();
+                                    if it.next() == Some("num_ctx") {
+                                        if let Some(n) = it.next().and_then(|s| s.parse::<f64>().ok()) {
+                                            api_ctx = Some(n);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        api_note = "API Ollama".into();
+                    }
+                }
+                Err(e) => api_error = e.to_string(),
+            }
+        }
+        Kind::OpenAi => {
+            let url = if base.ends_with("/models") {
+                base.to_string()
+            } else {
+                format!("{}/models", base)
+            };
+            let mut req = agent.get(&url).set("Accept", "application/json");
+            if !api_key.trim().is_empty() {
+                req = req.set("Authorization", &format!("Bearer {}", api_key.trim()));
+            }
+            if base.contains("openrouter.ai") {
+                req = req
+                    .set("HTTP-Referer", "http://localhost:3000")
+                    .set("X-Title", "QCut Studio");
+            }
+            match req.call() {
+                Ok(resp) => {
+                    if let Ok(v) = resp.into_json::<Value>() {
+                        let arr = v
+                            .get("data")
+                            .and_then(Value::as_array)
+                            .or_else(|| v.get("models").and_then(Value::as_array));
+                        if let Some(arr) = arr {
+                            let found = arr.iter().find(|it| {
+                                let id = it
+                                    .get("id")
+                                    .or_else(|| it.get("name"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("");
+                                id.eq_ignore_ascii_case(model) || id.ends_with(&format!("/{model}"))
+                            });
+                            if let Some(item) = found {
+                                let top = item.get("top_provider").cloned().unwrap_or(Value::Null);
+                                api_ctx = json_num(
+                                    item,
+                                    &[
+                                        "context_length",
+                                        "context_window",
+                                        "max_context_length",
+                                        "max_input_tokens",
+                                        "max_position_embeddings",
+                                    ],
+                                )
+                                .or_else(|| json_num(&top, &["context_length"]));
+                                api_out = json_num(
+                                    item,
+                                    &[
+                                        "max_output_tokens",
+                                        "max_completion_tokens",
+                                        "max_tokens",
+                                    ],
+                                )
+                                .or_else(|| json_num(&top, &["max_completion_tokens"]));
+                                api_note = "API /models".into();
+                            } else {
+                                api_error = "Không thấy model trong danh sách /models".into();
+                            }
+                        }
+                    }
+                }
+                Err(e) => api_error = e.to_string(),
+            }
+        }
+    }
+    let (known_ctx, known_out, known_reason) = known_model_info(model);
+    let context_input = api_ctx.or(known_ctx);
+    let context_output = api_out.or(known_out);
+    let supports_reasoning = known_reason;
+    if context_input.is_none() && context_output.is_none() && supports_reasoning.is_none() {
+        let detail = if api_error.is_empty() {
+            api_note
+        } else {
+            format!("{}: {}", api_note, api_error)
+        };
+        return Err(format!(
+            "Không lấy được thông tin model {}{}",
+            model,
+            if detail.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", detail)
+            }
+        ));
+    }
+    let source = if api_ctx.is_some() || api_out.is_some() {
+        if known_ctx.is_some() || known_out.is_some() {
+            format!("{} + thông tin có sẵn", api_note)
+        } else {
+            api_note
+        }
+    } else {
+        "thông tin model có sẵn".to_string()
+    };
+    Ok(json!({
+        "model": model,
+        "context_input": context_input,
+        "context_output": context_output,
+        "supports_reasoning": supports_reasoning,
+        "source": source,
+        "api_error": if api_error.is_empty() { Value::Null } else { Value::String(api_error) },
+    }))
 }
 
 pub fn test_provider(cfg: &ProviderConfig) -> Value {

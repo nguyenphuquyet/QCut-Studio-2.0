@@ -955,16 +955,19 @@ fn translation_job(db: &Db, job: &Job, p_in: &Project) -> Result<(), String> {
         }
         Ok(())
     })?;
+    let mut translated = 0usize;
     for s in &selected {
-        if !completed.contains(&s.id) {
-            completed_order.push(s.id.clone());
+        if result.contains_key(&s.id) {
+            translated += 1;
+            if !completed.contains(&s.id) {
+                completed_order.push(s.id.clone());
+            }
         }
     }
     job.payload["completedIds"] = json!(completed_order);
     job.payload["contextMemory"] =
         serde_json::to_value(&context_memory).unwrap_or(Value::Null);
     db.set_job_payload(&job.id, &job.payload)?;
-    let translated = result.len();
     let compression_note = if context_memory.compressions > 0 {
         format!(
             " · đã nén ngữ cảnh {} lần ({} token ngữ cảnh)",
@@ -973,6 +976,22 @@ fn translation_job(db: &Db, job: &Job, p_in: &Project) -> Result<(), String> {
     } else {
         String::new()
     };
+    if translated < total {
+        let missing = total - translated;
+        update(
+            db,
+            &job.id,
+            Some(((translated as f64 / total as f64) * 100.0).min(99.0)),
+            format!(
+                "Đã dịch {}/{} câu · còn {} câu lỗi — bấm Thử lại để dịch tiếp từ đoạn lỗi",
+                translated, total, missing
+            ),
+        );
+        return Err(format!(
+            "Đã dịch {}/{} câu{}. Còn {} câu bị lỗi — bấm Thử lại để dịch tiếp từ đoạn lỗi.",
+            translated, total, compression_note, missing
+        ));
+    }
     update(
         db,
         &job.id,

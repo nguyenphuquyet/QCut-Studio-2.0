@@ -319,6 +319,12 @@ pub struct App {
     show_login_modal: bool,
     show_plans_modal: bool,
     auth_register: bool,
+    /// Background model-info probe for the custom AI provider fields.
+    probe_sig: String,
+    probe_pending_sig: String,
+    probe_started: Option<Instant>,
+    probe_result: Arc<Mutex<Option<Result<Value, String>>>>,
+    probe_info: String,
 }
 
 // ---------- shared UI helpers ----------
@@ -977,6 +983,11 @@ impl App {
             show_login_modal: false,
             show_plans_modal: false,
             auth_register: false,
+            probe_sig: String::new(),
+            probe_pending_sig: String::new(),
+            probe_started: None,
+            probe_result: Arc::new(Mutex::new(None)),
+            probe_info: String::new(),
         };
         app.refresh_projects();
         let account_base = crate::account::api_base(&app.settings.update_url);
@@ -3453,7 +3464,7 @@ impl App {
                     note(
                         ui,
                         &format!(
-                            "Giới hạn: vào ~{} token / ra ~{} token · Tự động nén ngữ cảnh: {}",
+                            "Giới hạn theo Cài đặt: vào ~{} token / ra ~{} token · Tự động nén ngữ cảnh: {}",
                             input_limit,
                             output_limit,
                             if self.settings.translation_auto_compress {
@@ -3468,7 +3479,7 @@ impl App {
                     if over_input {
                         note(
                             ui,
-                            "Ngữ cảnh hiện tại vượt giới hạn đầu vào — khi dịch sẽ tự động nén bộ nhớ ngữ cảnh, cắt ghi chú và chia nhỏ lô.",
+                            "Ngữ cảnh hiện tại vượt giới hạn đầu vào trong Cài đặt — khi dịch sẽ tự động nén bộ nhớ ngữ cảnh/cắt ghi chú; nếu provider báo quá tải mới tự chia nhỏ để hoàn tất.",
                             theme::warn(),
                             11.5,
                         );

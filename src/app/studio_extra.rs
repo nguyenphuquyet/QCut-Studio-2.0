@@ -3084,6 +3084,27 @@ impl App {
                     .show_ctx(ui);
                 ui.end_row();
 
+                settings_label(ui, "Thông tin model");
+                ui.vertical(|ui| {
+                    if icons::btn_small(
+                        ui,
+                        Some(Ic::Search),
+                        "Kiểm tra model & tự điền",
+                        Btn::Secondary,
+                    ) {
+                        self.start_model_probe(ctx);
+                    }
+                    settings_note(
+                        ui,
+                        if self.probe_info.is_empty() {
+                            "Tự động kiểm tra /models (hoặc thông tin model có sẵn) để điền giới hạn ngữ cảnh vào/ra và bật/tắt mức suy luận."
+                        } else {
+                            &self.probe_info
+                        },
+                    );
+                });
+                ui.end_row();
+
                 });
         });
         ui.add_space(16.0);
@@ -3394,6 +3415,147 @@ impl App {
                 }
                 repaint.request_repaint();
             });
+        }
+        self.maybe_probe_model(ctx);
+    }
+
+    fn start_model_probe(&mut self, ctx: &Context) {
+        let provider = self.settings.provider.clone();
+        let base = self.settings.base_url.trim().to_string();
+        let key = self.api_key_input.trim().to_string();
+        let model = self.settings.model.trim().to_string();
+        if base.is_empty() || model.is_empty() {
+            self.probe_info = "Cần nhập Base URL và Model để kiểm tra.".into();
+            return;
+        }
+        self.probe_sig = format!("{}|{}|{}|{}", provider, base, key, model);
+        self.probe_pending_sig = self.probe_sig.clone();
+        self.probe_started = None;
+        self.probe_info = "Đang kiểm tra thông tin model...".into();
+        let shared = self.probe_result.clone();
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            let result = translation::inspect_model(&provider, &base, &key, &model);
+            if let Ok(mut slot) = shared.lock() {
+                *slot = Some(result);
+            }
+            repaint.request_repaint();
+        });
+    }
+
+    fn maybe_probe_model(&mut self, ctx: &Context) {
+        let incoming = self
+            .probe_result
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        if let Some(result) = incoming {
+            match result {
+                Ok(info) => {
+                    let mut parts: Vec<String> = Vec::new();
+                    let ctx_in = info
+                        .get("context_input")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0);
+                    let ctx_out = info
+                        .get("context_output")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0);
+                    if ctx_in > 0.0 {
+                        self.settings.translation_input_tokens = ctx_in.clamp(
+                            TRANSLATION_INPUT_MIN,
+                            TRANSLATION_INPUT_MAX,
+                        );
+                        parts.push(format!(
+                            "ngữ cảnh vào {:.0} token",
+                            self.settings.translation_input_tokens
+                        ));
+                    }
+                    if ctx_out > 0.0 {
+                        self.settings.translation_output_tokens = ctx_out.clamp(
+                            TRANSLATION_OUTPUT_MIN,
+                            TRANSLATION_OUTPUT_MAX,
+                        );
+                        parts.push(format!(
+                            "ngữ cảnh ra {:.0} token",
+                            self.settings.translation_output_tokens
+                        ));
+                    }
+                    if let Some(reason) = info
+                        .get("supports_reasoning")
+                        .and_then(Value::as_bool)
+                    {
+                        self.settings.reasoning_levels_enabled = reason;
+                        parts.push(format!(
+                            "mức suy luận {}",
+                            if reason { "bật" } else { "tắt" }
+                        ));
+                    }
+                    let model = info
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let source = info
+                        .get("source")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let api_err = info
+                        .get("api_error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if parts.is_empty() {
+                        self.probe_info = format!(
+                            "Đã nhận diện model {} nhưng không có thông số tự điền.{}",
+                            model,
+                            if api_err.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" (Lưu ý API: {})", api_err)
+                            }
+                        );
+                    } else {
+                        self.probe_info = format!(
+                            "Đã tự điền cho {}: {} (nguồn: {}). Bấm Lưu để áp dụng.{}",
+                            model,
+                            parts.join(" · "),
+                            source,
+                            if api_err.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" (Lưu ý API: {})", api_err)
+                            }
+                        );
+                    }
+                }
+                Err(e) => self.probe_info = format!("Không kiểm tra được model: {}", e),
+            }
+        }
+
+        let sig = format!(
+            "{}|{}|{}|{}",
+            self.settings.provider,
+            self.settings.base_url.trim(),
+            self.api_key_input.trim(),
+            self.settings.model.trim()
+        );
+        if self.settings.base_url.trim().is_empty() || self.settings.model.trim().is_empty() {
+            self.probe_pending_sig.clear();
+            self.probe_started = None;
+            return;
+        }
+        if sig != self.probe_sig && sig != self.probe_pending_sig {
+            self.probe_pending_sig = sig;
+            self.probe_started = Some(Instant::now());
+        }
+        if self.probe_pending_sig == self.probe_sig || self.probe_pending_sig.is_empty() {
+            return;
+        }
+        if let Some(started) = self.probe_started {
+            if started.elapsed() >= Duration::from_millis(700) {
+                self.start_model_probe(ctx);
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(150));
+            }
         }
     }
 
