@@ -19,6 +19,7 @@ import {
 } from 'antd';
 import { SaveOutlined, PlusOutlined, DeleteOutlined } from '@ant-design/icons';
 import AdminShell from '@/components/AdminShell';
+import { adminCache } from '@/lib/admin-cache';
 
 const { Content } = Layout;
 const { Title, Text } = Typography;
@@ -111,26 +112,43 @@ function VSpace({ children }: { children: ReactNode }) {
 }
 
 export default function AdminPlatformPage() {
-  const [session, setSession] = useState<SessionInfo | null>(null);
-  const [loading, setLoading] = useState(true);
+  const cached = adminCache.platform as PlatformPayload | null;
+  const [session, setSession] = useState<SessionInfo | null>(
+    () => (adminCache.session as SessionInfo | null) ?? null
+  );
+  const [loading, setLoading] = useState(!cached);
   const [saving, setSaving] = useState(false);
-  const [config, setConfig] = useState<PlatformConfig | null>(null);
-  const [users, setUsers] = useState<UserRow[]>([]);
-  const [transactions, setTransactions] = useState<TxRow[]>([]);
+  const [config, setConfig] = useState<PlatformConfig | null>(cached?.config ?? null);
+  const [users, setUsers] = useState<UserRow[]>(cached?.users ?? []);
+  const [transactions, setTransactions] = useState<TxRow[]>(cached?.transactions ?? []);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [adjustUser, setAdjustUser] = useState('');
   const [adjustDelta, setAdjustDelta] = useState<number>(100000);
 
+  const applyPayload = useCallback((data: Partial<PlatformPayload>) => {
+    if (data.config) setConfig(data.config);
+    if (data.users) setUsers(data.users);
+    if (data.transactions) setTransactions(data.transactions);
+    if (data.config) {
+      adminCache.platform = {
+        config: data.config,
+        users: data.users ?? [],
+        transactions: data.transactions ?? [],
+      };
+    }
+  }, []);
+
   const loadSession = useCallback(async () => {
     const res = await fetch('/api/admin/session', { cache: 'no-store' });
     const data = (await res.json()) as SessionInfo;
+    adminCache.session = data;
     setSession(data);
     return data;
   }, []);
 
   const loadPlatform = useCallback(async () => {
-    setLoading(true);
+    if (!adminCache.platform) setLoading(true);
     setError('');
     try {
       const res = await fetch('/api/admin/platform', { cache: 'no-store' });
@@ -140,15 +158,13 @@ export default function AdminPlatformPage() {
       }
       const data = (await res.json()) as Partial<PlatformPayload> & { error?: string };
       if (!res.ok) throw new Error(data.error ?? 'Không tải được dữ liệu');
-      if (data.config) setConfig(data.config);
-      setUsers(data.users ?? []);
-      setTransactions(data.transactions ?? []);
+      applyPayload(data);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Không tải được dữ liệu');
     } finally {
       setLoading(false);
     }
-  }, [loadSession]);
+  }, [applyPayload, loadSession]);
 
   useEffect(() => {
     void (async () => {
@@ -220,9 +236,7 @@ export default function AdminPlatformPage() {
       });
       const data = (await res.json()) as Partial<PlatformPayload> & { error?: string };
       if (!res.ok) throw new Error(data.error ?? 'Không lưu được cấu hình');
-      if (data.config) setConfig(data.config);
-      setUsers(data.users ?? users);
-      setTransactions(data.transactions ?? transactions);
+      applyPayload(data);
       setMessage('Đã lưu cấu hình QCut AI / token / thanh toán');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Không lưu được cấu hình');
@@ -246,7 +260,7 @@ export default function AdminPlatformPage() {
       });
       const data = (await res.json()) as Partial<PlatformPayload> & { error?: string };
       if (!res.ok) throw new Error(data.error ?? 'Không điều chỉnh được token');
-      setUsers(data.users ?? users);
+      applyPayload(data);
       setMessage('Đã điều chỉnh token người dùng');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Không điều chỉnh được token');

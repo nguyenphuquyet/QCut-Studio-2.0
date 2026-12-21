@@ -1,8 +1,10 @@
 'use client';
 
 import { useState, type ReactNode } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Button, Layout, Menu, Space, Typography } from 'antd';
+import { clearAdminCache } from '@/lib/admin-cache';
 import {
   GlobalOutlined,
   LogoutOutlined,
@@ -31,6 +33,7 @@ export default function AdminShell({ active, title, subtitle, extra, children }:
       await fetch('/api/admin/logout', { method: 'POST' });
     } finally {
       setLoggingOut(false);
+      clearAdminCache();
       router.push('/admin');
       router.refresh();
     }
@@ -69,26 +72,21 @@ export default function AdminShell({ active, title, subtitle, extra, children }:
           mode="inline"
           selectedKeys={[active]}
           style={{ borderInlineEnd: 'none', padding: '4px 8px' }}
-          onClick={({ key }) => {
-            if (key === 'releases') router.push('/admin');
-            else if (key === 'platform') router.push('/admin/platform');
-            else if (key === 'home') router.push('/');
-          }}
           items={[
             {
               key: 'releases',
               icon: <RocketOutlined />,
-              label: 'Bản phát hành',
+              label: <Link href="/admin">Bản phát hành</Link>,
             },
             {
               key: 'platform',
               icon: <SettingOutlined />,
-              label: 'QCut AI & Token',
+              label: <Link href="/admin/platform">QCut AI & Token</Link>,
             },
             {
               key: 'home',
               icon: <GlobalOutlined />,
-              label: 'Trang giới thiệu',
+              label: <Link href="/">Trang giới thiệu</Link>,
             },
           ]}
         />

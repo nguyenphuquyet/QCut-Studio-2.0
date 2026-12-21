@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { upload } from '@vercel/blob/client';
 import AdminShell from '@/components/AdminShell';
+import { adminCache } from '@/lib/admin-cache';
 import {
   Alert,
   Button,
@@ -129,12 +130,16 @@ async function sha256Hex(file: File): Promise<string | null> {
 }
 
 export default function AdminPage() {
-  const [session, setSession] = useState<SessionInfo | null>(null);
-  const [loadingSession, setLoadingSession] = useState(true);
+  const [session, setSession] = useState<SessionInfo | null>(
+    () => (adminCache.session as SessionInfo | null) ?? null
+  );
+  const [loadingSession, setLoadingSession] = useState(!adminCache.session);
   const [loggingIn, setLoggingIn] = useState(false);
 
-  const [releases, setReleases] = useState<Release[]>([]);
-  const [loadingReleases, setLoadingReleases] = useState(false);
+  const [releases, setReleases] = useState<Release[]>(
+    () => (adminCache.releases as Release[] | null) ?? []
+  );
+  const [loadingReleases, setLoadingReleases] = useState(!adminCache.releases);
 
   const [publishing, setPublishing] = useState(false);
   const [uploadingPlatform, setUploadingPlatform] = useState<PlatformId | null>(null);
@@ -153,10 +158,11 @@ export default function AdminPage() {
   const uploading = uploadingPlatform !== null;
 
   const loadSession = useCallback(async () => {
-    setLoadingSession(true);
+    if (!adminCache.session) setLoadingSession(true);
     try {
       const res = await fetch('/api/admin/session', { cache: 'no-store' });
       const data = (await res.json()) as SessionInfo;
+      adminCache.session = data;
       setSession(data);
     } catch {
       setError('Không kết nối được máy chủ');
@@ -166,7 +172,7 @@ export default function AdminPage() {
   }, []);
 
   const loadReleases = useCallback(async () => {
-    setLoadingReleases(true);
+    if (!adminCache.releases) setLoadingReleases(true);
     try {
       const res = await fetch('/api/admin/releases', { cache: 'no-store' });
       if (res.status === 401) {
@@ -175,6 +181,7 @@ export default function AdminPage() {
       }
       const data = (await res.json()) as { releases?: Release[]; error?: string };
       if (!res.ok) throw new Error(data.error ?? 'Không tải được danh sách');
+      adminCache.releases = data.releases ?? [];
       setReleases(data.releases ?? []);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Không tải được danh sách bản phát hành');
