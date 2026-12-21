@@ -2526,26 +2526,23 @@ impl super::App {
                 );
             };
             label(&mut child, "Email");
-            let email_resp = TextEdit::singleline(&mut self.acc_email)
+            let _ = TextEdit::singleline(&mut self.acc_email)
                 .desired_width(inner.width())
                 .hint_text("ban@example.com")
                 .show_ctx(&mut child);
-            child.add(email_resp);
             if self.auth_register {
                 label(&mut child, "Tên hiển thị");
-                let name_resp = TextEdit::singleline(&mut self.acc_name)
+                let _ = TextEdit::singleline(&mut self.acc_name)
                     .desired_width(inner.width())
                     .hint_text("Tên của bạn")
                     .show_ctx(&mut child);
-                child.add(name_resp);
             }
             label(&mut child, "Mật khẩu");
-            let pass_resp = TextEdit::singleline(&mut self.acc_password)
+            let _ = TextEdit::singleline(&mut self.acc_password)
                 .password(true)
                 .desired_width(inner.width())
                 .hint_text("Ít nhất 6 ký tự")
                 .show_ctx_secret(&mut child);
-            child.add(pass_resp);
             child.add_space(4.0);
             let busy = acc.busy;
             let submit_label = if self.auth_register {
