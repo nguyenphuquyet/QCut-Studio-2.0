@@ -1221,7 +1221,7 @@ impl App {
                     }
                 })
                 .unwrap_or(0.0);
-            let frac = (pipe.stage.index() as f32 + pct / 100.0) / 4.0;
+            let frac = (pipe.stage.index() as f32 + (pct / 100.0) as f32) / 4.0;
             let step = job.map(|j| j.step.trim()).unwrap_or("");
             let mut label = format!(
                 "Tự động {}/4 · {} · {:.0}%",
@@ -1246,7 +1246,7 @@ impl App {
             job.progress.clamp(0.0, 100.0)
         };
         Some((
-            (pct / 100.0).clamp(0.0, 1.0),
+            ((pct / 100.0) as f32).clamp(0.0, 1.0),
             format!("{} · {:.0}% · {}", kind_label(&job.kind), pct, job.step.trim()),
         ))
     }
