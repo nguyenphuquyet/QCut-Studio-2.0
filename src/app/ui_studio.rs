@@ -9,6 +9,7 @@ use eframe::egui::{
 
 use super::ui_shell as sh;
 use super::ui_shell::TextEditMenuExt;
+use serde_json::json;
 use super::{
     note, preview_subtitle_text, texture_from_bytes, App, DragHandle, LayerDrag, OcrDrag,
     OcrDragMode, RightTab, Tab, TlSel,
@@ -1415,12 +1416,17 @@ impl App {
             0,
             theme::line(),
         );
+        let banner = self.progress_banner();
+        let footer_h = if banner.is_some() { 132.0_f32 } else { 96.0_f32 };
         let content = Rect::from_min_max(
             Pos2::new(rect.left() + 20.0, rect.top() + 12.0),
             // The solid scroll bar reserves its own width inside the ScrollArea
             // (10 px inner gap + 8 px bar + 2 px outer gap), so the ScrollArea
             // can reach the panel edge and the bar sits ~2 px from it.
-            Pos2::new(rect.right() - 4.0, rect.bottom() - 12.0),
+            Pos2::new(
+                rect.right() - 4.0,
+                (rect.bottom() - footer_h).max(rect.top() + 40.0),
+            ),
         );
         if content.width() < 40.0 || content.height() < 30.0 {
             return;
@@ -1493,6 +1499,131 @@ impl App {
                         }
                         ui.add_space(20.0);
                     });
+
+        // ---- pinned footer: progress + important action + auto pipeline ----
+        let footer_top = rect.bottom() - footer_h;
+        region.painter().rect_filled(
+            Rect::from_min_max(
+                Pos2::new(rect.left(), footer_top),
+                Pos2::new(rect.right() - 1.0, footer_top + 1.0),
+            ),
+            0,
+            theme::line(),
+        );
+        let footer_rect = Rect::from_min_max(
+            Pos2::new(rect.left() + 20.0, footer_top + 9.0),
+            Pos2::new(rect.right() - 22.0, rect.bottom() - 8.0),
+        );
+        let mut pin_primary = false;
+        let mut pin_auto = false;
+        let mut pin_stop = false;
+        {
+            let mut f = region_ui(&mut region, footer_rect, "left_footer", Layout::top_down(Align::Min));
+            f.set_width(footer_rect.width());
+            f.set_max_width(footer_rect.width());
+            if let Some((frac, label)) = &banner {
+                f.add(
+                    egui::Label::new(
+                        RichText::new(label.clone())
+                            .font(theme::font_medium(11.5))
+                            .color(theme::muted()),
+                    )
+                    .truncate(),
+                );
+                f.add_space(3.0);
+                f.add(
+                    egui::ProgressBar::new(frac.clamp(0.0, 1.0))
+                        .desired_width(f.available_width())
+                        .fill(theme::accent()),
+                );
+                f.add_space(6.0);
+            }
+            let (primary_ic, primary_label) = match self.tab {
+                Tab::Translation => (Ic::Languages, "Dịch toàn bộ (AI)".to_string()),
+                Tab::Subtitle => (Ic::Captions, "Lưu phụ đề".to_string()),
+                Tab::Dubbing => (
+                    Ic::MicVocal,
+                    "Tạo lồng tiếng (tất cả câu còn thiếu)".to_string(),
+                ),
+                Tab::Export => (Ic::Download, "Xuất video".to_string()),
+                _ => (
+                    Ic::AudioLines,
+                    if p.recognition_engine == "rapidocr" {
+                        "Bắt đầu quét OCR".to_string()
+                    } else {
+                        "Bắt đầu nhận dạng Whisper".to_string()
+                    },
+                ),
+            };
+            if icons::btn_full(
+                &mut f,
+                Some(primary_ic),
+                &primary_label,
+                icons::Btn::Primary,
+                34.0,
+            ) {
+                pin_primary = true;
+            }
+            f.add_space(6.0);
+            if self.auto_pipeline.is_some() {
+                if icons::btn_full(
+                    &mut f,
+                    Some(Ic::X),
+                    "Dừng tự động",
+                    icons::Btn::DangerSoft,
+                    34.0,
+                ) {
+                    pin_stop = true;
+                }
+            } else if icons::btn_full(
+                &mut f,
+                Some(Ic::Sparkles),
+                "Tự động toàn bộ (4 bước)",
+                icons::Btn::Soft,
+                34.0,
+            ) {
+                pin_auto = true;
+            }
+        }
+        if pin_primary {
+            match self.tab {
+                Tab::Recognition => self.start_recognition(ctx, p),
+                Tab::Translation => {
+                    if p.segments.is_empty() {
+                        self.toast_err("Chưa có câu phụ đề để dịch.");
+                    } else {
+                        self.enqueue_for(p, "translation", json!({"ids": []}));
+                    }
+                }
+                Tab::Subtitle => {
+                    if self.save_current(p, true) {
+                        self.toast("Đã lưu dự án và phụ đề");
+                    }
+                }
+                Tab::Dubbing => {
+                    if p.segments.is_empty() {
+                        self.toast_err("Chưa có câu phụ đề để lồng tiếng.");
+                    } else {
+                        self.enqueue_for(p, "dubbing", json!({"ids": []}));
+                    }
+                }
+                Tab::Export => {
+                    if p.media.is_none() {
+                        self.toast_err("Hãy nhập media trước khi xuất video.");
+                    } else {
+                        let payload = json!({ "options": self.export.clone() });
+                        self.enqueue_for(p, "export", payload);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if pin_auto {
+            self.start_auto_pipeline(ctx);
+        }
+        if pin_stop {
+            self.stop_auto_pipeline();
+        }
     }
 }
 
@@ -3275,6 +3406,7 @@ impl App {
         );
         let bar_h = 46.0_f32.min(rect.height());
         let bar_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), bar_h));
+        let progress = self.progress_banner();
         painter.rect_filled(
             Rect::from_min_max(
                 Pos2::new(bar_rect.left(), bar_rect.bottom() - 1.0),
@@ -3283,6 +3415,22 @@ impl App {
             0,
             theme::line(),
         );
+        // Running job / auto pipeline progress bar along the timeline header.
+        if let Some((frac, _)) = &progress {
+            let track = Rect::from_min_max(
+                Pos2::new(bar_rect.left(), bar_rect.bottom() - 4.0),
+                Pos2::new(bar_rect.right(), bar_rect.bottom() - 1.0),
+            );
+            painter.rect_filled(track, 0, theme::panel3());
+            let fw = track.width() * frac.clamp(0.0, 1.0);
+            if fw > 0.5 {
+                painter.rect_filled(
+                    Rect::from_min_max(track.min, Pos2::new(track.left() + fw, track.bottom())),
+                    0,
+                    theme::accent(),
+                );
+            }
+        }
         let dur = p.media.as_ref().map(|m| m.duration).unwrap_or(0.0).max(0.0);
         let total_dur = if dur > 0.0 { dur } else { 30.0 };
 
@@ -3293,7 +3441,10 @@ impl App {
             .layout_no_wrap("Timeline".to_owned(), title_font.clone(), theme::text())
             .size()
             .x;
-        let count_txt = format!("{} câu", p.segments.len());
+        let count_txt = match &progress {
+            Some((frac, _)) => format!("{} câu · {:.0}%", p.segments.len(), *frac * 100.0),
+            None => format!("{} câu", p.segments.len()),
+        };
         let count_w = painter
             .layout_no_wrap(count_txt.clone(), count_font.clone(), theme::muted())
             .size()

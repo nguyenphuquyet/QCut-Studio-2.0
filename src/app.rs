@@ -163,6 +163,55 @@ struct LayerDrag {
     changed: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AutoStage {
+    Recognition,
+    Translation,
+    Dubbing,
+    Export,
+}
+
+impl AutoStage {
+    fn index(self) -> usize {
+        match self {
+            AutoStage::Recognition => 0,
+            AutoStage::Translation => 1,
+            AutoStage::Dubbing => 2,
+            AutoStage::Export => 3,
+        }
+    }
+    fn kind(self) -> &'static str {
+        match self {
+            AutoStage::Recognition => "recognition",
+            AutoStage::Translation => "translation",
+            AutoStage::Dubbing => "dubbing",
+            AutoStage::Export => "export",
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            AutoStage::Recognition => "Nhận dạng",
+            AutoStage::Translation => "Dịch",
+            AutoStage::Dubbing => "Lồng tiếng",
+            AutoStage::Export => "Xuất video",
+        }
+    }
+    fn next(self) -> Option<AutoStage> {
+        match self {
+            AutoStage::Recognition => Some(AutoStage::Translation),
+            AutoStage::Translation => Some(AutoStage::Dubbing),
+            AutoStage::Dubbing => Some(AutoStage::Export),
+            AutoStage::Export => None,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct AutoPipeline {
+    stage: AutoStage,
+    job_id: Option<String>,
+}
+
 pub struct App {
     db: Arc<Db>,
     settings: Settings,
@@ -256,6 +305,8 @@ pub struct App {
     show_original_subtitle: bool,
     /// Background update checker state shared with its worker thread.
     update_state: Arc<Mutex<update::UpdateState>>,
+    /// Automatic end-to-end pipeline (Recognition → Translation → Dubbing → Export).
+    auto_pipeline: Option<AutoPipeline>,
 }
 
 // ---------- shared UI helpers ----------
@@ -900,6 +951,7 @@ impl App {
             show_warnings: false,
             show_original_subtitle: false,
             update_state: update_state.clone(),
+            auto_pipeline: None,
         };
         app.refresh_projects();
         if app.settings.update_check_on_startup && !app.settings.update_url.trim().is_empty() {
@@ -986,6 +1038,7 @@ impl App {
                 self.timeline_zoom = 1.0;
                 self.playing = false;
                 self.right_tab = RightTab::Design;
+                self.auto_pipeline = None;
                 self.refresh_jobs_for(&p.id);
                 self.project = Some(p);
             }
@@ -1000,6 +1053,7 @@ impl App {
         self.undo.clear();
         self.redo.clear();
         self.playing = false;
+        self.auto_pipeline = None;
         self.header_rename = false;
         self.layer_drag = None;
         self.snap_guide_v = None;
@@ -1108,6 +1162,317 @@ impl App {
                 self.toast(format!("Đã xếp hàng: {}", kind_label(kind)));
             }
             Err(e) => self.toast_err(e),
+        }
+    }
+
+    /// Start Whisper/OCR recognition from the pinned action button or the tab.
+    fn start_recognition(&mut self, ctx: &Context, p: &mut Project) {
+        if p.media.is_none() {
+            self.toast_err("Hãy nhập media trước khi nhận dạng.");
+        } else if p.recognition_engine == "rapidocr" {
+            self.enqueue_for(p, "recognition", json!({}));
+        } else {
+            let env = self.whisper_env_json();
+            let env_status = env
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("idle");
+            let env_installed = env
+                .get("installed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if env_status == "installing" {
+                self.toast("Đang tải & cài đặt bộ nhận diện giọng nói, vui lòng chờ hoàn tất.");
+                ctx.request_repaint_after(Duration::from_millis(300));
+            } else if !env_installed {
+                match whisper_download::start_whisper_env_install(&self.db.root) {
+                    Ok(_) => {
+                        self.load_model_status();
+                        self.toast(
+                            "Đã bắt đầu tải & cài đặt bộ nhận diện giọng nói (~150 MB). Bấm lại sau khi cài xong để nhận dạng.",
+                        );
+                        ctx.request_repaint_after(Duration::from_millis(300));
+                    }
+                    Err(e) => self.toast_err(e),
+                }
+            } else if self.settings.whisper_model.trim().is_empty() {
+                self.toast_err(
+                    "Chưa có model faster-whisper. Vào Cài đặt → Model Whisper để tải model trước.",
+                );
+            } else {
+                self.enqueue_for(p, "recognition", json!({}));
+            }
+        }
+    }
+
+    /// Progress banner (0..1 + label) for the auto pipeline or the active job.
+    fn progress_banner(&self) -> Option<(f32, String)> {
+        if let Some(pipe) = &self.auto_pipeline {
+            let job = pipe
+                .job_id
+                .as_ref()
+                .and_then(|id| self.jobs.iter().find(|j| &j.id == id));
+            let pct = job
+                .map(|j| {
+                    if j.status == "queued" {
+                        0.0
+                    } else {
+                        j.progress.clamp(0.0, 100.0)
+                    }
+                })
+                .unwrap_or(0.0);
+            let frac = (pipe.stage.index() as f32 + pct / 100.0) / 4.0;
+            let step = job.map(|j| j.step.trim()).unwrap_or("");
+            let mut label = format!(
+                "Tự động {}/4 · {} · {:.0}%",
+                pipe.stage.index() + 1,
+                pipe.stage.label(),
+                pct
+            );
+            if !step.is_empty() {
+                label.push_str(" · ");
+                label.push_str(step);
+            }
+            return Some((frac.clamp(0.0, 1.0), label));
+        }
+        let job = self
+            .jobs
+            .iter()
+            .find(|j| j.status == "processing")
+            .or_else(|| self.jobs.iter().find(|j| j.status == "queued"))?;
+        let pct = if job.status == "queued" {
+            0.0
+        } else {
+            job.progress.clamp(0.0, 100.0)
+        };
+        Some((
+            (pct / 100.0).clamp(0.0, 1.0),
+            format!("{} · {:.0}% · {}", kind_label(&job.kind), pct, job.step.trim()),
+        ))
+    }
+
+    fn auto_start_stage(&mut self, pipe: &mut AutoPipeline, ctx: &Context) -> bool {
+        let stage = pipe.stage;
+        let (has_media, has_video_image, engine, segment_count) = match self.project.as_ref() {
+            Some(p) => (
+                p.media.is_some(),
+                p.media.as_ref().map(|m| m.width > 0.0).unwrap_or(false),
+                p.recognition_engine.clone(),
+                p.segments.len(),
+            ),
+            None => {
+                self.toast_err("Không có dự án để chạy tự động.");
+                return false;
+            }
+        };
+        match stage {
+            AutoStage::Recognition => {
+                if !has_media {
+                    self.toast_err("Hãy nhập media trước khi chạy tự động.");
+                    return false;
+                }
+                if engine == "rapidocr" {
+                    if !has_video_image {
+                        self.toast_err("RapidOCR cần video có hình để nhận dạng.");
+                        return false;
+                    }
+                } else {
+                    let env = self.whisper_env_json();
+                    let status = env
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("idle");
+                    let installed = env
+                        .get("installed")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if status == "installing" {
+                        self.toast(
+                            "Đang tải & cài đặt bộ nhận diện giọng nói, vui lòng chờ hoàn tất rồi chạy lại tự động.",
+                        );
+                        ctx.request_repaint_after(Duration::from_millis(300));
+                        return false;
+                    }
+                    if !installed {
+                        self.toast_err(
+                            "Thiếu môi trường Whisper (Python + faster-whisper). Vào Cài đặt → Model Whisper để cài/tải trước.",
+                        );
+                        return false;
+                    }
+                    if self.settings.whisper_model.trim().is_empty() {
+                        self.toast_err(
+                            "Chưa có model faster-whisper. Vào Cài đặt → Model Whisper để tải model trước.",
+                        );
+                        return false;
+                    }
+                }
+            }
+            AutoStage::Translation => {
+                if segment_count == 0 {
+                    self.toast_err("Chưa có câu phụ đề để dịch.");
+                    return false;
+                }
+            }
+            AutoStage::Dubbing => {
+                if segment_count == 0 {
+                    self.toast_err("Chưa có câu phụ đề để lồng tiếng.");
+                    return false;
+                }
+            }
+            AutoStage::Export => {
+                if !has_media {
+                    self.toast_err("Hãy nhập media trước khi xuất video.");
+                    return false;
+                }
+            }
+        }
+        if !self.save_self_project(false) {
+            self.toast_err("Không lưu được dự án trước khi chạy tự động.");
+            return false;
+        }
+        let Some(pid) = self.project.as_ref().map(|p| p.id.clone()) else {
+            return false;
+        };
+        let payload = match stage {
+            AutoStage::Recognition => json!({}),
+            AutoStage::Translation => json!({"ids": []}),
+            AutoStage::Dubbing => json!({"ids": []}),
+            AutoStage::Export => json!({"options": self.export.clone()}),
+        };
+        match self.db.enqueue(&pid, stage.kind(), payload) {
+            Ok(id) => {
+                pipe.job_id = Some(id);
+                self.refresh_jobs_for(&pid);
+                self.tab = match stage {
+                    AutoStage::Recognition => Tab::Recognition,
+                    AutoStage::Translation => Tab::Translation,
+                    AutoStage::Dubbing => Tab::Dubbing,
+                    AutoStage::Export => Tab::Export,
+                };
+                self.toast(format!(
+                    "Tự động {}/4: bắt đầu {}",
+                    stage.index() + 1,
+                    stage.label()
+                ));
+                ctx.request_repaint();
+                true
+            }
+            Err(e) => {
+                self.toast_err(format!(
+                    "Không bắt đầu được bước {}: {}",
+                    stage.label(),
+                    e
+                ));
+                false
+            }
+        }
+    }
+
+    fn start_auto_pipeline(&mut self, ctx: &Context) {
+        if self.auto_pipeline.is_some() {
+            self.toast("Chế độ tự động đang chạy.");
+            return;
+        }
+        let mut pipe = AutoPipeline {
+            stage: AutoStage::Recognition,
+            job_id: None,
+        };
+        if self.auto_start_stage(&mut pipe, ctx) {
+            self.auto_pipeline = Some(pipe);
+        }
+    }
+
+    fn stop_auto_pipeline(&mut self) {
+        if let Some(pipe) = self.auto_pipeline.take() {
+            if let Some(id) = pipe.job_id {
+                let _ = self.db.cancel_job(&id);
+            }
+            if let Some(pid) = self.project.as_ref().map(|p| p.id.clone()) {
+                self.refresh_jobs_for(&pid);
+            }
+            self.toast("Đã dừng chế độ tự động.");
+        }
+    }
+
+    /// Advance the auto pipeline after the current step's job finished.
+    fn auto_step(&mut self, ctx: &Context) {
+        let Some(mut pipe) = self.auto_pipeline.take() else {
+            return;
+        };
+        let Some(job_id) = pipe.job_id.clone() else {
+            if self.auto_start_stage(&mut pipe, ctx) {
+                self.auto_pipeline = Some(pipe);
+            }
+            return;
+        };
+        let job = self
+            .jobs
+            .iter()
+            .find(|j| j.id == job_id)
+            .cloned()
+            .or_else(|| self.db.get_job(&job_id).ok().flatten());
+        let status = job.as_ref().map(|j| j.status.clone()).unwrap_or_default();
+        match status.as_str() {
+            "completed" => {
+                // Reload the latest project state written by the finished step.
+                if let Some(pid) = self.project.as_ref().map(|p| p.id.clone()) {
+                    if let Ok(db_p) = self.db.get_project(&pid) {
+                        let local_dirty = self
+                            .project
+                            .as_ref()
+                            .map(|p| self.saved_project.as_ref() != Some(p))
+                            .unwrap_or(false);
+                        if !local_dirty {
+                            self.adopt_db_project(db_p);
+                        } else {
+                            let merged = match (&self.saved_project, &self.project) {
+                                (Some(base), Some(local)) => {
+                                    merge_project_three_way(base, local, &db_p)
+                                }
+                                _ => None,
+                            };
+                            if let Some(merged) = merged {
+                                self.adopt_merged_project(merged, db_p);
+                            } else {
+                                self.toast_err(
+                                    "Dữ liệu dự án thay đổi trong lúc tự động; đã dừng chuỗi tự động.",
+                                );
+                                return;
+                            }
+                        }
+                    }
+                }
+                if let Some(next) = pipe.stage.next() {
+                    pipe.stage = next;
+                    pipe.job_id = None;
+                    if self.auto_start_stage(&mut pipe, ctx) {
+                        self.auto_pipeline = Some(pipe);
+                    }
+                } else {
+                    self.toast("Tự động hoàn tất: đã nhận dạng, dịch, lồng tiếng và xuất video.");
+                    ctx.request_repaint();
+                }
+            }
+            "failed" | "cancelled" => {
+                let err = job
+                    .as_ref()
+                    .map(|j| j.error.clone())
+                    .unwrap_or_default();
+                if status == "failed" {
+                    let short: String = err.chars().take(180).collect();
+                    self.toast_err(format!(
+                        "Tự động dừng ở bước {}: {}",
+                        pipe.stage.label(),
+                        short
+                    ));
+                } else {
+                    self.toast("Đã dừng chế độ tự động.");
+                }
+                ctx.request_repaint();
+            }
+            _ => {
+                self.auto_pipeline = Some(pipe);
+            }
         }
     }
 
@@ -1236,6 +1601,7 @@ impl App {
                         }
                     }
                 }
+                self.auto_step(ctx);
             }
         }
 
@@ -2567,44 +2933,7 @@ impl App {
                     "Bắt đầu nhận dạng Whisper"
                 },
             ) {
-                if p.media.is_none() {
-                    self.toast_err("Hãy nhập media trước khi nhận dạng.");
-                } else if p.recognition_engine == "rapidocr" {
-                    self.enqueue_for(p, "recognition", json!({}));
-                } else {
-                    let env = self.whisper_env_json();
-                    let env_status = env
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .unwrap_or("idle");
-                    let env_installed = env
-                        .get("installed")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    if env_status == "installing" {
-                        self.toast(
-                            "Đang tải & cài đặt bộ nhận diện giọng nói, vui lòng chờ hoàn tất.",
-                        );
-                        ctx.request_repaint_after(Duration::from_millis(300));
-                    } else if !env_installed {
-                        match whisper_download::start_whisper_env_install(&self.db.root) {
-                            Ok(_) => {
-                                self.load_model_status();
-                                self.toast(
-                                    "Đã bắt đầu tải & cài đặt bộ nhận diện giọng nói (~150 MB). Bấm lại sau khi cài xong để nhận dạng.",
-                                );
-                                ctx.request_repaint_after(Duration::from_millis(300));
-                            }
-                            Err(e) => self.toast_err(e),
-                        }
-                    } else if self.settings.whisper_model.trim().is_empty() {
-                        self.toast_err(
-                            "Chưa có model faster-whisper. Vào Cài đặt → Model Whisper để tải model trước.",
-                        );
-                    } else {
-                        self.enqueue_for(p, "recognition", json!({}));
-                    }
-                }
+                self.start_recognition(ctx, p);
             }
             note(
                 ui,
