@@ -3397,7 +3397,7 @@ impl App {
         }
     }
 
-    fn settings_account_ui(&mut self, ui: &mut Ui, ctx: &Context) {
+    pub(crate) fn settings_account_ui(&mut self, ui: &mut Ui, ctx: &Context) {
         let base = crate::account::api_base(&self.settings.update_url);
         let acc = self
             .account
@@ -3479,8 +3479,7 @@ impl App {
                             s.busy = false;
                         }
                         self.show_settings = false;
-                        self.auth_gate = true;
-                        self.auth_checking = false;
+                        self.show_login_modal = false;
                         self.auth_register = false;
                         self.acc_password.clear();
                     }

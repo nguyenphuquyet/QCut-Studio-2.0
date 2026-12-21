@@ -13,7 +13,8 @@ use crate::model::*;
 use crate::theme;
 
 use super::{
-    job_result_path, kind_label, status_color, status_label, RightTab, Tab, TlSel,
+    elide_for_width, job_result_path, kind_label, note, status_color, status_label, RightTab,
+    Tab, TlSel,
 };
 
 // ---------------------------------------------------------------------------
@@ -1437,6 +1438,9 @@ impl super::App {
         let mut rename_start: Option<(String, String)> = None;
         let mut delete_start: Option<(String, String)> = None;
         let mut open_settings = false;
+        let mut open_account_tab = false;
+        let mut open_login_modal = false;
+        let mut open_plans_modal = false;
         let mut open_blank_modal = false;
         let mut pick_file_clicked = false;
         let mut close_create = false;
@@ -1455,6 +1459,11 @@ impl super::App {
             .map(|s| s.media.as_ref().and_then(|m| self.thumbs.get(&m.thumbnail).cloned()))
             .collect();
         let logo = self.logo_tex.clone();
+        let dash_account = self
+            .account
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
 
         // Root title strip: dragging empty top-48px space moves the window. Interactive
         // widgets rendered afterwards sit above this interaction.
@@ -1533,6 +1542,9 @@ impl super::App {
                 });
                 ui.add_space(24.0);
                 let _ = side_nav(ui, Ic::House, "Bắt đầu", true, 44.0, 14.0);
+                if side_nav(ui, Ic::Sparkles, "Gói & Token", false, 44.0, 14.0) {
+                    open_plans_modal = true;
+                }
                 if side_nav(ui, Ic::Settings2, "Cài đặt", false, 44.0, 14.0) {
                     open_settings = true;
                 }
@@ -1540,6 +1552,15 @@ impl super::App {
                 // Footer pinned to bottom.
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
+                    // Bottom-left account button: login popup / account & balance.
+                    if dashboard_account_button(ui, &dash_account) {
+                        if dash_account.logged_in {
+                            open_account_tab = true;
+                        } else {
+                            open_login_modal = true;
+                        }
+                    }
+                    ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         if social_btn(ui, Ic::Share2, "Facebook") {
@@ -1850,6 +1871,15 @@ impl super::App {
         }
         if open_settings {
             self.open_settings(None);
+        }
+        if open_account_tab {
+            self.open_settings(Some(super::SettingsTab::Account));
+        }
+        if open_login_modal {
+            self.show_login_modal = true;
+        }
+        if open_plans_modal {
+            self.show_plans_modal = true;
         }
         if open_blank_modal {
             self.dash_create_open = true;
@@ -2390,263 +2420,394 @@ impl super::App {
 }
 
 impl super::App {
-    /// Full-screen login/register gate shown before the main dashboard (like
-    /// CapCut's sign-in screen). Users can also continue offline with their own
-    /// AI provider.
-    pub(super) fn auth_gate_screen(&mut self, ui: &mut Ui, ctx: &Context) {
-        let full = ui.available_rect_before_wrap();
-        ui.painter().rect_filled(full, 0, theme::bg());
-        // Soft accent strip at the top for a branded welcome screen.
-        ui.painter().rect_filled(
-            Rect::from_min_max(full.min, Pos2::new(full.right(), full.top() + 6.0)),
-            0,
-            theme::accent(),
-        );
-
-        // Titlebar: drag + window controls so the gate screen is movable/closable.
-        let bar = Rect::from_min_size(full.min, Vec2::new(full.width(), 48.0));
-        let drag = ui.interact(bar, Id::new("auth_titlebar_drag"), Sense::click_and_drag());
-        titlebar_drag_handle(ctx, &drag);
-        if is_macos() {
-            let strip = Rect::from_min_size(full.min, Vec2::new(MAC_TITLE_INSET, 48.0));
-            window_controls(ui, strip);
-        } else {
-            let strip = Rect::from_min_max(
-                Pos2::new(full.right() - 138.0, full.top()),
-                Pos2::new(full.right(), full.top() + 48.0),
-            );
-            window_controls(ui, strip);
+    /// Login/register popup opened from the bottom-left account button on the
+    /// project dashboard (and from the translation tab when using platform AI).
+    pub(super) fn login_modal(&mut self, ctx: &Context) {
+        if !self.show_login_modal {
+            return;
         }
-
         let acc = self
             .account
             .lock()
             .map(|s| s.clone())
             .unwrap_or_default();
-        if acc.busy || self.auth_checking {
+        if acc.logged_in {
+            self.show_login_modal = false;
+            return;
+        }
+        if acc.busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(180));
         }
         let base = crate::account::api_base(&self.settings.update_url);
-
-        let card_w = 440.0_f32.min((full.width() - 40.0).max(320.0));
-        let card_h = if self.auth_checking {
-            260.0_f32
-        } else if self.auth_register {
-            560.0_f32
-        } else {
-            492.0_f32
-        };
-        let card_h = card_h.min((full.height() - 90.0).max(300.0));
-        let card = Rect::from_center_size(full.center(), Vec2::new(card_w, card_h));
-        ui.painter().rect(
-            card,
-            CornerRadius::same(18),
-            theme::panel(),
-            Stroke::new(1.0, theme::line()),
-            StrokeKind::Inside,
-        );
-        let inner = card.shrink2(Vec2::new(28.0, 22.0));
-        let mut child = ui.new_child(
-            UiBuilder::new()
-                .max_rect(inner)
-                .layout(Layout::top_down(Align::Center)),
-        );
-        child.set_width(inner.width());
-        child.set_max_width(inner.width());
-        child.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
-
-        // Brand / logo
-        let (logo_rect, _) = child.allocate_exact_size(Vec2::splat(58.0), Sense::hover());
-        if let Some(tex) = self.logo_tex.clone() {
-            paint_tex_contain(child.painter(), &tex, logo_rect);
-        } else {
-            paint_icon_center(&mut child, Ic::Clapperboard, logo_rect.center(), 34.0, theme::accent(), 2.0);
-        }
-        child.add(
-            egui::Label::new(
-                RichText::new("QCut Studio")
-                    .font(theme::font_bold(24.0))
-                    .color(theme::text()),
-            )
-            .wrap(),
-        );
-        child.add(
-            egui::Label::new(
-                RichText::new("Đăng nhập để sử dụng QCut AI và số dư VND")
-                    .font(theme::font(12.5))
-                    .color(theme::muted()),
-            )
-            .wrap(),
-        );
-        child.add_space(4.0);
-
-        if self.auth_checking {
-            child.add_space(12.0);
-            child.add(
-                egui::Label::new(
-                    RichText::new("Đang kiểm tra phiên đăng nhập...")
-                        .font(theme::font_medium(13.0))
-                        .color(theme::muted()),
-                )
-                .wrap(),
-            );
-        } else {
-            // Mode switch: Đăng nhập / Đăng ký
-            child.horizontal(|ui| {
-                let w = ((inner.width() - 8.0) / 2.0).max(80.0);
-                if icons::btn_w(
-                    ui,
-                    "Đăng nhập",
-                    if self.auth_register { Btn::Secondary } else { Btn::Primary },
-                    w,
-                    34.0,
-                ) {
-                    self.auth_register = false;
-                }
-                if icons::btn_w(
-                    ui,
-                    "Đăng ký",
-                    if self.auth_register { Btn::Primary } else { Btn::Secondary },
-                    w,
-                    34.0,
-                ) {
-                    self.auth_register = true;
+        let screen = ctx.viewport_rect();
+        let mut backdrop_clicked = false;
+        egui::Area::new(Id::new("qcut_login_backdrop"))
+            .order(Order::Background)
+            .fixed_pos(screen.min)
+            .interactable(true)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter()
+                    .rect_filled(rect, 0.0, Color32::from_black_alpha(140));
+                if resp.clicked() {
+                    backdrop_clicked = true;
                 }
             });
-            child.add_space(2.0);
 
-            let label = |ui: &mut Ui, text: &str| {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(text)
-                            .font(theme::font_medium(12.0))
-                            .color(theme::muted()),
-                    )
-                    .wrap(),
+        let mut close = false;
+        let win_w = 440.0_f32.min((screen.width() - 40.0).max(320.0));
+        let win_h = if self.auth_register { 520.0_f32 } else { 460.0_f32 };
+        egui::Window::new("Đăng nhập QCut AI")
+            .id(Id::new("qcut_login_modal"))
+            .collapsible(false)
+            .resizable(false)
+            .title_bar(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .fixed_size([win_w, win_h])
+            .frame(
+                Frame::new()
+                    .fill(theme::panel())
+                    .stroke(Stroke::new(1.0, theme::line()))
+                    .corner_radius(CornerRadius::same(14))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 12],
+                        blur: 32,
+                        spread: 0,
+                        color: theme::shadow(),
+                    })
+                    .inner_margin(Margin::same(24)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(win_w - 48.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if let Some(tex) = self.logo_tex.clone() {
+                        let (lr, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
+                        paint_tex_contain(ui.painter(), &tex, lr);
+                    }
+                    ui.label(
+                        RichText::new("QCut AI")
+                            .font(theme::font_bold(20.0))
+                            .color(theme::text()),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icons::icon_btn(ui, Ic::X, 16.0, false, true, "Đóng") {
+                            close = true;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                note(
+                    ui,
+                    "Đăng nhập để dùng model AI nền tảng QCut AI, nạp tiền VND và thanh toán theo giá /1M token.",
+                    theme::muted(),
+                    12.0,
                 );
-            };
-            label(&mut child, "Email");
-            let _ = TextEdit::singleline(&mut self.acc_email)
-                .desired_width(inner.width())
-                .hint_text("ban@example.com")
-                .show_ctx(&mut child);
-            if self.auth_register {
-                label(&mut child, "Tên hiển thị");
-                let _ = TextEdit::singleline(&mut self.acc_name)
-                    .desired_width(inner.width())
-                    .hint_text("Tên của bạn")
-                    .show_ctx(&mut child);
-            }
-            label(&mut child, "Mật khẩu");
-            let _ = TextEdit::singleline(&mut self.acc_password)
-                .password(true)
-                .desired_width(inner.width())
-                .hint_text("Ít nhất 6 ký tự")
-                .show_ctx_secret(&mut child);
-            child.add_space(4.0);
-            let busy = acc.busy;
-            let submit_label = if self.auth_register {
-                "Tạo tài khoản"
-            } else {
-                "Đăng nhập"
-            };
-            if icons::btn_full(
-                &mut child,
-                Some(Ic::LockKeyhole),
-                submit_label,
-                Btn::Primary,
-                38.0,
-            ) && !busy
-            {
-                if self.acc_email.trim().is_empty() || self.acc_password.is_empty() {
-                    self.toast_err("Nhập email và mật khẩu");
-                } else if self.auth_register && self.acc_password.len() < 6 {
-                    self.toast_err("Mật khẩu cần ít nhất 6 ký tự");
-                } else if self.auth_register {
-                    crate::account::register_async(
-                        self.account.clone(),
-                        base.clone(),
-                        self.db.root.clone(),
-                        self.acc_email.clone(),
-                        self.acc_password.clone(),
-                        self.acc_name.clone(),
-                        Some(ctx.clone()),
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let w = ((ui.available_width() - 8.0) / 2.0).max(80.0);
+                    if icons::btn_w(
+                        ui,
+                        "Đăng nhập",
+                        if self.auth_register { Btn::Secondary } else { Btn::Primary },
+                        w,
+                        34.0,
+                    ) {
+                        self.auth_register = false;
+                    }
+                    if icons::btn_w(
+                        ui,
+                        "Đăng ký",
+                        if self.auth_register { Btn::Primary } else { Btn::Secondary },
+                        w,
+                        34.0,
+                    ) {
+                        self.auth_register = true;
+                    }
+                });
+                ui.add_space(4.0);
+                let label = |ui: &mut Ui, text: &str| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(text)
+                                .font(theme::font_medium(12.0))
+                                .color(theme::muted()),
+                        )
+                        .wrap(),
                     );
-                } else {
-                    crate::account::login_async(
-                        self.account.clone(),
-                        base.clone(),
-                        self.db.root.clone(),
-                        self.acc_email.clone(),
-                        self.acc_password.clone(),
-                        Some(ctx.clone()),
-                    );
+                };
+                label(ui, "Email");
+                let _ = TextEdit::singleline(&mut self.acc_email)
+                    .desired_width(ui.available_width())
+                    .hint_text("ban@example.com")
+                    .show_ctx(ui);
+                if self.auth_register {
+                    label(ui, "Tên hiển thị");
+                    let _ = TextEdit::singleline(&mut self.acc_name)
+                        .desired_width(ui.available_width())
+                        .hint_text("Tên của bạn")
+                        .show_ctx(ui);
                 }
-            }
-            if busy {
-                child.add(
-                    egui::Label::new(
-                        RichText::new("Đang xử lý...")
-                            .font(theme::font_medium(12.0))
-                            .color(theme::accent()),
-                    )
-                    .wrap(),
-                );
-            }
-            if acc.free_tokens > 0.0 {
-                child.add(
-                    egui::Label::new(
-                        RichText::new(format!(
+                label(ui, "Mật khẩu");
+                let _ = TextEdit::singleline(&mut self.acc_password)
+                    .password(true)
+                    .desired_width(ui.available_width())
+                    .hint_text("Ít nhất 6 ký tự")
+                    .show_ctx_secret(ui);
+                ui.add_space(6.0);
+                let busy = acc.busy;
+                if icons::btn_full(
+                    ui,
+                    Some(Ic::LockKeyhole),
+                    if self.auth_register { "Tạo tài khoản" } else { "Đăng nhập" },
+                    Btn::Primary,
+                    38.0,
+                ) && !busy
+                {
+                    if self.acc_email.trim().is_empty() || self.acc_password.is_empty() {
+                        self.toast_err("Nhập email và mật khẩu");
+                    } else if self.auth_register && self.acc_password.len() < 6 {
+                        self.toast_err("Mật khẩu cần ít nhất 6 ký tự");
+                    } else if self.auth_register {
+                        crate::account::register_async(
+                            self.account.clone(),
+                            base.clone(),
+                            self.db.root.clone(),
+                            self.acc_email.clone(),
+                            self.acc_password.clone(),
+                            self.acc_name.clone(),
+                            Some(ctx.clone()),
+                        );
+                    } else {
+                        crate::account::login_async(
+                            self.account.clone(),
+                            base.clone(),
+                            self.db.root.clone(),
+                            self.acc_email.clone(),
+                            self.acc_password.clone(),
+                            Some(ctx.clone()),
+                        );
+                    }
+                }
+                if acc.busy {
+                    note(ui, "Đang xử lý...", theme::accent(), 12.0);
+                }
+                if acc.free_tokens > 0.0 {
+                    note(
+                        ui,
+                        &format!(
                             "Tặng {:.0}đ vào số dư khi đăng ký · trả phí AI theo giá /1M token",
                             acc.free_tokens
-                        ))
-                        .font(theme::font(12.0))
-                        .color(theme::muted()),
-                    )
-                    .wrap(),
-                );
-            }
-            if !acc.message.is_empty() {
-                child.add(
-                    egui::Label::new(
-                        RichText::new(acc.message.clone())
-                            .font(theme::font_medium(12.0))
-                            .color(theme::ok()),
-                    )
-                    .wrap(),
-                );
-            }
-            if !acc.error.is_empty() {
-                child.add(
-                    egui::Label::new(
-                        RichText::new(acc.error.clone())
-                            .font(theme::font_medium(12.0))
-                            .color(theme::err()),
-                    )
-                    .wrap(),
-                );
-            }
-            child.add_space(2.0);
-            if icons::btn_full(
-                &mut child,
-                None,
-                "Tiếp tục không đăng nhập (dùng AI riêng)",
-                Btn::Secondary,
-                32.0,
-            ) {
-                self.auth_gate = false;
-                self.auth_register = false;
-            }
-            child.add(
-                egui::Label::new(
-                    RichText::new(format!("Máy chủ: {}", base))
-                        .font(theme::font(11.0))
-                        .color(theme::muted()),
-                )
-                .wrap(),
-            );
+                        ),
+                        theme::muted(),
+                        12.0,
+                    );
+                }
+                if !acc.message.is_empty() {
+                    note(ui, &acc.message, theme::ok(), 12.0);
+                }
+                if !acc.error.is_empty() {
+                    note(ui, &acc.error, theme::err(), 12.0);
+                }
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    if icons::btn_small(ui, None, "Đóng", Btn::Secondary) {
+                        close = true;
+                    }
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("Máy chủ: {}", base))
+                                .font(theme::font(11.0))
+                                .color(theme::muted()),
+                        )
+                        .truncate(),
+                    );
+                });
+            });
+        if close
+            || backdrop_clicked
+            || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            self.show_login_modal = false;
         }
     }
+
+    /// Packages / pricing / top-up popup opened from the project dashboard sidebar.
+    pub(super) fn plans_modal(&mut self, ctx: &Context) {
+        if !self.show_plans_modal {
+            return;
+        }
+        let screen = ctx.viewport_rect();
+        let mut backdrop_clicked = false;
+        egui::Area::new(Id::new("qcut_plans_backdrop"))
+            .order(Order::Background)
+            .fixed_pos(screen.min)
+            .interactable(true)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter()
+                    .rect_filled(rect, 0.0, Color32::from_black_alpha(140));
+                if resp.clicked() {
+                    backdrop_clicked = true;
+                }
+            });
+        let win_w = 620.0_f32.min((screen.width() - 48.0).max(360.0));
+        let win_h = 640.0_f32.min((screen.height() - 48.0).max(320.0));
+        let mut close = false;
+        egui::Window::new("QCut AI · Gói & Token")
+            .id(Id::new("qcut_plans_modal"))
+            .collapsible(false)
+            .resizable(false)
+            .title_bar(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .fixed_size([win_w, win_h])
+            .frame(
+                Frame::new()
+                    .fill(theme::panel())
+                    .stroke(Stroke::new(1.0, theme::line()))
+                    .corner_radius(CornerRadius::same(14))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 12],
+                        blur: 32,
+                        spread: 0,
+                        color: theme::shadow(),
+                    })
+                    .inner_margin(Margin::same(0)),
+            )
+            .show(ctx, |ui| {
+                let avail = ui.available_size();
+                ui.set_width(avail.x);
+                let (header, _) = ui.allocate_exact_size(Vec2::new(avail.x, 52.0), Sense::hover());
+                ui.painter().rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(header.left(), header.bottom() - 1.0),
+                        header.right_bottom(),
+                    ),
+                    0,
+                    theme::line(),
+                );
+                {
+                    let inner = header.shrink2(Vec2::new(20.0, 0.0));
+                    let mut hui = ui.new_child(
+                        UiBuilder::new()
+                            .max_rect(inner)
+                            .layout(Layout::left_to_right(Align::Center)),
+                    );
+                    hui.spacing_mut().item_spacing.x = 8.0;
+                    let icon_center = hui.cursor().min + Vec2::new(10.0, 10.0);
+                    paint_icon_center(&mut hui, Ic::Sparkles, icon_center, 18.0, theme::accent(), 1.9);
+                    hui.label(
+                        RichText::new("QCut AI · Gói & Token")
+                            .font(theme::font_semibold(16.0))
+                            .color(theme::text()),
+                    );
+                    hui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icons::icon_btn(ui, Ic::X, 16.0, false, true, "Đóng") {
+                            close = true;
+                        }
+                    });
+                }
+                let body_h = (avail.y - 52.0).max(100.0);
+                let (body_rect, _) = ui.allocate_exact_size(Vec2::new(avail.x, body_h), Sense::hover());
+                let mut body = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(body_rect)
+                        .layout(Layout::top_down(Align::Min)),
+                );
+                ScrollArea::vertical()
+                    .id_salt("plans_modal_scroll")
+                    .auto_shrink([false, false])
+                    .show(&mut body, |ui| {
+                        Frame::new()
+                            .inner_margin(Margin {
+                                left: 20,
+                                right: 12,
+                                top: 16,
+                                bottom: 20,
+                            })
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                                self.settings_account_ui(ui, ctx);
+                            });
+                    });
+            });
+        if close
+            || backdrop_clicked
+            || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            self.show_plans_modal = false;
+        }
+    }
+}
+
+/// Bottom-left account chip in the project dashboard sidebar. Clicking it opens
+/// the login popup (when signed out) or the account settings tab (when signed in).
+fn dashboard_account_button(ui: &mut Ui, acc: &crate::account::AccountState) -> bool {
+    let w = ui.available_width().max(80.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 48.0), Sense::click());
+    let hovered = resp.hovered();
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(10),
+        if hovered { theme::panel3() } else { theme::panel2() },
+        Stroke::new(1.0, theme::line()),
+        StrokeKind::Inside,
+    );
+    let c = Pos2::new(rect.left() + 24.0, rect.center().y);
+    ui.painter().circle_filled(c, 15.0, theme::accent_soft());
+    paint_icon_center(ui, Ic::BadgeInfo, c, 16.0, theme::accent(), 1.8);
+    let text_x = rect.left() + 46.0;
+    let max_w = (rect.width() - 54.0).max(40.0);
+    if acc.logged_in {
+        let name = if acc.name.trim().is_empty() {
+            acc.email.clone()
+        } else {
+            acc.name.clone()
+        };
+        let title = elide_for_width(ui, &name, &theme::font_semibold(12.5), max_w);
+        let sub = elide_for_width(
+            ui,
+            &format!("Số dư: {:.0}đ · {:.0}%", acc.tokens, acc.usage_percent),
+            &theme::font(11.0),
+            max_w,
+        );
+        ui.painter().text(
+            Pos2::new(text_x, rect.center().y - 8.0),
+            Align2::LEFT_CENTER,
+            title,
+            theme::font_semibold(12.5),
+            theme::text(),
+        );
+        ui.painter().text(
+            Pos2::new(text_x, rect.center().y + 9.0),
+            Align2::LEFT_CENTER,
+            sub,
+            theme::font(11.0),
+            theme::muted(),
+        );
+    } else {
+        let title = elide_for_width(ui, "Đăng nhập / Đăng ký", &theme::font_semibold(12.5), max_w);
+        let sub = elide_for_width(ui, "QCut AI · Ví VND", &theme::font(11.0), max_w);
+        ui.painter().text(
+            Pos2::new(text_x, rect.center().y - 8.0),
+            Align2::LEFT_CENTER,
+            title,
+            theme::font_semibold(12.5),
+            theme::text(),
+        );
+        ui.painter().text(
+            Pos2::new(text_x, rect.center().y + 9.0),
+            Align2::LEFT_CENTER,
+            sub,
+            theme::font(11.0),
+            theme::muted(),
+        );
+    }
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp.clicked()
 }
 
 // Keep RightTab/TlSel referenced from this module so future edits can reuse them.

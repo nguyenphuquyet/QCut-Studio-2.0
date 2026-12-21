@@ -315,9 +315,9 @@ pub struct App {
     acc_name: String,
     acc_package_id: String,
     acc_provider: String,
-    /// Full-screen login/register gate shown before the main dashboard.
-    auth_gate: bool,
-    auth_checking: bool,
+    /// Login/register popup (opened from the bottom-left account button on the dashboard).
+    show_login_modal: bool,
+    show_plans_modal: bool,
     auth_register: bool,
 }
 
@@ -879,7 +879,6 @@ impl App {
         let account_state = Arc::new(Mutex::new(crate::account::AccountState::default()));
         let saved_account_email = crate::account::saved_email();
         let saved_account_token = crate::account::token();
-        let auth_checking = saved_account_token.is_some();
         let mut app = Self {
             db,
             settings,
@@ -975,8 +974,8 @@ impl App {
             acc_name: String::new(),
             acc_package_id: String::new(),
             acc_provider: String::new(),
-            auth_gate: true,
-            auth_checking,
+            show_login_modal: false,
+            show_plans_modal: false,
             auth_register: false,
         };
         app.refresh_projects();
@@ -1552,20 +1551,14 @@ impl App {
     }
 
     fn poll(&mut self, ctx: &Context) {
-        {
+        if self.show_login_modal {
             let acc = self
                 .account
                 .lock()
                 .map(|s| s.clone())
                 .unwrap_or_default();
-            if self.auth_checking && !acc.busy && acc.loaded {
-                self.auth_checking = false;
-                if acc.logged_in {
-                    self.auth_gate = false;
-                }
-            }
-            if self.auth_gate && acc.logged_in {
-                self.auth_gate = false;
+            if acc.logged_in {
+                self.show_login_modal = false;
             }
         }
         // Audio preview first: while a new audio window is priming (FFmpeg
@@ -3276,7 +3269,7 @@ impl App {
                         12.0,
                     );
                     if action_button(ui, "Đăng nhập / Đăng ký QCut AI") {
-                        self.open_settings(Some(SettingsTab::Account));
+                        self.show_login_modal = true;
                     }
                 }
             } else {
@@ -4209,12 +4202,6 @@ impl eframe::App for App {
             }
         }
         self.poll(&ctx);
-        if self.auth_gate {
-            self.auth_gate_screen(ui, &ctx);
-            self.show_toast(&ctx);
-            ui_shell::window_chrome(&ctx);
-            return;
-        }
         if self.project.is_some() {
             let mut p = self.project.take().unwrap();
             self.studio_shell(ui, &ctx, &mut p);
@@ -4241,6 +4228,8 @@ impl eframe::App for App {
             self.settings_window(&ctx);
             self.post_frame();
         }
+        self.login_modal(&ctx);
+        self.plans_modal(&ctx);
         self.update_modal(&ctx);
         self.show_toast(&ctx);
         ui_shell::window_chrome(&ctx);

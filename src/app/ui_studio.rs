@@ -1417,7 +1417,7 @@ impl App {
             theme::line(),
         );
         let banner = self.progress_banner();
-        let footer_h = if banner.is_some() { 104.0_f32 } else { 64.0_f32 };
+        let footer_h = if banner.is_some() { 116.0_f32 } else { 68.0_f32 };
         let content = Rect::from_min_max(
             Pos2::new(rect.left() + 20.0, rect.top() + 12.0),
             // The solid scroll bar reserves its own width inside the ScrollArea
@@ -1519,6 +1519,7 @@ impl App {
             let mut f = region_ui(&mut region, footer_rect, "left_footer", Layout::top_down(Align::Min));
             f.set_width(footer_rect.width());
             f.set_max_width(footer_rect.width());
+            f.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
             if let Some((frac, label)) = &banner {
                 f.add(
                     egui::Label::new(
@@ -1528,13 +1529,22 @@ impl App {
                     )
                     .truncate(),
                 );
-                f.add_space(3.0);
-                f.add(
-                    egui::ProgressBar::new(frac.clamp(0.0, 1.0))
-                        .desired_width(f.available_width())
-                        .fill(theme::accent()),
+                let (bar_rect, _) = f.allocate_exact_size(
+                    Vec2::new(f.available_width(), 8.0),
+                    Sense::hover(),
                 );
-                f.add_space(6.0);
+                f.painter()
+                    .rect_filled(bar_rect, CornerRadius::same(4), theme::panel3());
+                let fw = bar_rect.width() * frac.clamp(0.0, 1.0);
+                if fw > 0.5 {
+                    let fill = Rect::from_min_size(
+                        bar_rect.min,
+                        Vec2::new(fw.max(6.0).min(bar_rect.width()), bar_rect.height()),
+                    );
+                    f.painter()
+                        .rect_filled(fill, CornerRadius::same(4), theme::accent());
+                }
+                f.add_space(2.0);
             }
             let (primary_ic, primary_label) = match self.tab {
                 Tab::Translation => (Ic::Languages, "Dịch toàn bộ (AI)".to_string()),
@@ -3378,7 +3388,6 @@ impl App {
         );
         let bar_h = 46.0_f32.min(rect.height());
         let bar_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), bar_h));
-        let progress = self.progress_banner();
         painter.rect_filled(
             Rect::from_min_max(
                 Pos2::new(bar_rect.left(), bar_rect.bottom() - 1.0),
@@ -3387,22 +3396,6 @@ impl App {
             0,
             theme::line(),
         );
-        // Running job / auto pipeline progress bar along the timeline header.
-        if let Some((frac, _)) = &progress {
-            let track = Rect::from_min_max(
-                Pos2::new(bar_rect.left(), bar_rect.bottom() - 4.0),
-                Pos2::new(bar_rect.right(), bar_rect.bottom() - 1.0),
-            );
-            painter.rect_filled(track, 0, theme::panel3());
-            let fw = track.width() * frac.clamp(0.0, 1.0);
-            if fw > 0.5 {
-                painter.rect_filled(
-                    Rect::from_min_max(track.min, Pos2::new(track.left() + fw, track.bottom())),
-                    0,
-                    theme::accent(),
-                );
-            }
-        }
         let dur = p.media.as_ref().map(|m| m.duration).unwrap_or(0.0).max(0.0);
         let total_dur = if dur > 0.0 { dur } else { 30.0 };
 
@@ -3413,10 +3406,7 @@ impl App {
             .layout_no_wrap("Timeline".to_owned(), title_font.clone(), theme::text())
             .size()
             .x;
-        let count_txt = match &progress {
-            Some((frac, _)) => format!("{} câu · {:.0}%", p.segments.len(), *frac * 100.0),
-            None => format!("{} câu", p.segments.len()),
-        };
+        let count_txt = format!("{} câu", p.segments.len());
         let count_w = painter
             .layout_no_wrap(count_txt.clone(), count_font.clone(), theme::muted())
             .size()
