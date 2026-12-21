@@ -3245,7 +3245,7 @@ impl App {
                     note(
                         ui,
                         &format!(
-                            "Đã đăng nhập: {} · Token còn: {:.0}đ · Đã dùng: {:.1}%",
+                            "Đã đăng nhập: {} · Số dư: {:.0}đ · Đã dùng: {:.1}%",
                             acc.email, acc.tokens, acc.usage_percent
                         ),
                         theme::muted(),
@@ -3259,13 +3259,13 @@ impl App {
                     note(
                         ui,
                         &format!(
-                            "Giá token: {:.0}đ/1M đầu vào · {:.0}đ/1M đầu ra",
+                            "Bảng giá: {:.0}đ/1M token vào · {:.0}đ/1M token ra",
                             acc.pricing_input, acc.pricing_output
                         ),
                         theme::muted(),
                         12.0,
                     );
-                    if soft_button(ui, "Nạp token / Tài khoản QCut AI...") {
+                    if soft_button(ui, "Nạp tiền / Tài khoản QCut AI...") {
                         self.open_settings(Some(SettingsTab::Account));
                     }
                 } else {

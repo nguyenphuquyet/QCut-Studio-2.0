@@ -3426,7 +3426,7 @@ impl App {
                 settings_note(
                     ui,
                     &format!(
-                        "Token còn lại: {:.0}đ · Đã dùng: {:.1}% tổng token · Đã chi: {:.2}đ (1 token = 1 VND)",
+                        "Số dư: {:.0}đ · Đã dùng: {:.1}% hạn mức · Chi phí luỹ kế: {:.2}đ",
                         acc.tokens, used, acc.tokens_spent
                     ),
                 );
@@ -3440,7 +3440,7 @@ impl App {
                 settings_note(
                     ui,
                     &format!(
-                        "Tổng token upstream đã dùng: {} vào / {} ra · Giá: {:.0}đ/1M vào · {:.0}đ/1M ra · Token tặng đăng ký: {:.0}đ",
+                        "Token AI đã dùng: {} vào / {} ra · Bảng giá: {:.0}đ/1M vào · {:.0}đ/1M ra · Tặng đăng ký: {:.0}đ",
                         acc.total_input_tokens.round() as i64,
                         acc.total_output_tokens.round() as i64,
                         acc.pricing_input,
@@ -3492,7 +3492,7 @@ impl App {
                 settings_note(
                     ui,
                     &format!(
-                        "Máy chủ QCut AI: {}. Đăng ký tài khoản để nhận {:.0}đ token miễn phí và dùng model AI của nền tảng (proxy trừ token theo VND).",
+                        "Máy chủ QCut AI: {}. Đăng ký để nhận {:.0}đ vào số dư và dùng model AI nền tảng (trừ theo bảng giá /1M token).",
                         base, acc.free_tokens
                     ),
                 );
@@ -3569,11 +3569,11 @@ impl App {
                 let total = tokens + bonus;
                 let label = if bonus > 0.0 {
                     format!(
-                        "{} — {:.0} + {:.0} token — {:.0}đ",
-                        name, tokens, bonus, price
+                        "{} — nạp {:.0}đ → nhận {:.0}đ",
+                        name, price, total
                     )
                 } else {
-                    format!("{} — {:.0} token — {:.0}đ", name, total, price)
+                    format!("{} — nạp {:.0}đ → nhận {:.0}đ", name, price, total)
                 };
                 Some((id, label))
             })
@@ -3605,9 +3605,9 @@ impl App {
                 .unwrap_or_default();
         }
 
-        card(ui, "Nạp token / Mua token", |ui| {
+        card(ui, "Nạp tiền vào số dư (VND)", |ui| {
             if package_opts.is_empty() {
-                settings_note(ui, "Chưa tải được gói token từ máy chủ.");
+                settings_note(ui, "Chưa tải được gói nạp từ máy chủ.");
                 if icons::btn_small(ui, Some(Ic::RefreshCw), "Tải gói token", Btn::Secondary) {
                     crate::account::load_packages(
                         self.account.clone(),
@@ -3639,9 +3639,9 @@ impl App {
                     ui,
                     Some(Ic::BadgeInfo),
                     if acc.logged_in {
-                        "Tạo thanh toán mua token"
+                        "Tạo thanh toán nạp tiền"
                     } else {
-                        "Đăng nhập để mua token"
+                        "Đăng nhập để nạp tiền"
                     },
                     Btn::Primary,
                     34.0,
@@ -3731,7 +3731,7 @@ impl App {
         ui.add_space(8.0);
         settings_note(
             ui,
-            "Token là credit dùng cho model AI của nền tảng (proxy sang API AI bên thứ ba). Giá token đầu vào/đầu ra, gói nạp và kết nối AI được quản trị viên cấu hình trên web tại /admin/platform.",
+            "Số dư bằng VND dùng để trả phí model AI nền tảng theo cách các nền tảng lớn: giá niêm yết VND/1M token vào và ra, mỗi request trừ đúng input_tokens/1M × giá vào + output_tokens/1M × giá ra. Quản trị viên cấu hình giá, gói nạp và kết nối AI trên web tại /admin/platform.",
         );
     }
 

@@ -571,17 +571,22 @@ export function publicUser(user: PlatformUser): PublicUser {
   const remaining = Math.max(0, user.tokens);
   const total = spent + remaining;
   const usagePercent = total > 0 ? (spent / total) * 100 : 0;
+  const round2 = (n: number) => Math.round(n * 100) / 100;
   return {
     id: user.id,
     email: user.email,
     name: user.name,
-    tokens: Math.round(remaining * 100) / 100,
-    usagePercent: Math.round(usagePercent * 100) / 100,
-    remainingPercent: Math.round((100 - usagePercent) * 100) / 100,
+    // Wallet balance in VND (1 token credit = 1 VND, priced per 1M AI tokens).
+    tokens: round2(remaining),
+    balanceVnd: round2(remaining),
+    usagePercent: round2(usagePercent),
+    remainingPercent: round2(100 - usagePercent),
     totalInputTokens: user.totalInputTokens,
     totalOutputTokens: user.totalOutputTokens,
-    tokensSpent: Math.round(spent * 100) / 100,
-    tokensPurchased: Math.round(user.tokensPurchased * 100) / 100,
+    tokensSpent: round2(spent),
+    tokensSpentVnd: round2(spent),
+    tokensPurchased: round2(user.tokensPurchased),
+    tokensPurchasedVnd: round2(user.tokensPurchased),
     createdAt: user.createdAt,
   };
 }

@@ -208,13 +208,25 @@ fn apply_user(state: &mut AccountState, user: &Value) {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    state.tokens = f64_field(user, "tokens");
+    state.tokens = user
+        .get("balanceVnd")
+        .and_then(Value::as_f64)
+        .or_else(|| user.get("tokens").and_then(Value::as_f64))
+        .unwrap_or(0.0);
     state.usage_percent = f64_field(user, "usagePercent");
     state.remaining_percent = f64_field(user, "remainingPercent");
     state.total_input_tokens = f64_field(user, "totalInputTokens");
     state.total_output_tokens = f64_field(user, "totalOutputTokens");
-    state.tokens_spent = f64_field(user, "tokensSpent");
-    state.tokens_purchased = f64_field(user, "tokensPurchased");
+    state.tokens_spent = user
+        .get("tokensSpentVnd")
+        .and_then(Value::as_f64)
+        .or_else(|| user.get("tokensSpent").and_then(Value::as_f64))
+        .unwrap_or(0.0);
+    state.tokens_purchased = user
+        .get("tokensPurchasedVnd")
+        .and_then(Value::as_f64)
+        .or_else(|| user.get("tokensPurchased").and_then(Value::as_f64))
+        .unwrap_or(0.0);
 }
 
 fn apply_me(state: &mut AccountState, data: &Value) {

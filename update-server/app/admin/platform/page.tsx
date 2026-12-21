@@ -354,13 +354,13 @@ export default function AdminPlatformPage() {
           items={[
             {
               key: 'pricing',
-              label: 'Giá token & gói nạp',
+              label: 'Bảng giá & nạp tiền',
               children: (
                 <VSpace>
                   <Alert
                     type="info"
                     showIcon
-                    message="Giá token tính bằng VND trên 1.000.000 token AI (1M token): 1 token credit = 1 VND. Ví dụ đầu vào 10.000đ/1M, đầu ra 30.000đ/1M."
+                    message="Cách tính giống các nền tảng AI lớn: giá niêm yết theo VND / 1.000.000 token (1M). Mỗi request trừ vào số dư VND = input_tokens / 1M × giá input + output_tokens / 1M × giá output."
                   />
                   <Card title="Giá token (VND / 1.000.000 token upstream)">
                     <Row gutter={16}>
@@ -387,7 +387,7 @@ export default function AdminPlatformPage() {
                         />
                       </Col>
                       <Col span={8}>
-                        <Text>Token tặng khi đăng ký (VND)</Text>
+                        <Text>Số dư tặng khi đăng ký (VND)</Text>
                         <InputNumber
                           style={{ width: '100%' }}
                           min={0}
@@ -400,7 +400,7 @@ export default function AdminPlatformPage() {
                     </Row>
                   </Card>
                   <Card
-                    title="Gói token bán cho người dùng"
+                    title="Gói nạp số dư (VND)"
                     extra={
                       <Button icon={<PlusOutlined />} onClick={addPackage}>
                         Thêm gói
@@ -411,7 +411,7 @@ export default function AdminPlatformPage() {
                       <Alert
                         type="info"
                         showIcon
-                        message="Gói nạp: giá bán tính bằng VND, số token cộng vào ví (1 token = 1 VND) + token tặng thêm."
+                        message="Gói nạp giống ví điện tử: khách trả VND, số dư VND được cộng = số tiền nạp + tiền tặng thêm. Số dư dùng để trả tiền token theo bảng giá /1M."
                       />
                       {config.packages.map((pkg, index) => (
                         <Card key={`${pkg.id}-${index}`} size="small">
@@ -431,7 +431,7 @@ export default function AdminPlatformPage() {
                               />
                             </Col>
                             <Col span={4}>
-                              <Text>Token nhận (VND)</Text>
+                              <Text>Số dư cộng (VND)</Text>
                               <InputNumber
                                 style={{ width: '100%' }}
                                 min={0}
@@ -440,7 +440,7 @@ export default function AdminPlatformPage() {
                               />
                             </Col>
                             <Col span={4}>
-                              <Text>Token tặng thêm</Text>
+                              <Text>Tặng thêm (VND)</Text>
                               <InputNumber
                                 style={{ width: '100%' }}
                                 min={0}
@@ -576,7 +576,7 @@ export default function AdminPlatformPage() {
               label: 'Người dùng & giao dịch',
               children: (
                 <VSpace>
-                  <Card title="Cộng / trừ token thủ công">
+                  <Card title="Cộng / trừ số dư VND thủ công">
                     <Space wrap>
                       <Input
                         placeholder="User ID"
@@ -603,21 +603,29 @@ export default function AdminPlatformPage() {
                         { title: 'Email', dataIndex: 'email' },
                         { title: 'Tên', dataIndex: 'name' },
                         {
-                          title: 'Token còn',
+                          title: 'Số dư (VND)',
                           dataIndex: 'tokens',
-                          render: (v: number) => Number(v).toLocaleString('vi-VN'),
+                          render: (v: number) => `${Number(v).toLocaleString('vi-VN')}đ`,
                         },
                         {
                           title: 'Đã dùng %',
                           dataIndex: 'usagePercent',
                           render: (v: number) => `${Number(v).toFixed(1)}%`,
                         },
-                        { title: 'Input tokens', dataIndex: 'totalInputTokens' },
-                        { title: 'Output tokens', dataIndex: 'totalOutputTokens' },
                         {
-                          title: 'Đã mua',
-                          dataIndex: 'tokensPurchased',
+                          title: 'Token vào',
+                          dataIndex: 'totalInputTokens',
                           render: (v: number) => Number(v).toLocaleString('vi-VN'),
+                        },
+                        {
+                          title: 'Token ra',
+                          dataIndex: 'totalOutputTokens',
+                          render: (v: number) => Number(v).toLocaleString('vi-VN'),
+                        },
+                        {
+                          title: 'Đã nạp (VND)',
+                          dataIndex: 'tokensPurchased',
+                          render: (v: number) => `${Number(v).toLocaleString('vi-VN')}đ`,
                         },
                       ]}
                     />

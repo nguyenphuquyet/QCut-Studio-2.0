@@ -2472,7 +2472,7 @@ impl super::App {
         );
         child.add(
             egui::Label::new(
-                RichText::new("Đăng nhập để sử dụng QCut AI và đồng bộ token")
+                RichText::new("Đăng nhập để sử dụng QCut AI và số dư VND")
                     .font(theme::font(12.5))
                     .color(theme::muted()),
             )
@@ -2600,7 +2600,7 @@ impl super::App {
                 child.add(
                     egui::Label::new(
                         RichText::new(format!(
-                            "Tặng {:.0}đ token miễn phí khi đăng ký · 1 token = 1 VND",
+                            "Tặng {:.0}đ vào số dư khi đăng ký · trả phí AI theo giá /1M token",
                             acc.free_tokens
                         ))
                         .font(theme::font(12.0))
