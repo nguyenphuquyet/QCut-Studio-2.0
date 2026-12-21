@@ -180,6 +180,9 @@ impl Db {
                 p.ocr.sample_fps = OcrSettings::default().sample_fps;
             }
         }
+        if p.translation_reasoning_level.trim().is_empty() {
+            p.translation_reasoning_level = "medium".into();
+        }
         Ok(p)
     }
 
@@ -608,6 +611,12 @@ impl Db {
             obj.remove("hasApiKey");
         }
         let mut settings: Settings = serde_json::from_value(value).unwrap_or_default();
+        // One-time migration: enable reasoning levels so new default "medium"
+        // applies to existing installs; afterwards the user can turn it off.
+        if !settings.reasoning_medium_default_migrated {
+            settings.reasoning_medium_default_migrated = true;
+            settings.reasoning_levels_enabled = true;
+        }
         // Migrate the previous small default context window (8k in / 4k out)
         // to the new defaults (500k in / 128k out).
         if (settings.translation_input_tokens - 8192.0).abs() < 0.5 {

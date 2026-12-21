@@ -448,7 +448,7 @@ impl Default for Project {
             translation_prompt_preset: "school".into(),
             translation_custom_prompt: String::new(),
             translation_context_notes: String::new(),
-            translation_reasoning_level: String::new(),
+            translation_reasoning_level: "medium".into(),
         }
     }
 }
@@ -1345,6 +1345,9 @@ pub struct Settings {
     pub use_platform_ai: bool,
     pub translation_auto_compress: bool,
     pub reasoning_levels_enabled: bool,
+    /// One-time marker used to migrate old settings to default reasoning "medium".
+    #[serde(default)]
+    pub reasoning_medium_default_migrated: bool,
     pub reasoning_levels: Vec<ReasoningLevel>,
     pub whisper_model: String,
     pub whisper_device: String,
@@ -1372,7 +1375,8 @@ impl Default for Settings {
             translation_output_tokens: 128_000.0,
             use_platform_ai: false,
             translation_auto_compress: true,
-            reasoning_levels_enabled: false,
+            reasoning_levels_enabled: true,
+            reasoning_medium_default_migrated: false,
             reasoning_levels: default_reasoning_levels(),
             whisper_model: String::new(),
             whisper_device: "cpu".into(),
