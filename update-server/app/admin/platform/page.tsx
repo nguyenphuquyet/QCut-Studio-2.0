@@ -59,13 +59,20 @@ interface PaymentConfig {
   returnUrl: string;
 }
 
+interface AiModel {
+  id: string;
+  name: string;
+  model: string;
+  enabled: boolean;
+}
+
 interface AiProvider {
   id: string;
   name: string;
   baseUrl: string;
   apiKey: string;
-  model: string;
   enabled: boolean;
+  models: AiModel[];
 }
 
 interface PlatformConfig {
@@ -201,17 +208,25 @@ export default function AdminPlatformPage() {
     setConfig((prev) => {
       if (!prev) return prev;
       const id = `ai-${Date.now().toString(36)}`;
+      const list = prev.aiProviders ?? [];
       return {
         ...prev,
         aiProviders: [
-          ...(prev.aiProviders ?? []),
+          ...list,
           {
             id,
-            name: `Nhà cung cấp ${(prev.aiProviders?.length ?? 0) + 1}`,
+            name: `Nhà cung cấp ${list.length + 1}`,
             baseUrl: '',
             apiKey: '',
-            model: '',
             enabled: true,
+            models: [
+              {
+                id: `model-${Date.now().toString(36)}`,
+                name: 'Model 1',
+                model: '',
+                enabled: true,
+              },
+            ],
           },
         ],
       };
@@ -244,6 +259,72 @@ export default function AdminPlatformPage() {
       const [item] = list.splice(index, 1);
       list.splice(target, 0, item);
       return { ...prev, aiProviders: list };
+    });
+  }
+
+  function addAiModel(providerIndex: number) {
+    setConfig((prev) => {
+      if (!prev) return prev;
+      const aiProviders = (prev.aiProviders ?? []).map((p, i) => {
+        if (i !== providerIndex) return p;
+        const models = p.models ?? [];
+        return {
+          ...p,
+          models: [
+            ...models,
+            {
+              id: `model-${Date.now().toString(36)}`,
+              name: `Model ${models.length + 1}`,
+              model: '',
+              enabled: true,
+            },
+          ],
+        };
+      });
+      return { ...prev, aiProviders };
+    });
+  }
+
+  function updateAiModel(providerIndex: number, modelIndex: number, patch: Partial<AiModel>) {
+    setConfig((prev) => {
+      if (!prev) return prev;
+      const aiProviders = (prev.aiProviders ?? []).map((p, i) => {
+        if (i !== providerIndex) return p;
+        return {
+          ...p,
+          models: (p.models ?? []).map((m, mi) =>
+            mi === modelIndex ? { ...m, ...patch } : m
+          ),
+        };
+      });
+      return { ...prev, aiProviders };
+    });
+  }
+
+  function removeAiModel(providerIndex: number, modelIndex: number) {
+    setConfig((prev) => {
+      if (!prev) return prev;
+      const aiProviders = (prev.aiProviders ?? []).map((p, i) => {
+        if (i !== providerIndex) return p;
+        return { ...p, models: (p.models ?? []).filter((_, mi) => mi !== modelIndex) };
+      });
+      return { ...prev, aiProviders };
+    });
+  }
+
+  function moveAiModel(providerIndex: number, modelIndex: number, delta: number) {
+    setConfig((prev) => {
+      if (!prev) return prev;
+      const aiProviders = (prev.aiProviders ?? []).map((p, i) => {
+        if (i !== providerIndex) return p;
+        const models = [...(p.models ?? [])];
+        const target = modelIndex + delta;
+        if (target < 0 || target >= models.length) return p;
+        const [item] = models.splice(modelIndex, 1);
+        models.splice(target, 0, item);
+        return { ...p, models };
+      });
+      return { ...prev, aiProviders };
     });
   }
 
@@ -550,7 +631,7 @@ export default function AdminPlatformPage() {
                     title={`Nhà cung cấp / model AI (${(config.aiProviders ?? []).length})`}
                     extra={
                       <Button icon={<PlusOutlined />} onClick={addAiProvider}>
-                        Thêm nhà cung cấp / model
+                        Thêm nhà cung cấp
                       </Button>
                     }
                   >
@@ -558,7 +639,7 @@ export default function AdminPlatformPage() {
                       <Alert
                         type="warning"
                         showIcon
-                        message="Chưa có nhà cung cấp AI nào. Bấm Thêm nhà cung cấp / model để cấu hình."
+                        message="Chưa có nhà cung cấp AI nào. Bấm Thêm nhà cung cấp để cấu hình."
                       />
                     ) : (
                       <VSpace>
@@ -566,7 +647,7 @@ export default function AdminPlatformPage() {
                           <Card
                             key={`${provider.id}-${index}`}
                             size="small"
-                            title={`#${index + 1} · ${provider.name || provider.model || 'Chưa đặt tên'}`}
+                            title={`#${index + 1} · ${provider.name || 'Chưa đặt tên'} (${(provider.models ?? []).length} model)`}
                             extra={
                               <Space>
                                 <Text>Bật</Text>
@@ -598,8 +679,8 @@ export default function AdminPlatformPage() {
                             }
                           >
                             <Row gutter={12}>
-                              <Col span={8}>
-                                <Text>Tên hiển thị</Text>
+                              <Col span={6}>
+                                <Text>Tên nhà cung cấp</Text>
                                 <Input
                                   value={provider.name}
                                   placeholder="DeepSeek / OpenAI / Claude..."
@@ -608,7 +689,7 @@ export default function AdminPlatformPage() {
                                   }
                                 />
                               </Col>
-                              <Col span={10}>
+                              <Col span={9}>
                                 <Text>Base URL (OpenAI-compatible, vd https://api.deepseek.com/v1)</Text>
                                 <Input
                                   value={provider.baseUrl}
@@ -618,18 +699,8 @@ export default function AdminPlatformPage() {
                                   }
                                 />
                               </Col>
-                              <Col span={6}>
-                                <Text>Model</Text>
-                                <Input
-                                  value={provider.model}
-                                  placeholder="deepseek-chat"
-                                  onChange={(e) =>
-                                    updateAiProvider(index, { model: e.target.value })
-                                  }
-                                />
-                              </Col>
-                              <Col span={24} style={{ marginTop: 8 }}>
-                                <Text>API Key (mã hóa khi lưu)</Text>
+                              <Col span={9}>
+                                <Text>API Key dùng chung cho các model (mã hóa khi lưu)</Text>
                                 <Input.Password
                                   value={provider.apiKey}
                                   placeholder="sk-..."
@@ -639,6 +710,98 @@ export default function AdminPlatformPage() {
                                 />
                               </Col>
                             </Row>
+                            <div
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                margin: '14px 0 8px',
+                              }}
+                            >
+                              <Text strong>
+                                Danh sách model của nhà cung cấp này (ưu tiên từ trên xuống)
+                              </Text>
+                              <Button
+                                size="small"
+                                icon={<PlusOutlined />}
+                                onClick={() => addAiModel(index)}
+                              >
+                                Thêm model
+                              </Button>
+                            </div>
+                            <VSpace>
+                              {(provider.models ?? []).map((modelCfg, modelIndex) => (
+                                <Card
+                                  key={`${modelCfg.id}-${modelIndex}`}
+                                  size="small"
+                                  style={{ background: '#f8fafc' }}
+                                >
+                                  <Row gutter={10} align="middle">
+                                    <Col span={6}>
+                                      <Text>Tên model</Text>
+                                      <Input
+                                        value={modelCfg.name}
+                                        placeholder="DeepSeek Chat"
+                                        onChange={(e) =>
+                                          updateAiModel(index, modelIndex, {
+                                            name: e.target.value,
+                                          })
+                                        }
+                                      />
+                                    </Col>
+                                    <Col span={8}>
+                                      <Text>Model ID gửi lên API</Text>
+                                      <Input
+                                        value={modelCfg.model}
+                                        placeholder="deepseek-chat"
+                                        onChange={(e) =>
+                                          updateAiModel(index, modelIndex, {
+                                            model: e.target.value,
+                                          })
+                                        }
+                                      />
+                                    </Col>
+                                    <Col span={4}>
+                                      <Text>Bật</Text>
+                                      <div>
+                                        <Switch
+                                          checked={modelCfg.enabled}
+                                          onChange={(checked) =>
+                                            updateAiModel(index, modelIndex, {
+                                              enabled: checked,
+                                            })
+                                          }
+                                        />
+                                      </div>
+                                    </Col>
+                                    <Col span={6}>
+                                      <Space>
+                                        <Button
+                                          size="small"
+                                          icon={<ArrowUpOutlined />}
+                                          disabled={modelIndex === 0}
+                                          onClick={() => moveAiModel(index, modelIndex, -1)}
+                                        />
+                                        <Button
+                                          size="small"
+                                          icon={<ArrowDownOutlined />}
+                                          disabled={
+                                            modelIndex === (provider.models ?? []).length - 1
+                                          }
+                                          onClick={() => moveAiModel(index, modelIndex, 1)}
+                                        />
+                                        <Button
+                                          size="small"
+                                          danger
+                                          icon={<DeleteOutlined />}
+                                          onClick={() => removeAiModel(index, modelIndex)}
+                                        />
+                                      </Space>
+                                    </Col>
+                                  </Row>
+                                </Card>
+                              ))}
+                            </VSpace>
                           </Card>
                         ))}
                       </VSpace>
@@ -647,7 +810,7 @@ export default function AdminPlatformPage() {
                   <Alert
                     type="info"
                     showIcon
-                    message="App gọi /api/ai/chat/completions bằng token đăng nhập; server thử lần lượt các provider đang bật ở trên cho tới khi thành công rồi trừ chi phí theo input/output tokens với giá VND/1M ở tab Bảng giá."
+                    message="Mỗi nhà cung cấp có thể gán nhiều model. Server thử lần lượt model trong từng nhà cung cấp (theo thứ tự ưu tiên), nếu model lỗi/hết quota/rate limit sẽ tự chuyển model kế tiếp rồi mới sang nhà cung cấp tiếp theo; chỉ trừ chi phí khi thành công theo giá VND/1M ở tab Bảng giá."
                   />
                 </VSpace>
               ),

@@ -37,13 +37,21 @@ export interface TokenPackage {
   priceVnd: number;
 }
 
+export interface AiModelConfig {
+  id: string;
+  name: string;
+  model: string;
+  enabled: boolean;
+}
+
 export interface AiProviderConfig {
   id: string;
   name: string;
   baseUrl: string;
   apiKey: string;
-  model: string;
   enabled: boolean;
+  /** Ordered model fallback list inside this provider. */
+  models: AiModelConfig[];
 }
 
 export interface PaymentProviderConfig {
@@ -232,27 +240,63 @@ function normalizeConfig(raw: unknown): PlatformConfig {
       if (!item || typeof item !== 'object') return null;
       const x = item as Record<string, unknown>;
       const baseUrl = str(x.baseUrl).trim();
-      const model = str(x.model).trim();
-      if (!baseUrl && !model && !str(x.apiKey) && !str(x.name)) return null;
+      const modelsRaw = Array.isArray(x.models) ? x.models : [];
+      let models: AiModelConfig[] = modelsRaw
+        .map((m, mi) => {
+          if (!m || typeof m !== 'object') return null;
+          const y = m as Record<string, unknown>;
+          const model = str(y.model).trim();
+          if (!model && !str(y.name)) return null;
+          return {
+            id: str(y.id).trim() || `model-${index + 1}-${mi + 1}`,
+            name: str(y.name).trim() || model || `Model ${mi + 1}`,
+            model,
+            enabled: y.enabled === undefined ? true : Boolean(y.enabled),
+          };
+        })
+        .filter((m): m is AiModelConfig => m !== null);
+      // Migrate single-model provider entries from the previous schema.
+      const legacyModel = str(x.model).trim();
+      if (models.length === 0 && legacyModel) {
+        models = [
+          {
+            id: `model-${index + 1}-1`,
+            name: legacyModel,
+            model: legacyModel,
+            enabled: true,
+          },
+        ];
+      }
+      if (!baseUrl && !str(x.apiKey) && !str(x.name) && models.length === 0) return null;
       return {
         id: str(x.id).trim() || `ai-${index + 1}`,
-        name: str(x.name).trim() || model || baseUrl || `Provider ${index + 1}`,
+        name: str(x.name).trim() || models[0]?.model || baseUrl || `Provider ${index + 1}`,
         baseUrl,
         apiKey: str(x.apiKey),
-        model,
         enabled: x.enabled === undefined ? true : Boolean(x.enabled),
+        models,
       };
     })
     .filter((p): p is AiProviderConfig => p !== null);
   if (aiProviders.length === 0 && (str(aiRaw.baseUrl).trim() || str(aiRaw.model).trim())) {
+    const legacyModel = str(aiRaw.model).trim();
     aiProviders = [
       {
         id: 'legacy-ai',
-        name: str(aiRaw.model).trim() || 'AI mặc định',
+        name: 'AI mặc định',
         baseUrl: str(aiRaw.baseUrl).trim(),
         apiKey: str(aiRaw.apiKey),
-        model: str(aiRaw.model).trim(),
         enabled: true,
+        models: legacyModel
+          ? [
+              {
+                id: 'legacy-model',
+                name: legacyModel,
+                model: legacyModel,
+                enabled: true,
+              },
+            ]
+          : [],
       },
     ];
   }

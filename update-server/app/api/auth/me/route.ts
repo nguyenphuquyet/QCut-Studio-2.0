@@ -28,7 +28,10 @@ export async function GET(request: Request) {
     packages: pub.packages,
     providers: pub.providers,
     aiConfigured: data.config.aiProviders.some(
-      (p) => p.enabled && p.baseUrl.trim() && p.model.trim()
+      (p) =>
+        p.enabled &&
+        p.baseUrl.trim() &&
+        p.models.some((m) => m.enabled && m.model.trim())
     ),
   });
 }

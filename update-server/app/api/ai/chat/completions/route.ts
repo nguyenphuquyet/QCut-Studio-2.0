@@ -6,6 +6,7 @@ import {
   readPlatform,
   requestUserId,
   updatePlatform,
+  type AiModelConfig,
   type AiProviderConfig,
   type PlatformUser,
 } from '@/lib/platform';
@@ -18,8 +19,14 @@ export const maxDuration = 300;
 // rate limit, bad key, outage) is skipped in favour of the next configured one.
 const cooldowns = new Map<string, number>();
 
-function providerKey(provider: AiProviderConfig): string {
-  return `${provider.id}|${provider.baseUrl}|${provider.model}`;
+function candidateKey(provider: AiProviderConfig, model: AiModelConfig): string {
+  return `${provider.id}|${provider.baseUrl}|${model.id}|${model.model}`;
+}
+
+interface Candidate {
+  provider: AiProviderConfig;
+  modelCfg: AiModelConfig;
+  key: string;
 }
 
 function estimateTokens(text: string): number {
@@ -98,25 +105,35 @@ export async function POST(request: Request) {
   if (!Array.isArray(messages) || messages.length === 0) {
     return NextResponse.json({ error: 'Thiếu messages' }, { status: 400 });
   }
-  const providers = data.config.aiProviders.filter(
-    (p) => p.enabled && p.baseUrl.trim() && p.model.trim()
-  );
-  if (providers.length === 0) {
+  const candidates: Candidate[] = [];
+  for (const provider of data.config.aiProviders) {
+    if (!provider.enabled || !provider.baseUrl.trim()) continue;
+    for (const modelCfg of provider.models ?? []) {
+      if (!modelCfg.enabled || !modelCfg.model.trim()) continue;
+      candidates.push({
+        provider,
+        modelCfg,
+        key: candidateKey(provider, modelCfg),
+      });
+    }
+  }
+  if (candidates.length === 0) {
     return NextResponse.json(
       { error: 'Máy chủ chưa cấu hình nhà cung cấp/model AI nền tảng nào.' },
       { status: 503 }
     );
   }
   const now = Date.now();
-  const ready = providers.filter((p) => (cooldowns.get(providerKey(p)) ?? 0) <= now);
-  const order = ready.length > 0 ? ready : providers;
+  const ready = candidates.filter((c) => (cooldowns.get(c.key) ?? 0) <= now);
+  const order = ready.length > 0 ? ready : candidates;
 
   const failures: string[] = [];
   let lastStatus = 502;
-  for (const provider of order) {
-    const key = providerKey(provider);
+  for (const candidate of order) {
+    const { provider, modelCfg, key } = candidate;
+    const label = `${provider.name}/${modelCfg.name || modelCfg.model}`;
     const forward: Record<string, unknown> = { messages };
-    const model = provider.model.trim() || String(body.model ?? '').trim();
+    const model = modelCfg.model.trim() || String(body.model ?? '').trim();
     if (model) forward.model = model;
     for (const field of [
       'temperature',
@@ -142,7 +159,7 @@ export async function POST(request: Request) {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'network error';
       cooldowns.set(key, Date.now() + 60_000);
-      failures.push(`${provider.name}: ${message}`);
+      failures.push(`${label}: ${message}`);
       continue;
     }
     const text = await upstream.text();
@@ -150,7 +167,7 @@ export async function POST(request: Request) {
       cooldowns.set(key, Date.now() + cooldownMs(upstream.status, text));
       lastStatus = upstream.status;
       const short = text.replace(/\s+/g, ' ').slice(0, 180);
-      failures.push(`${provider.name} (HTTP ${upstream.status}): ${short}`);
+      failures.push(`${label} (HTTP ${upstream.status}): ${short}`);
       continue;
     }
     let json: Record<string, unknown>;
@@ -158,7 +175,7 @@ export async function POST(request: Request) {
       json = JSON.parse(text) as Record<string, unknown>;
     } catch {
       cooldowns.set(key, Date.now() + 60_000);
-      failures.push(`${provider.name}: phản hồi không phải JSON`);
+      failures.push(`${label}: phản hồi không phải JSON`);
       continue;
     }
     if (!Array.isArray(json.choices) || json.choices.length === 0) {
@@ -166,7 +183,7 @@ export async function POST(request: Request) {
         ? JSON.stringify(json.error).slice(0, 180)
         : 'không có choices';
       cooldowns.set(key, Date.now() + 120_000);
-      failures.push(`${provider.name}: ${err}`);
+      failures.push(`${label}: ${err}`);
       continue;
     }
     // Success: charge the user based on actual (or estimated) input/output tokens.
@@ -208,8 +225,10 @@ export async function POST(request: Request) {
     response.qcutProvider = {
       id: provider.id,
       name: provider.name,
+      modelId: modelCfg.id,
+      modelName: modelCfg.name || modelCfg.model,
       model,
-      fallbackCount: order.indexOf(provider),
+      fallbackCount: order.indexOf(candidate),
     };
     if (updatedUser) {
       response.qcutUsage = {
