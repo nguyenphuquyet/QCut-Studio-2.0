@@ -2694,8 +2694,15 @@ impl super::App {
                             .layout(Layout::left_to_right(Align::Center)),
                     );
                     hui.spacing_mut().item_spacing.x = 8.0;
-                    let icon_center = hui.cursor().min + Vec2::new(10.0, 10.0);
-                    paint_icon_center(&mut hui, Ic::Sparkles, icon_center, 18.0, theme::accent(), 1.9);
+                    let (icon_rect, _) = hui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                    paint_icon_center(
+                        &mut hui,
+                        Ic::Sparkles,
+                        icon_rect.center(),
+                        18.0,
+                        theme::accent(),
+                        1.9,
+                    );
                     hui.label(
                         RichText::new("QCut AI · Gói & Token")
                             .font(theme::font_semibold(16.0))
