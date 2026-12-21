@@ -135,7 +135,6 @@ pub struct AccountState {
 fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(45))
-        .connect_timeout(Duration::from_secs(15))
         .redirects(4)
         .build()
 }
