@@ -436,17 +436,17 @@ fn paint_block(
     }
     let (fill, border, fg) = tl_palette(kind);
     let r = rect.shrink2(Vec2::new(0.0, 3.0));
-    painter.rect_filled(r, CornerRadius::same(5), fill);
+    painter.rect_filled(r, CornerRadius::ZERO, fill);
     painter.rect_stroke(
         r,
-        CornerRadius::same(5),
+        CornerRadius::ZERO,
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
     if selected {
         painter.rect_stroke(
             r,
-            CornerRadius::same(5),
+            CornerRadius::ZERO,
             Stroke::new(2.0, theme::accent()),
             StrokeKind::Inside,
         );
@@ -490,7 +490,7 @@ fn paint_video_block(
     };
     let (fill, border, _) = tl_palette("video");
     let r = rect.shrink2(Vec2::new(0.0, 3.0));
-    painter.rect_filled(r, CornerRadius::same(5), fill);
+    painter.rect_filled(r, CornerRadius::ZERO, fill);
     let clip = r.intersect(painter.clip_rect());
     if clip.width() > 1.0 && clip.height() > 1.0 {
         let p = painter.with_clip_rect(clip);
@@ -523,7 +523,7 @@ fn paint_video_block(
                 Pos2::new(r.left() + 4.0, r.center().y - pill_h / 2.0),
                 Vec2::new(pill_w, pill_h),
             );
-            painter.rect_filled(pill, CornerRadius::same(4), Color32::from_black_alpha(140));
+            painter.rect_filled(pill, CornerRadius::ZERO, Color32::from_black_alpha(140));
             let clip = r.intersect(painter.clip_rect());
             painter.with_clip_rect(clip).galley(
                 Pos2::new(pill.left() + 5.0, pill.center().y - g.size().y / 2.0),
@@ -534,14 +534,14 @@ fn paint_video_block(
     }
     painter.rect_stroke(
         r,
-        CornerRadius::same(5),
+        CornerRadius::ZERO,
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
     if selected {
         painter.rect_stroke(
             r,
-            CornerRadius::same(5),
+            CornerRadius::ZERO,
             Stroke::new(2.0, theme::accent()),
             StrokeKind::Inside,
         );
