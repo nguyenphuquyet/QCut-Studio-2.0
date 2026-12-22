@@ -178,69 +178,9 @@ fn import_media(db: &Db, job: &Job, p: &Project) -> Result<(), String> {
             },
         )?;
     }
-    let mut preview = file.clone();
-    let ext_supported = {
-        let lower = file.to_lowercase();
-        lower.ends_with(".mp4")
-            || lower.ends_with(".webm")
-            || lower.ends_with(".mp3")
-            || lower.ends_with(".wav")
-            || lower.ends_with(".m4a")
-    };
-    let v_codec = v
-        .as_ref()
-        .and_then(|s| s.get("codec_name"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    if !ext_supported
-        || (v.is_some() && !["h264", "vp8", "vp9", "av1"].contains(&v_codec.as_str()))
-    {
-        update(
-            db,
-            &job.id,
-            Some(25.0),
-            "Tạo media proxy tương thích trình duyệt",
-        );
-        preview = format!(
-            "{}.{}",
-            new_id(),
-            if v.is_some() { "mp4" } else { "m4a" }
-        );
-        let mut args: Vec<String> = vec![
-            "-y".into(),
-            "-i".into(),
-            src.to_string_lossy().to_string(),
-        ];
-        if v.is_some() {
-            args.extend([
-                "-c:v".into(),
-                "libx264".into(),
-                "-preset".into(),
-                "fast".into(),
-                "-crf".into(),
-                "20".into(),
-            ]);
-        } else {
-            args.push("-vn".into());
-        }
-        args.extend([
-            "-c:a".into(),
-            "aac".into(),
-            "-movflags".into(),
-            "+faststart".into(),
-            db.asset(&preview)?.to_string_lossy().to_string(),
-        ]);
-        process::run(
-            db,
-            &ffmpeg,
-            &args,
-            RunOptions {
-                job_id: Some(&job.id),
-                ..Default::default()
-            },
-        )?;
-    }
+    // Dùng trực tiếp file gốc: preview, OCR và render đều giải mã bằng FFmpeg
+    // nên không cần transcode toàn bộ video sang proxy (rất chậm và tốn đĩa).
+    let preview = file.clone();
     let mut waveform: Vec<f64> = Vec::new();
     if a.is_some() {
         update(db, &job.id, Some(65.0), "Chuẩn bị waveform");
@@ -248,6 +188,9 @@ fn import_media(db: &Db, job: &Job, p: &Project) -> Result<(), String> {
         let wave_path = db.asset(&wave)?;
         let wave_res = (|| -> Result<(), String> {
             let args: Vec<String> = vec![
+                "-progress".into(),
+                "pipe:1".into(),
+                "-nostats".into(),
                 "-y".into(),
                 "-i".into(),
                 src.to_string_lossy().to_string(),
@@ -260,12 +203,41 @@ fn import_media(db: &Db, job: &Job, p: &Project) -> Result<(), String> {
                 "s16le".into(),
                 wave_path.to_string_lossy().to_string(),
             ];
+            let mut pending = String::new();
+            let mut last_emit: Option<Instant> = None;
+            let mut on_progress = |chunk: &str| {
+                pending.push_str(chunk);
+                while let Some(pos) = pending.find('\n') {
+                    let line = pending[..pos].trim().to_string();
+                    pending.drain(..pos + 1);
+                    let raw = line
+                        .strip_prefix("out_time_us=")
+                        .or_else(|| line.strip_prefix("out_time_ms="));
+                    let Some(raw) = raw else { continue };
+                    let Ok(us) = raw.trim().parse::<f64>() else { continue };
+                    let now = Instant::now();
+                    let due = last_emit
+                        .map(|t| now.duration_since(t) >= Duration::from_millis(250))
+                        .unwrap_or(true);
+                    if due {
+                        last_emit = Some(now);
+                        let frac = (us / 1_000_000.0 / duration).clamp(0.0, 1.0);
+                        update(
+                            db,
+                            &job.id,
+                            Some(65.0 + frac * 30.0),
+                            "Chuẩn bị waveform",
+                        );
+                    }
+                }
+            };
             process::run(
                 db,
                 &ffmpeg,
                 &args,
                 RunOptions {
                     job_id: Some(&job.id),
+                    on_data: Some(&mut on_progress),
                     ..Default::default()
                 },
             )?;

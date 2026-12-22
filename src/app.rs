@@ -2844,13 +2844,9 @@ impl App {
                     )
                     .pick_file()
                 {
-                    let name = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_else(|| "media".into());
-                    match self.db.copy_media_file(&path, &name) {
-                        Ok((file, _)) => {
-                            self.enqueue_for(p, "import", json!({"file": file, "name": name}));
+                    match self.db.link_asset(&path.to_string_lossy()) {
+                        Ok((file, orig)) => {
+                            self.enqueue_for(p, "import", json!({"file": file, "name": orig}));
                         }
                         Err(e) => self.toast_err(e),
                     }

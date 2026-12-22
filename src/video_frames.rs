@@ -3,7 +3,7 @@
 //! - Đang dừng / kéo playhead: giải mã 1 frame tại thời điểm `t` (FFmpeg, chạy nền, chỉ giữ yêu cầu mới nhất).
 //! - Đang phát: một tiến trình FFmpeg stream rawvideo RGBA 24 fps từ `t`; UI chọn frame theo playhead.
 //!
-//! Dùng chung proxy `media.file` mà worker đã tạo (h264/mp4) nên codec nào cũng giải mã được.
+//! Dùng trực tiếp `media.file` (file gốc); FFmpeg giải mã được mọi codec được hỗ trợ.
 
 use std::collections::VecDeque;
 use std::io::Read;
@@ -249,7 +249,7 @@ impl VideoFrames {
                     self.shown_t = ft;
                     self.last_error.clear();
                 } else if self.tex.is_none() {
-                    self.last_error = "Không giải mã được frame xem trước (kiểm tra FFmpeg/proxy).".into();
+                    self.last_error = "Không giải mã được frame xem trước (kiểm tra FFmpeg).".into();
                 }
             }
         }

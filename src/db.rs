@@ -865,7 +865,7 @@ impl Db {
         let conn = self.conn.lock().map_err(err)?;
         let row: Option<Job> = conn
             .query_row(
-                "SELECT * FROM jobs WHERE status='queued' ORDER BY created LIMIT 1",
+                "SELECT * FROM jobs WHERE status='queued' ORDER BY CASE WHEN type='import' THEN 0 ELSE 1 END, created LIMIT 1",
                 [],
                 Self::row_to_job,
             )
