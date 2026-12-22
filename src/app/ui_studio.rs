@@ -11,8 +11,8 @@ use super::ui_shell as sh;
 use super::ui_shell::TextEditMenuExt;
 use serde_json::json;
 use super::{
-    note, preview_subtitle_text, texture_from_bytes, App, DragHandle, LayerDrag, OcrDrag,
-    OcrDragMode, RightTab, Tab, TlSel,
+    preview_subtitle_text, texture_from_bytes, App, DragHandle, LayerDrag, OcrDrag,
+    OcrDragMode, Tab, TlSel,
 };
 use crate::icons::{self, Btn, Ic};
 use crate::model::*;
@@ -122,10 +122,13 @@ fn apply_ocr_drag(d: &OcrDrag, cur: (f64, f64)) -> OcrRegion {
 }
 
 const RULER_H: f32 = 26.0;
-const TRACK_H: f32 = 32.0;
+const TRACK_H: f32 = 30.0;
 const TRACK_COUNT: usize = 8;
 const GRID_H: f32 = RULER_H + TRACK_H * TRACK_COUNT as f32;
-const LABEL_W: f32 = 156.0;
+const LABEL_W: f32 = 128.0;
+/// Vị trí hiển thị của từng track (chữ/ảnh/hiệu ứng ở trên, video giữa, âm thanh dưới).
+/// Chỉ số: video, âm gốc, phụ đề, lồng tiếng, nhạc, hiệu ứng, chữ, ảnh.
+const ROW_POS: [usize; TRACK_COUNT] = [4, 5, 3, 6, 7, 2, 0, 1];
 
 struct TlHit {
     rect: Rect,
@@ -861,17 +864,19 @@ fn apply_layer_drag(
 
 impl App {
     pub(super) fn studio_shell(&mut self, ui: &mut Ui, ctx: &Context, p: &mut Project) {
-        if matches!(self.tab, Tab::Design | Tab::Music) {
-            self.tab = Tab::Recognition;
+        // Tab::Export không còn là một cột: mở hộp thoại xuất video.
+        if self.tab == Tab::Export {
+            self.show_export = true;
+            self.tab = Tab::Subtitle;
         }
+        self.studio_shortcuts(ctx, p);
         let full = ui.available_rect_before_wrap();
         if full.width() < 10.0 || full.height() < 10.0 {
             return;
         }
         ui.painter().rect_filled(full, 0, theme::bg());
 
-        // ---- single 48px header panel (Frame has no stroke/top border; one divider drawn at its bottom) ----
-        const HEADER_H: f32 = 48.0;
+        const HEADER_H: f32 = 44.0;
         egui::Panel::top("studio_header")
             .resizable(false)
             .show_separator_line(false)
@@ -892,11 +897,12 @@ impl App {
             self.feature_menu_shell(ctx, p);
             return;
         }
+        ui.painter().rect_filled(full, 0, theme::bg());
 
         // ---- vertical partition: body / timeline (180..480, default 260) ----
         let min_body = 140.0_f32;
         let max_tl = (full.height() - min_body).max(80.0);
-        let tl_h = self.timeline_h.clamp(180.0, 480.0).min(max_tl);
+        let tl_h = self.timeline_h.clamp(200.0, 480.0).min(max_tl);
         let timeline = Rect::from_min_max(
             Pos2::new(full.left(), full.bottom() - tl_h),
             full.right_bottom(),
@@ -907,8 +913,8 @@ impl App {
         );
 
         // ---- horizontal partition: left (300..460) / preview / right (300..460) ----
-        let mut left_w = self.left_w.clamp(300.0, 460.0);
-        let mut right_w = self.right_w.clamp(300.0, 460.0);
+        let mut left_w = self.left_w.clamp(340.0, 480.0);
+        let mut right_w = self.right_w.clamp(280.0, 440.0);
         let min_center = 240.0_f32;
         if left_w + right_w + min_center > body.width() {
             let extra = left_w + right_w - body.width() + min_center;
@@ -934,10 +940,11 @@ impl App {
             Pos2::new(right.left(), body.bottom()),
         );
 
-        self.timeline_shell(ui, ctx, p, timeline);
-        self.left_shell(ui, ctx, p, left);
-        self.right_shell(ui, ctx, p, right);
-        self.stage_shell(ui, ctx, p, center);
+        // Các khung cách nhau bằng khe hở thay vì viền.
+        self.timeline_shell(ui, ctx, p, timeline.shrink(2.0));
+        self.left_shell(ui, ctx, p, left.shrink(2.0));
+        self.right_shell(ui, ctx, p, right.shrink(2.0));
+        self.stage_shell(ui, ctx, p, center.shrink(2.0));
 
         // ---- resize handles (registered last so they win pointer hits on borders) ----
         let lh = Rect::from_min_max(
@@ -950,7 +957,7 @@ impl App {
         }
         if lresp.dragged() || lresp.drag_started() {
             if let Some(pos) = lresp.interact_pointer_pos() {
-                self.left_w = (pos.x - full.left()).clamp(300.0, 460.0);
+                self.left_w = (pos.x - full.left()).clamp(340.0, 480.0);
             }
         }
         let rh = Rect::from_min_max(
@@ -963,7 +970,7 @@ impl App {
         }
         if rresp.dragged() || rresp.drag_started() {
             if let Some(pos) = rresp.interact_pointer_pos() {
-                self.right_w = (full.right() - pos.x).clamp(300.0, 460.0);
+                self.right_w = (full.right() - pos.x).clamp(280.0, 440.0);
             }
         }
         let th = Rect::from_min_max(
@@ -976,23 +983,109 @@ impl App {
         }
         if tresp.dragged() || tresp.drag_started() {
             if let Some(pos) = tresp.interact_pointer_pos() {
-                self.timeline_h = (full.bottom() - pos.y).clamp(180.0, 480.0);
+                self.timeline_h = (full.bottom() - pos.y).clamp(200.0, 480.0);
             }
         }
 
+        self.export_modal(ctx, p);
         self.jobs_modal(ctx, p);
         self.feature_menu_shell(ctx, p);
     }
 
+    /// Phím tắt: Space phát/dừng, S cắt, Delete xóa, Ctrl/⌘ + S, Z, Shift+Z, D.
+    fn studio_shortcuts(&mut self, ctx: &Context, p: &mut Project) {
+        if ctx.text_edit_focused()
+            || self.header_rename
+            || self.show_settings
+            || self.show_versions
+            || self.show_presets
+            || self.show_jobs
+            || self.show_export
+            || self.show_auto_modal
+            || self.show_login_modal
+            || self.show_plans_modal
+        {
+            return;
+        }
+        use egui::{Key, Modifiers};
+        let key = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
+        // Tổ hợp có Shift phải được kiểm tra trước.
+        if key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || key(Modifiers::COMMAND, Key::Y) {
+            self.redo_step(p);
+        }
+        if key(Modifiers::COMMAND, Key::Z) {
+            self.undo_step(p);
+        }
+        if key(Modifiers::COMMAND, Key::S) && self.save_current(p, true) {
+            self.toast("Đã lưu dự án");
+        }
+        if key(Modifiers::COMMAND, Key::D) && self.tl_has_sel(p) {
+            self.tl_duplicate(p);
+        }
+        if key(Modifiers::NONE, Key::Space) {
+            self.toggle_play(p);
+        }
+        if key(Modifiers::NONE, Key::S) && self.can_cut(p) {
+            self.tl_cut(p);
+        }
+        if (key(Modifiers::NONE, Key::Delete) || key(Modifiers::NONE, Key::Backspace))
+            && self.tl_has_sel(p)
+        {
+            self.tl_delete(p);
+        }
+    }
+
+    fn undo_step(&mut self, p: &mut Project) {
+        if let Some(prev) = self.undo.pop() {
+            self.redo.push(p.clone());
+            *p = prev;
+            self.skip_history = true;
+        }
+    }
+
+    fn redo_step(&mut self, p: &mut Project) {
+        if let Some(next) = self.redo.pop() {
+            self.undo.push(p.clone());
+            *p = next;
+            self.skip_history = true;
+        }
+    }
+
+    fn toggle_play(&mut self, p: &Project) {
+        let dur = p.media.as_ref().map(|m| m.duration).unwrap_or(0.0);
+        if dur <= 0.0 {
+            return;
+        }
+        if !self.playing && self.playhead >= dur - 0.02 {
+            self.playhead = 0.0;
+        }
+        self.playing = !self.playing;
+        self.last_tick = Instant::now();
+    }
+
+    fn export_modal(&mut self, ctx: &Context, p: &mut Project) {
+        // Tạm ẩn khi cửa sổ Cài đặt đang mở để không che nhau.
+        if !self.show_export || self.show_settings {
+            return;
+        }
+        let max_h = (ctx.content_rect().height() - 140.0).max(240.0);
+        let (open, _) = sh::modal_shell(ctx, "export_modal", "Xuất video", Ic::Download, 600.0, |ui| {
+            ScrollArea::vertical()
+                .id_salt("export_modal_scroll")
+                .max_height(max_h)
+                .show(ui, |ui| self.tab_export(ui, ctx, p));
+        });
+        if !open {
+            self.show_export = false;
+        }
+    }
+
     fn header_shell(&mut self, ui: &mut Ui, ctx: &Context, p: &mut Project, rect: Rect) {
-        // Header surface (the single divider line is painted at the end, above hover fills).
         ui.painter().rect_filled(rect, 0, theme::panel());
         if rect.width() < 40.0 || rect.height() < 10.0 {
             return;
         }
-
-        // Empty titlebar strip: drag moves the window, double-click maximizes/restores.
-        // Registered before child widgets so buttons/labels/tabs win hit-test ties (later = topmost).
+        // Đăng ký vùng kéo cửa sổ trước để các nút phía trên được ưu tiên.
         let drag_resp = ui.interact(
             rect,
             Id::new("studio_titlebar_drag"),
@@ -1000,95 +1093,111 @@ impl App {
         );
         sh::titlebar_drag_handle(ctx, &drag_resp);
 
-        let narrow = rect.width() < 900.0;
-        let compact_tabs = rect.width() < 1200.0;
-
-        // ---- caption buttons: 3 x 46x32, flush right, vertically centered ----
-        // On macOS the native-style traffic lights live on the left instead, so
-        // the right tool cluster can use the full width of the header.
         let mac = sh::is_macos();
-        const WIN_W: f32 = 138.0;
-        let win_rect = Rect::from_min_max(
-            Pos2::new(rect.right() - WIN_W, rect.top()),
-            rect.right_bottom(),
-        );
+        let win_w = if mac { 0.0 } else { 138.0 };
         if mac {
-            let lights_rect = Rect::from_min_size(
-                rect.min,
-                Vec2::new(sh::MAC_TITLE_INSET, rect.height()),
-            );
-            let mut lights_ui = region_ui(
-                ui,
-                lights_rect,
-                "hdr_mac_traffic_lights",
-                Layout::left_to_right(Align::Center),
-            );
-            sh::window_controls(&mut lights_ui, lights_rect);
+            let lights = Rect::from_min_size(rect.min, Vec2::new(sh::MAC_TITLE_INSET, rect.height()));
+            let mut u = region_ui(ui, lights, "hdr_mac_lights", Layout::left_to_right(Align::Center));
+            sh::window_controls(&mut u, lights);
         } else {
-            let mut win_ui = region_ui(
+            let win = Rect::from_min_max(
+                Pos2::new(rect.right() - win_w, rect.top()),
+                rect.right_bottom(),
+            );
+            let mut u = region_ui(ui, win, "hdr_win", Layout::left_to_right(Align::Center));
+            sh::window_controls(&mut u, win);
+        }
+
+        // Trái: quay lại, lưu, lịch sử.
+        let left_x = rect.left() + if mac { sh::MAC_TITLE_INSET + 8.0 } else { 8.0 };
+        let left = Rect::from_min_size(Pos2::new(left_x, rect.top()), Vec2::new(160.0, rect.height()));
+        {
+            let mut u = region_ui(ui, left, "hdr_left", Layout::left_to_right(Align::Center));
+            u.spacing_mut().item_spacing.x = 4.0;
+            if icons::icon_btn(&mut u, Ic::ArrowLeft, 16.0, false, true, "Về danh sách dự án") {
+                self.pending_back = true;
+            }
+            sh::v_divider(&mut u);
+            let tip = if mac { "Lưu (⌘S)" } else { "Lưu (Ctrl+S)" };
+            if icons::icon_btn(&mut u, Ic::Save, 16.0, false, true, tip) && self.save_current(p, true)
+            {
+                self.toast("Đã lưu dự án");
+            }
+            if icons::icon_btn(&mut u, Ic::RotateCcwClock, 16.0, false, true, "Lịch sử phiên bản") {
+                self.versions = self.db.list_versions(&p.id).unwrap_or_default();
+                self.versions_for = p.id.clone();
+                self.show_versions = true;
+            }
+        }
+
+        // Giữa: tên dự án (bấm đúp để đổi).
+        let mid = Rect::from_center_size(rect.center(), Vec2::new(220.0, 26.0));
+        {
+            let mut u = region_ui(
                 ui,
-                win_rect,
-                "hdr_win_controls",
-                Layout::left_to_right(Align::Center),
+                mid,
+                "hdr_title",
+                Layout::centered_and_justified(egui::Direction::LeftToRight),
             );
-            sh::window_controls(&mut win_ui, win_rect);
+            if self.header_rename {
+                let resp = TextEdit::singleline(&mut p.name)
+                    .id(Id::new("header_project_name_edit"))
+                    .desired_width(220.0)
+                    .hint_text("Tên dự án")
+                    .show_ctx(&mut u);
+                if !resp.has_focus() {
+                    resp.request_focus();
+                }
+                if resp.lost_focus() || u.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    self.header_rename = false;
+                }
+            } else {
+                let dirty = self.saved_project.as_ref() != Some(&*p);
+                let name = if p.name.trim().is_empty() {
+                    "Chưa đặt tên"
+                } else {
+                    p.name.as_str()
+                };
+                let shown = if dirty {
+                    format!("{} •", name)
+                } else {
+                    name.to_string()
+                };
+                let resp = u
+                    .add(
+                        egui::Label::new(
+                            RichText::new(shown)
+                                .font(theme::font_medium(13.0))
+                                .color(theme::text()),
+                        )
+                        .truncate()
+                        .sense(Sense::click()),
+                    )
+                    .on_hover_text(if dirty {
+                        "Chưa lưu · bấm đúp để đổi tên"
+                    } else {
+                        "Đã lưu · bấm đúp để đổi tên"
+                    });
+                if resp.double_clicked() {
+                    self.header_rename = true;
+                }
+            }
         }
 
-        // Thin vertical divider (20px tall, centered) between app tools and window buttons.
-        let sep_gap = if narrow { 5.0 } else { 7.0 };
-        let win_w = if mac { 0.0 } else { WIN_W };
-        let sep_x = rect.right() - win_w - sep_gap;
-        if !mac {
-            let sep_h = 20.0_f32.min(rect.height());
-            ui.painter().rect_filled(
-                Rect::from_min_size(
-                    Pos2::new(sep_x, rect.center().y - sep_h * 0.5),
-                    Vec2::new(1.0, sep_h),
-                ),
-                0,
-                theme::line(),
-            );
-        }
-
-        // ---- right tool cluster (fixed budget, packed right-to-left) ----
-        let tools_w = if narrow { 278.0 } else { 304.0 };
-        let tools_right = sep_x - if mac { 0.0 } else { sep_gap };
-        let tools_left = tools_right - tools_w;
-        let right_rect = Rect::from_min_max(
-            Pos2::new(tools_left.max(rect.left()), rect.top()),
-            Pos2::new(tools_right.max(rect.left()), rect.bottom()),
+        // Phải: công cụ và nút Xuất.
+        let right = Rect::from_min_max(
+            Pos2::new(rect.right() - win_w - 300.0, rect.top()),
+            Pos2::new(rect.right() - win_w - 8.0, rect.bottom()),
         );
         {
-            let mut rt = region_ui(ui, right_rect, "hdr_right", Layout::right_to_left(Align::Center));
-            rt.spacing_mut().item_spacing.x = if narrow { 2.0 } else { 4.0 };
-            let icon_sz = if narrow { 16.0 } else { 17.0 };
-            let dark = theme::is_dark();
-            if icons::icon_btn(
-                &mut rt,
-                if dark { Ic::Sun } else { Ic::Moon },
-                icon_sz,
-                false,
-                true,
-                if dark {
-                    "Chuyển giao diện sáng"
-                } else {
-                    "Chuyển giao diện tối"
-                },
-            ) {
-                theme::toggle(&self.db.root, ctx);
+            let mut u = region_ui(ui, right, "hdr_right", Layout::right_to_left(Align::Center));
+            u.spacing_mut().item_spacing.x = 4.0;
+            if icons::btn_small_w(&mut u, Some(Ic::Download), "Xuất", Btn::Primary, 84.0) {
+                self.show_export = true;
             }
-            if icons::icon_btn(&mut rt, Ic::Settings2, icon_sz, false, true, "Cài đặt") {
+            sh::v_divider(&mut u);
+            if icons::icon_btn(&mut u, Ic::Settings2, 16.0, false, true, "Cài đặt") {
                 self.open_settings(None);
-            }
-            if icons::icon_btn(
-                &mut rt,
-                Ic::SlidersHorizontal,
-                icon_sz,
-                self.feature_menu,
-                true,
-                "Tính năng của project",
-            ) {
-                self.feature_menu = !self.feature_menu;
             }
             let active_jobs = self
                 .jobs
@@ -1096,7 +1205,7 @@ impl App {
                 .filter(|j| j.status == "queued" || j.status == "processing")
                 .count();
             if sh::icon_badge_btn(
-                &mut rt,
+                &mut u,
                 Ic::ListChecks,
                 self.show_jobs,
                 true,
@@ -1106,422 +1215,181 @@ impl App {
                 self.show_jobs = !self.show_jobs;
             }
             if icons::icon_btn(
-                &mut rt,
-                Ic::RotateCcwClock,
-                icon_sz,
+                &mut u,
+                Ic::SlidersHorizontal,
+                16.0,
+                self.feature_menu,
+                true,
+                "Tính năng của project",
+            ) {
+                self.feature_menu = !self.feature_menu;
+            }
+            let dark = theme::is_dark();
+            if icons::icon_btn(
+                &mut u,
+                if dark { Ic::Sun } else { Ic::Moon },
+                16.0,
                 false,
                 true,
-                "Lịch sử phiên bản",
+                "Đổi giao diện sáng / tối",
             ) {
-                self.versions = self.db.list_versions(&p.id).unwrap_or_default();
-                self.versions_for = p.id.clone();
-                self.show_versions = true;
-            }
-            sh::v_divider(&mut rt);
-            let save_tip = if mac {
-                "Lưu dự án (⌘S)"
-            } else {
-                "Lưu dự án (Ctrl+S)"
-            };
-            if icons::icon_btn(&mut rt, Ic::Save, icon_sz, false, true, save_tip) {
-                if self.save_current(p, true) {
-                    self.toast("Đã lưu dự án");
-                }
-            }
-            let redo_enabled = !self.redo.is_empty();
-            if icons::icon_btn(&mut rt, Ic::Redo2, icon_sz, false, redo_enabled, "Làm lại") {
-                if let Some(next) = self.redo.pop() {
-                    let cur = p.clone();
-                    self.undo.push(cur);
-                    *p = next;
-                    self.skip_history = true;
-                }
-            }
-            let undo_enabled = !self.undo.is_empty();
-            if icons::icon_btn(&mut rt, Ic::Undo2, icon_sz, false, undo_enabled, "Hoàn tác") {
-                if let Some(prev) = self.undo.pop() {
-                    let cur = p.clone();
-                    self.redo.push(cur);
-                    *p = prev;
-                    self.skip_history = true;
-                }
+                theme::toggle(&self.db.root, ctx);
             }
         }
+    }
 
-        // ---- workflow steps ----
-        let mut steps: Vec<(Tab, Ic, &str)> = Vec::new();
+    fn left_shell(&mut self, ui: &mut Ui, ctx: &Context, p: &mut Project, rect: Rect) {
+        let mut region = region_ui(ui, rect, "studio_left", Layout::top_down(Align::Min));
+        region
+            .painter()
+            .rect_filled(rect, CornerRadius::same(6), theme::panel());
+
+        // ---- thanh công cụ: biểu tượng trên, nhãn dưới ----
+        let mut tabs: Vec<(Tab, Ic, &str)> = Vec::new();
         if p.features.recognition {
-            steps.push((Tab::Recognition, Ic::AudioLines, "Nhận dạng"));
+            tabs.push((Tab::Recognition, Ic::AudioLines, "Nhận dạng"));
         }
         if p.features.translation {
-            steps.push((Tab::Translation, Ic::Languages, "Dịch"));
+            tabs.push((Tab::Translation, Ic::Languages, "Dịch"));
         }
         if p.features.subtitle {
-            steps.push((Tab::Subtitle, Ic::Captions, "Phụ đề"));
+            tabs.push((Tab::Subtitle, Ic::Captions, "Phụ đề"));
         }
         if p.features.dubbing {
-            steps.push((Tab::Dubbing, Ic::MicVocal, "Lồng tiếng"));
+            tabs.push((Tab::Dubbing, Ic::MicVocal, "Lồng tiếng"));
         }
-        steps.push((Tab::Export, Ic::Download, "Xuất"));
-
-        let step_font = theme::font_medium(13.0);
-        let full_steps_w: f32 = steps
-            .iter()
-            .map(|(_, _, label)| {
-                24.0 + 16.0
-                    + 7.0
-                    + ui.painter()
-                        .layout_no_wrap((*label).to_owned(), step_font.clone(), theme::text())
-                        .size()
-                        .x
-            })
-            .sum::<f32>()
-            + 6.0 * (steps.len().saturating_sub(1)) as f32;
-        let compact_steps_w =
-            32.0 * steps.len() as f32 + 6.0 * (steps.len().saturating_sub(1)) as f32;
-
-        // ---- left cluster geometry ----
-        let pad_l = if mac {
-            sh::MAC_TITLE_INSET + if narrow { 10.0 } else { 12.0 }
-        } else if narrow {
-            10.0
-        } else {
-            12.0
-        };
-        let gap = if narrow { 6.0 } else { 8.0 };
-        let right_edge = right_rect.left() - 8.0;
-        let back_w = 31.0_f32;
-        let logo_w = 32.0_f32;
-        let fixed_left = pad_l + back_w + gap + logo_w + gap;
-        let div_before = if narrow { 10.0 } else { 24.0 };
-        let div_after = if narrow { 8.0 } else { 12.0 };
-        let div_zone = div_before + 1.0 + div_after;
-        let use_compact = compact_tabs || fixed_left + div_zone + full_steps_w > right_edge;
-        let steps_w = if use_compact {
-            compact_steps_w
-        } else {
-            full_steps_w
-        };
-        let name_space = right_edge - fixed_left - div_zone - steps_w;
-        let capacity = name_space.clamp(0.0, 220.0);
-        let show_name = capacity >= 60.0;
-        let name_w = if show_name {
-            if self.header_rename {
-                capacity
-            } else {
-                let probe = if p.name.trim().is_empty() {
-                    "Tên dự án".to_string()
-                } else {
-                    p.name.clone()
-                };
-                let tw = ui
-                    .painter()
-                    .layout_no_wrap(probe, theme::font_medium(14.0), theme::text())
-                    .size()
-                    .x;
-                (tw + 6.0).clamp(104.0, 220.0).min(capacity)
-            }
-        } else {
-            0.0
-        };
-
-        let mut x = rect.left() + pad_l;
-
-        // Back button.
-        {
-            let back_rect = Rect::from_min_size(
-                Pos2::new(x, rect.center().y - 17.0),
-                Vec2::new(back_w, 34.0),
+        tabs.push((Tab::Design, Ic::Type, "Chữ & lớp"));
+        if p.features.music {
+            tabs.push((Tab::Music, Ic::ListMusic, "Nhạc"));
+        }
+        if !tabs.iter().any(|t| t.0 == self.tab) {
+            self.tab = Tab::Design;
+        }
+        const BAR_H: f32 = 54.0;
+        let cell_w = (rect.width() - 8.0) / tabs.len() as f32;
+        for (i, (tab, ic, label)) in tabs.iter().enumerate() {
+            let cell = Rect::from_min_size(
+                Pos2::new(rect.left() + 4.0 + cell_w * i as f32, rect.top() + 4.0),
+                Vec2::new(cell_w, BAR_H - 8.0),
             );
-            let mut bk = region_ui(ui, back_rect, "hdr_back", Layout::left_to_right(Align::Center));
-            if icons::icon_btn(&mut bk, Ic::ArrowLeft, 17.0, false, true, "Về danh sách dự án") {
-                self.pending_back = true;
-            }
-        }
-        x += back_w + gap;
-
-        // App icon / project thumbnail 32x32.
-        let logo_rect = Rect::from_center_size(
-            Pos2::new(x + logo_w * 0.5, rect.center().y),
-            Vec2::splat(logo_w),
-        );
-        ui.painter().rect(
-            logo_rect,
-            CornerRadius::same(9),
-            theme::accent_soft(),
-            Stroke::new(1.0, theme::accent_line()),
-            StrokeKind::Inside,
-        );
-        if let Some(tex) = self.logo_tex.clone() {
-            let sz = tex.resolution_vec2();
-            if sz.x > 0.0 && sz.y > 0.0 {
-                let s = (20.0 / sz.x).min(20.0 / sz.y);
-                let r = Rect::from_center_size(logo_rect.center(), sz * s);
-                ui.painter().image(
-                    tex.id(),
-                    r,
-                    Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-            }
-        } else {
-            sh::paint_icon_center(
-                ui,
-                Ic::Clapperboard,
-                logo_rect.center(),
-                18.0,
-                theme::accent(),
-                1.9,
-            );
-        }
-        x += logo_w + gap;
-
-        // Project name (max 220px, truncated with hover tooltip) + save status.
-        if show_name {
-            let col_rect = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(name_w, rect.height()));
-            let mut pj = region_ui(ui, col_rect, "hdr_project", Layout::top_down(Align::Min));
-            pj.set_width(name_w);
-            pj.spacing_mut().item_spacing = Vec2::new(0.0, 1.0);
-            let title_font = theme::font_medium(14.0);
-            let status_font = theme::font_medium(12.0);
-            let title_h = if self.header_rename {
-                pj.spacing().interact_size.y
+            let resp = region.interact(cell, Id::new(("studio_tool_tab", *label)), Sense::click());
+            let active = self.tab == *tab;
+            let color = if active {
+                theme::accent()
+            } else if resp.hovered() {
+                theme::text()
             } else {
-                pj.ctx().fonts_mut(|f| f.row_height(&title_font))
+                theme::muted()
             };
-            let status_h = pj.ctx().fonts_mut(|f| f.row_height(&status_font)).max(16.0);
-            let content_h = title_h + 1.0 + status_h;
-            pj.add_space(((col_rect.height() - content_h) * 0.5).max(0.0));
-            if self.header_rename {
-                let resp = TextEdit::singleline(&mut p.name)
-                    .id(Id::new("header_project_name_edit"))
-                    .frame(Frame::NONE)
-                    .margin(Margin {
-                        left: 0,
-                        right: 0,
-                        top: 0,
-                        bottom: 0,
-                    })
-                    .font(theme::font_medium(14.0))
-                    .text_color(theme::text())
-                    .desired_width(name_w)
-                    .hint_text("Tên dự án")
-                    .show_ctx(&mut pj);
-                if !resp.has_focus() {
-                    resp.request_focus();
-                }
-                if resp.lost_focus() || pj.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    self.header_rename = false;
-                }
-            } else {
-                let empty = p.name.trim().is_empty();
-                let shown = if empty { "(Chưa đặt tên)" } else { p.name.as_str() };
-                let full = if empty {
-                    "(Chưa đặt tên)".to_string()
-                } else {
-                    p.name.clone()
-                };
-                let resp = pj
-                    .add(
-                        egui::Label::new(
-                            RichText::new(shown)
-                                .font(theme::font_medium(14.0))
-                                .color(if empty { theme::muted() } else { theme::text() }),
-                        )
-                        .truncate()
-                        .sense(Sense::click()),
-                    )
-                    .on_hover_text(full);
-                if resp.double_clicked() {
-                    self.header_rename = true;
-                }
+            if resp.hovered() {
+                region
+                    .painter()
+                    .rect_filled(cell, CornerRadius::same(4), theme::panel2());
+                ctx.set_cursor_icon(CursorIcon::PointingHand);
             }
-            let dirty = self.saved_project.as_ref() != Some(&*p);
-            pj.allocate_ui_with_layout(
-                Vec2::new(name_w, status_h),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-                    sh::paint_icon_center(
-                        ui,
-                        if dirty { Ic::FileClock } else { Ic::CircleCheck },
-                        ir.center(),
-                        12.0,
-                        if dirty { theme::warn() } else { theme::ok() },
-                        1.9,
-                    );
-                    ui.label(
-                        RichText::new(if dirty { "Chưa lưu" } else { "Đã lưu" })
-                            .font(status_font)
-                            .color(if dirty { theme::warn() } else { theme::ok() }),
-                    );
-                },
+            sh::paint_icon_center(
+                &mut region,
+                *ic,
+                Pos2::new(cell.center().x, cell.top() + 15.0),
+                18.0,
+                color,
+                1.8,
             );
-            x += name_w;
-        }
-
-        // 24px gap + thin vertical divider + tabs (left-aligned, never centered by offset).
-        let div_x = x + div_before;
-        ui.painter().rect_filled(
-            Rect::from_min_size(
-                Pos2::new(div_x, rect.top() + 14.0),
-                Vec2::new(1.0, (rect.height() - 28.0).max(0.0)),
-            ),
-            0,
-            theme::line(),
-        );
-        let tabs_x = div_x + 1.0 + div_after;
-        let steps_avail = (right_edge - tabs_x).max(0.0);
-        let steps_rect = Rect::from_min_size(
-            Pos2::new(tabs_x, rect.top()),
-            Vec2::new(steps_w.min(steps_avail), rect.height()),
-        );
-        if steps_rect.width() > 4.0 {
-            let mut st = region_ui(ui, steps_rect, "hdr_steps", Layout::left_to_right(Align::Center));
-            st.spacing_mut().item_spacing.x = 6.0;
-            for (t, ic, label) in steps {
-                let active = self.tab == t;
-                let clicked = if use_compact {
-                    sh::nav_step_compact(&mut st, ic, label, active)
-                } else {
-                    sh::nav_step(&mut st, ic, label, active)
-                };
-                if clicked {
-                    self.tab = t;
-                }
+            region.painter().text(
+                Pos2::new(cell.center().x, cell.bottom() - 9.0),
+                Align2::CENTER_CENTER,
+                *label,
+                theme::font_medium(11.0),
+                color,
+            );
+            if resp.clicked() {
+                self.tab = *tab;
             }
         }
-
-        // Single thin divider at the bottom edge of the header, painted last so hover fills
-        // and buttons never cover it.
-        ui.painter().rect_filled(
+        region.painter().rect_filled(
             Rect::from_min_size(
-                Pos2::new(rect.left(), rect.bottom() - 1.0),
+                Pos2::new(rect.left(), rect.top() + BAR_H),
                 Vec2::new(rect.width(), 1.0),
             ),
             0,
             theme::line(),
         );
-    }
 
-    fn left_shell(&mut self, ui: &mut Ui, ctx: &Context, p: &mut Project, rect: Rect) {
-        let mut region = region_ui(ui, rect, "studio_left", Layout::top_down(Align::Min));
-        region.painter().rect_filled(rect, 0, theme::panel());
-        region.painter().rect_filled(
-            Rect::from_min_max(
-                Pos2::new(rect.right() - 1.0, rect.top()),
-                rect.right_bottom(),
-            ),
-            0,
-            theme::line(),
-        );
+        // ---- nút chính ghim ở đáy + tiến trình ----
         let banner = self.progress_banner();
-        let footer_h = if banner.is_some() { 94.0_f32 } else { 58.0_f32 };
+        let primary: Option<(Ic, &str)> = match self.tab {
+            Tab::Recognition => Some((
+                Ic::AudioLines,
+                if p.recognition_engine == "rapidocr" {
+                    "Bắt đầu quét OCR"
+                } else {
+                    "Bắt đầu nhận dạng"
+                },
+            )),
+            Tab::Translation => Some((Ic::Languages, "Dịch toàn bộ")),
+            Tab::Subtitle => Some((Ic::Plus, "Thêm câu tại vị trí phát")),
+            Tab::Dubbing => Some((Ic::MicVocal, "Tạo lồng tiếng cho câu còn thiếu")),
+            _ => None,
+        };
+        let mut footer_h = 8.0_f32;
+        if primary.is_some() {
+            footer_h += 40.0;
+        }
+        if banner.is_some() {
+            footer_h += 34.0;
+        }
         let content = Rect::from_min_max(
-            Pos2::new(rect.left() + 20.0, rect.top() + 12.0),
-            // The solid scroll bar reserves its own width inside the ScrollArea
-            // (10 px inner gap + 8 px bar + 2 px outer gap), so the ScrollArea
-            // can reach the panel edge and the bar sits ~2 px from it.
-            Pos2::new(
-                rect.right() - 4.0,
-                (rect.bottom() - footer_h).max(rect.top() + 40.0),
-            ),
+            Pos2::new(rect.left() + 12.0, rect.top() + BAR_H + 8.0),
+            Pos2::new(rect.right() - 4.0, rect.bottom() - footer_h),
         );
         if content.width() < 40.0 || content.height() < 30.0 {
             return;
         }
         let mut c = region_ui(&mut region, content, "left_content", Layout::top_down(Align::Min));
-        ScrollArea::vertical()
-                    .id_salt("studio_left_scroll")
-                    .auto_shrink([false, false])
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-                    .show(&mut c, |ui| {
-                        // Gutter an toàn 10px bên phải để viền nút/khung không bị clip.
-                        let w = (ui.available_width() - 10.0).max(120.0);
-                        ui.set_width(w);
-                        ui.set_max_width(w);
-                        ui.add_space(4.0);
-                        let (step, title, desc) = match self.tab {
-                            Tab::Translation => (
-                                "Bước 2/4",
-                                "Dịch phụ đề",
-                                "Dịch theo ngữ cảnh toàn bộ file phụ đề.",
-                            ),
-                            Tab::Subtitle => (
-                                "Bước 3/4",
-                                "Phụ đề",
-                                "Chỉnh nội dung, thời gian và hiển thị phụ đề.",
-                            ),
-                            Tab::Dubbing => (
-                                "Bước 4/4",
-                                "Lồng tiếng",
-                                "Tạo giọng đọc cho từng câu phụ đề.",
-                            ),
-                            Tab::Export => (
-                                "Xuất bản",
-                                "Xuất video",
-                                "Thiết lập định dạng và kết xuất video.",
-                            ),
-                            _ => (
-                                "Bước 1/4",
-                                "Nhận dạng",
-                                "Tạo phụ đề từ âm thanh hoặc chữ trên hình.",
-                            ),
-                        };
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(title)
-                                        .font(theme::font_semibold(17.0))
-                                        .color(theme::text()),
-                                )
-                                .wrap(),
-                            );
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(step)
-                                        .font(theme::font_medium(11.0))
-                                        .color(theme::muted()),
-                                )
-                                .wrap(),
-                            );
-                        });
-                        ui.add_space(2.0);
-                        note(ui, desc, theme::muted(), 11.5);
-                        ui.add_space(10.0);
-                        ui.set_width(ui.available_width());
-                        match self.tab {
-                            Tab::Recognition => self.tab_recognition(ui, ctx, p),
-                            Tab::Translation => self.tab_translation(ui, ctx, p),
-                            Tab::Subtitle => self.tab_subtitle(ui, ctx, p),
-                            Tab::Dubbing => self.tab_dubbing(ui, ctx, p),
-                            Tab::Export => self.tab_export(ui, ctx, p),
-                            _ => self.tab_recognition(ui, ctx, p),
-                        }
-                        ui.add_space(20.0);
-                    });
+        if self.tab == Tab::Subtitle {
+            // Danh sách phụ đề có vùng cuộn riêng.
+            c.set_width((content.width() - 8.0).max(120.0));
+            egui::CollapsingHeader::new("Nhập / xuất SRT và công cụ").show(&mut c, |ui| {
+                ScrollArea::vertical()
+                    .id_salt("subtitle_tools_scroll")
+                    .max_height(260.0)
+                    .show(ui, |ui| self.subtitle_tools(ui, p));
+            });
+            let before = self.selected_segment.clone();
+            self.segments_panel(&mut c, p);
+            if self.selected_segment != before {
+                if let Some(id) = self.selected_segment.clone() {
+                    self.tl_sel = TlSel::Segment(id);
+                }
+            }
+        } else {
+            ScrollArea::vertical()
+                .id_salt("studio_left_scroll")
+                .auto_shrink([false, false])
+                .show(&mut c, |ui| {
+                    let w = (ui.available_width() - 4.0).max(120.0);
+                    ui.set_width(w);
+                    ui.set_max_width(w);
+                    match self.tab {
+                        Tab::Recognition => self.tab_recognition(ui, ctx, p),
+                        Tab::Translation => self.tab_translation(ui, ctx, p),
+                        Tab::Dubbing => self.tab_dubbing(ui, ctx, p),
+                        Tab::Design => self.right_design_ui(ui, p),
+                        Tab::Music => self.tab_music(ui, ctx, p),
+                        _ => {}
+                    }
+                    ui.add_space(12.0);
+                });
+        }
 
-        // ---- pinned footer: progress + important action ----
-        let footer_top = rect.bottom() - footer_h;
-        region.painter().rect_filled(
-            Rect::from_min_max(
-                Pos2::new(rect.left(), footer_top),
-                Pos2::new(rect.right() - 1.0, footer_top + 1.0),
-            ),
-            0,
-            theme::line(),
+        let footer = Rect::from_min_max(
+            Pos2::new(rect.left() + 12.0, rect.bottom() - footer_h + 4.0),
+            Pos2::new(rect.right() - 12.0, rect.bottom() - 4.0),
         );
-        let footer_rect = Rect::from_min_max(
-            Pos2::new(rect.left() + 20.0, footer_top + 9.0),
-            Pos2::new(rect.right() - 22.0, rect.bottom() - 8.0),
-        );
-        let mut pin_primary = false;
+        let mut clicked = false;
         {
-            let mut f = region_ui(&mut region, footer_rect, "left_footer", Layout::top_down(Align::Min));
-            f.set_width(footer_rect.width());
-            f.set_max_width(footer_rect.width());
+            let mut f = region_ui(&mut region, footer, "left_footer", Layout::top_down(Align::Min));
+            f.set_width(footer.width());
             f.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
             if let Some((frac, label)) = &banner {
                 f.add(
@@ -1532,188 +1400,162 @@ impl App {
                     )
                     .truncate(),
                 );
-                let (bar_rect, _) = f.allocate_exact_size(
-                    Vec2::new(f.available_width(), 8.0),
-                    Sense::hover(),
+                f.add(
+                    egui::ProgressBar::new(*frac)
+                        .desired_width(footer.width())
+                        .desired_height(4.0)
+                        .fill(theme::accent()),
                 );
-                f.painter()
-                    .rect_filled(bar_rect, CornerRadius::same(4), theme::panel3());
-                let fw = bar_rect.width() * frac.clamp(0.0, 1.0);
-                if fw > 0.5 {
-                    let fill = Rect::from_min_size(
-                        bar_rect.min,
-                        Vec2::new(fw.max(6.0).min(bar_rect.width()), bar_rect.height()),
-                    );
-                    f.painter()
-                        .rect_filled(fill, CornerRadius::same(4), theme::accent());
-                }
-                f.add_space(2.0);
             }
-            let (primary_ic, primary_label) = match self.tab {
-                Tab::Translation => (Ic::Languages, "Dịch toàn bộ (AI)".to_string()),
-                Tab::Subtitle => (Ic::Captions, "Lưu phụ đề".to_string()),
-                Tab::Dubbing => (
-                    Ic::MicVocal,
-                    "Tạo lồng tiếng (tất cả câu còn thiếu)".to_string(),
-                ),
-                Tab::Export => (Ic::Download, "Xuất video".to_string()),
-                _ => (
-                    Ic::AudioLines,
-                    if p.recognition_engine == "rapidocr" {
-                        "Bắt đầu quét OCR".to_string()
-                    } else {
-                        "Bắt đầu nhận dạng Whisper".to_string()
-                    },
-                ),
-            };
-            if icons::btn_full(
-                &mut f,
-                Some(primary_ic),
-                &primary_label,
-                icons::Btn::Primary,
-                30.0,
-            ) {
-                pin_primary = true;
+            if let Some((ic, label)) = primary {
+                clicked = icons::btn_full(&mut f, Some(ic), label, Btn::Primary, 34.0);
             }
         }
-        if pin_primary {
-            match self.tab {
-                Tab::Recognition => self.start_recognition(ctx, p),
-                Tab::Translation => {
-                    if p.segments.is_empty() {
-                        self.toast_err("Chưa có câu phụ đề để dịch.");
-                    } else {
-                        self.enqueue_for(p, "translation", json!({"ids": []}));
-                    }
+        if !clicked {
+            return;
+        }
+        match self.tab {
+            Tab::Recognition => self.start_recognition(ctx, p),
+            Tab::Translation => {
+                if p.segments.is_empty() {
+                    self.toast_err("Chưa có câu phụ đề để dịch.");
+                } else {
+                    self.enqueue_for(p, "translation", json!({"ids": []}));
                 }
-                Tab::Subtitle => {
-                    if self.save_current(p, true) {
-                        self.toast("Đã lưu dự án và phụ đề");
-                    }
-                }
-                Tab::Dubbing => {
-                    if p.segments.is_empty() {
-                        self.toast_err("Chưa có câu phụ đề để lồng tiếng.");
-                    } else {
-                        self.enqueue_for(p, "dubbing", json!({"ids": []}));
-                    }
-                }
-                Tab::Export => {
-                    if p.media.is_none() {
-                        self.toast_err("Hãy nhập media trước khi xuất video.");
-                    } else {
-                        let payload = json!({ "options": self.export.clone() });
-                        self.enqueue_for(p, "export", payload);
-                    }
-                }
-                _ => {}
             }
+            Tab::Subtitle => {
+                let id = Self::add_segment_at(p, self.playhead);
+                self.selected_segment = Some(id.clone());
+                self.tl_sel = TlSel::Segment(id);
+            }
+            Tab::Dubbing => {
+                if p.segments.is_empty() {
+                    self.toast_err("Chưa có câu phụ đề để lồng tiếng.");
+                } else {
+                    self.enqueue_for(p, "dubbing", json!({"ids": []}));
+                }
+            }
+            _ => {}
         }
     }
 }
 
 impl App {
-    fn right_shell(&mut self, ui: &mut Ui, ctx: &Context, p: &mut Project, rect: Rect) {
+    fn right_shell(&mut self, ui: &mut Ui, _ctx: &Context, p: &mut Project, rect: Rect) {
         let mut region = region_ui(ui, rect, "studio_right", Layout::top_down(Align::Min));
-        region.painter().rect_filled(rect, 0, theme::panel());
+        region
+            .painter()
+            .rect_filled(rect, CornerRadius::same(6), theme::panel());
+
+        // Nội dung bảng phụ thuộc vào mục đang chọn.
+        let layer = matches!(self.tl_sel, TlSel::Layer(_));
+        let segment = !layer
+            && (matches!(self.tl_sel, TlSel::Segment(_)) || self.tab == Tab::Subtitle);
+        let title = if layer {
+            "Thuộc tính lớp"
+        } else if segment {
+            "Phụ đề & giọng đọc"
+        } else {
+            "Chi tiết dự án"
+        };
+        region.painter().text(
+            Pos2::new(rect.left() + 12.0, rect.top() + 17.0),
+            Align2::LEFT_CENTER,
+            title,
+            theme::font_semibold(13.0),
+            theme::text(),
+        );
         region.painter().rect_filled(
-            Rect::from_min_max(
-                Pos2::new(rect.left(), rect.top()),
-                Pos2::new(rect.left() + 1.0, rect.bottom()),
+            Rect::from_min_size(
+                Pos2::new(rect.left(), rect.top() + 34.0),
+                Vec2::new(rect.width(), 1.0),
             ),
             0,
             theme::line(),
         );
         let content = Rect::from_min_max(
-            Pos2::new(rect.left() + 20.0, rect.top() + 12.0),
-            Pos2::new(rect.right() - 4.0, rect.bottom() - 12.0),
+            Pos2::new(rect.left() + 12.0, rect.top() + 42.0),
+            Pos2::new(rect.right() - 4.0, rect.bottom() - 6.0),
         );
         if content.width() < 40.0 || content.height() < 30.0 {
             return;
         }
         let mut c = region_ui(&mut region, content, "right_content", Layout::top_down(Align::Min));
         ScrollArea::vertical()
-                    .id_salt("studio_right_scroll")
-                    .auto_shrink([false, false])
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-                    .show(&mut c, |ui| {
-                        // Gutter an toàn 10px bên phải để viền nút/khung không bị clip.
-                        let w = (ui.available_width() - 10.0).max(120.0);
-                        ui.set_width(w);
-                        ui.set_max_width(w);
-                        ui.add_space(8.0);
-                        self.right_tabs_ui(ui, p);
-                        ui.add_space(12.0);
-                        match self.right_tab {
-                            RightTab::Design => self.right_design_ui(ui, p),
-                            RightTab::Music => self.tab_music(ui, ctx, p),
-                        }
-                        ui.add_space(16.0);
-                    });
-    }
-
-    fn right_tabs_ui(&mut self, ui: &mut Ui, p: &Project) {
-        let w = ui.available_width();
-        Frame::new()
-            .fill(theme::panel2())
-            .stroke(Stroke::new(1.0, theme::line()))
-            .corner_radius(10)
-            .inner_margin(Margin::same(3))
-            .show(ui, |ui| {
-                ui.set_width((w - 6.0).max(60.0));
-                let inner = ui.available_width();
-                let tw = (((inner - 2.0) / 2.0).floor() - 1.0).max(40.0);
-                let mut next: Option<RightTab> = None;
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    if sh::segment_tab(
-                        ui,
-                        "right_design",
-                        Ic::Layers,
-                        "Bố cục & hiệu ứng",
-                        self.right_tab == RightTab::Design,
-                        None,
-                        tw,
-                    ) {
-                        next = Some(RightTab::Design);
-                    }
-                    if sh::segment_tab(
-                        ui,
-                        "right_music",
-                        Ic::ListMusic,
-                        "Nhạc nền",
-                        self.right_tab == RightTab::Music,
-                        Some(p.music.len()),
-                        tw,
-                    ) {
-                        next = Some(RightTab::Music);
-                    }
-                });
-                if let Some(t) = next {
-                    self.right_tab = t;
+            .id_salt("studio_right_scroll")
+            .auto_shrink([false, false])
+            .show(&mut c, |ui| {
+                let w = (ui.available_width() - 4.0).max(120.0);
+                ui.set_width(w);
+                ui.set_max_width(w);
+                if layer {
+                    self.design_inspector(ui, p);
+                } else if segment {
+                    self.segment_editor(ui, p);
+                } else {
+                    self.project_info(ui, p);
                 }
+                ui.add_space(12.0);
             });
     }
+
+    fn project_info(&mut self, ui: &mut Ui, p: &mut Project) {
+        let row = |ui: &mut Ui, label: &str, value: String| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(label).size(12.0).color(theme::muted()));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(value).size(12.0).color(theme::text()))
+                            .truncate(),
+                    );
+                });
+            });
+        };
+        match &p.media {
+            Some(m) => {
+                row(ui, "Tệp", m.name.clone());
+                row(ui, "Thời lượng", format_time(m.duration));
+                row(ui, "Video gốc", format!("{}×{}", m.width as i64, m.height as i64));
+            }
+            None => row(ui, "Media", "Chưa nhập".to_string()),
+        }
+        let translated = p.segments.iter().filter(|s| !s.translation.is_empty()).count();
+        let voiced = p
+            .segments
+            .iter()
+            .filter(|s| !s.audio.is_empty() && s.audio_fingerprint == tts_fingerprint(s))
+            .count();
+        row(ui, "Câu phụ đề", p.segments.len().to_string());
+        row(ui, "Đã dịch", translated.to_string());
+        row(ui, "Đã lồng tiếng", voiced.to_string());
+        row(ui, "Khung xuất", format!("{}×{}", p.canvas.width as i64, p.canvas.height as i64));
+
+        ui.add_space(8.0);
+        ui.label(RichText::new("Tỉ lệ khung hình").size(12.0).color(theme::muted()));
+        ui.horizontal(|ui| {
+            for (label, w, h) in [
+                ("16:9", 1920.0, 1080.0),
+                ("9:16", 1080.0, 1920.0),
+                ("1:1", 1080.0, 1080.0),
+            ] {
+                let active = p.canvas.width == w && p.canvas.height == h;
+                let kind = if active { Btn::Primary } else { Btn::Secondary };
+                if icons::btn_small_w(ui, None, label, kind, 58.0) {
+                    p.canvas.width = w;
+                    p.canvas.height = h;
+                }
+            }
+        });
+        ui.add_space(12.0);
+        ui.label(
+            RichText::new("Chọn một mục trên timeline hoặc khung phát để chỉnh.")
+                .size(12.0)
+                .color(theme::muted()),
+        );
+    }
+
     fn right_design_ui(&mut self, ui: &mut Ui, p: &mut Project) {
         let avail = ui.available_width();
-        ui.add(
-            egui::Label::new(
-                RichText::new("Thiết kế video")
-                    .font(theme::font_semibold(17.0))
-                    .color(theme::text()),
-            )
-            .wrap(),
-        );
-        ui.add_space(1.0);
-        ui.add(
-            egui::Label::new(
-                RichText::new("Thêm lớp, tinh chỉnh bố cục và hiệu ứng.")
-                    .font(theme::font(12.0))
-                    .color(theme::muted()),
-            )
-            .wrap(),
-        );
-        ui.add_space(10.0);
 
         // ---- add layer: equal 2-column Grid, spacing [8, 8] ----
         let col_w = ((avail - 8.0) / 2.0).floor().max(72.0) - 1.0;
@@ -1997,8 +1839,6 @@ impl App {
             }
         }
 
-        ui.add_space(10.0);
-        self.design_inspector(ui, p);
     }
 
     fn ensure_stage_thumb(&mut self, ctx: &Context, p: &Project) {
@@ -2029,13 +1869,10 @@ impl App {
         let mut region = region_ui(ui, rect, "studio_stage", Layout::top_down(Align::Min));
         let painter = region.painter().clone();
 
-        // ---- responsive bars ----
-        let wide_top = rect.width() >= 400.0;
-        let top_h = if rect.width() < 320.0 { 38.0 } else { 44.0 };
-        let status_h = if rect.width() < 260.0 { 28.0 } else { 32.0 };
-        let top_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), top_h));
+        painter.rect_filled(rect, CornerRadius::same(6), theme::panel());
+        let top_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 34.0));
         let status_rect = Rect::from_min_max(
-            Pos2::new(rect.left(), rect.bottom() - status_h),
+            Pos2::new(rect.left(), rect.bottom() - 44.0),
             rect.right_bottom(),
         );
         let host = Rect::from_min_max(
@@ -2051,159 +1888,21 @@ impl App {
         let fit = (((host.width() - pad_x).max(24.0)) / cw)
             .min(((host.height() - pad_y).max(24.0)) / ch);
 
-        // ---- top bar ----
-        painter.rect_filled(top_rect, 0, theme::bg());
+        painter.text(
+            Pos2::new(top_rect.left() + 12.0, top_rect.center().y),
+            Align2::LEFT_CENTER,
+            "Trình phát",
+            theme::font_semibold(13.0),
+            theme::text(),
+        );
         painter.rect_filled(
-            Rect::from_min_max(
+            Rect::from_min_size(
                 Pos2::new(top_rect.left(), top_rect.bottom() - 1.0),
-                top_rect.right_bottom(),
+                Vec2::new(top_rect.width(), 1.0),
             ),
             0,
             theme::line(),
         );
-        {
-            let pct_text = format!(
-                "{:.0}%",
-                (fit * self.preview_zoom.clamp(0.25, 4.0) * 100.0).max(1.0)
-            );
-            let pct_w = (painter
-                .layout_no_wrap(
-                    pct_text.clone(),
-                    theme::font_medium(12.0),
-                    theme::text(),
-                )
-                .size()
-                .x
-                + 16.0)
-                .clamp(40.0, 64.0);
-            let reset_w = if wide_top {
-                painter
-                    .layout_no_wrap(
-                        "Vừa khung".to_owned(),
-                        theme::font_medium(12.0),
-                        theme::text(),
-                    )
-                    .size()
-                    .x
-                    + 40.0
-            } else {
-                30.0
-            };
-            let cluster_w = 30.0 + 4.0 + pct_w + 4.0 + 30.0 + 4.0 + reset_w;
-            let cluster_rect = Rect::from_min_max(
-                Pos2::new(
-                    (top_rect.right() - 8.0 - cluster_w).max(top_rect.left() + 4.0),
-                    top_rect.top() + 1.0,
-                ),
-                Pos2::new(top_rect.right() - 8.0, top_rect.bottom() - 1.0),
-            );
-            // left info (elided to whatever room is left of the zoom cluster)
-            let info_rect = Rect::from_min_max(
-                Pos2::new(top_rect.left() + 12.0, top_rect.top() + 1.0),
-                Pos2::new((cluster_rect.left() - 8.0).max(top_rect.left() + 12.0), top_rect.bottom() - 1.0),
-            );
-            let info_w = info_rect.width();
-            if info_w >= 40.0 {
-                let lp = painter.with_clip_rect(info_rect);
-                let mut x = info_rect.left();
-                let cy = info_rect.center().y;
-                if wide_top && info_w >= 130.0 {
-                    let f = theme::font_medium(13.0);
-                    let g = lp.layout_no_wrap("Xem trước".to_owned(), f.clone(), theme::muted());
-                    let w = g.size().x;
-                    lp.galley(Pos2::new(x, cy - g.size().y / 2.0), g, theme::muted());
-                    x += w + 8.0;
-                }
-                let dims = format!(
-                    "{} × {}",
-                    p.canvas.width as i64, p.canvas.height as i64
-                );
-                let dfont = theme::font(12.0);
-                let rem = info_rect.right() - x;
-                if rem >= 28.0 {
-                    let shown = super::elide_for_width(&region, &dims, &dfont, rem);
-                    let dg = lp.layout_no_wrap(shown, dfont, theme::muted());
-                    lp.galley(
-                        Pos2::new(x, cy - dg.size().y / 2.0),
-                        dg,
-                        theme::muted(),
-                    );
-                }
-            }
-            // right zoom cluster
-            let mut actions = region_ui(
-                &mut region,
-                cluster_rect,
-                "stage_top_actions",
-                Layout::right_to_left(Align::Center),
-            );
-            actions.spacing_mut().item_spacing.x = 4.0;
-            if wide_top {
-                if icons::btn_small(
-                    &mut actions,
-                    Some(Ic::RotateCcw),
-                    "Vừa khung",
-                    Btn::Secondary,
-                ) {
-                    self.preview_zoom = 1.0;
-                }
-            } else if icons::icon_btn(
-                &mut actions,
-                Ic::RotateCcw,
-                15.0,
-                false,
-                true,
-                "Vừa khung",
-            ) {
-                self.preview_zoom = 1.0;
-            }
-            let (zr, _) = actions.allocate_exact_size(Vec2::new(pct_w, 28.0), Sense::hover());
-            let zresp = actions.interact(zr, Id::new("stage_zoom_pct"), Sense::click());
-            if zresp.hovered() {
-                actions
-                    .painter()
-                    .rect_filled(zr, CornerRadius::same(6), theme::panel3());
-                actions.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                let _ = zresp
-                    .clone()
-                    .on_hover_text("Tỉ lệ hiển thị thực tế · bấm để về 100%");
-            }
-            let clipz = actions.painter().with_clip_rect(zr);
-            clipz.text(
-                zr.center(),
-                Align2::CENTER_CENTER,
-                &pct_text,
-                theme::font_medium(12.0),
-                if zresp.hovered() {
-                    theme::text()
-                } else {
-                    theme::muted()
-                },
-            );
-            if zresp.clicked() {
-                self.preview_zoom = 1.0;
-            }
-            if icons::icon_btn(
-                &mut actions,
-                Ic::Plus,
-                15.0,
-                false,
-                true,
-                "Phóng to",
-            ) {
-                self.preview_zoom = (self.preview_zoom + 0.25).min(4.0);
-            }
-            if icons::icon_btn(
-                &mut actions,
-                Ic::Minus,
-                15.0,
-                false,
-                true,
-                "Thu nhỏ",
-            ) {
-                self.preview_zoom = (self.preview_zoom - 0.25).max(0.25);
-            }
-        }
 
         // ---- stage host / canvas ----
         painter.rect_filled(host, 0, theme::stage());
@@ -2813,6 +2512,7 @@ impl App {
             && !self.show_versions
             && !self.show_presets
             && !self.show_jobs
+            && !self.show_export
             && !self.feature_menu
         {
             let (nx, ny) = ctx.input(|i| {
@@ -2891,16 +2591,78 @@ impl App {
             }
         }
 
-        // ---- status bar ----
-        painter.rect_filled(status_rect, 0, theme::panel());
-        painter.rect_filled(
-            Rect::from_min_max(
-                status_rect.left_top(),
-                Pos2::new(status_rect.right(), status_rect.top() + 1.0),
-            ),
-            0,
-            theme::line(),
-        );
+        // ---- thanh điều khiển trình phát ----
+        {
+            let cy = status_rect.center().y;
+            let now = format_time(self.playhead);
+            let g = painter.layout_no_wrap(now, theme::font_medium(12.0), theme::accent());
+            let gw = g.size().x;
+            painter.galley(
+                Pos2::new(status_rect.left() + 12.0, cy - g.size().y / 2.0),
+                g,
+                theme::accent(),
+            );
+            painter.text(
+                Pos2::new(status_rect.left() + 12.0 + gw + 4.0, cy),
+                Align2::LEFT_CENTER,
+                format!("/ {}", format_time(dur)),
+                theme::font(12.0),
+                theme::muted(),
+            );
+
+            let mid = Rect::from_center_size(status_rect.center(), Vec2::new(104.0, 34.0));
+            let mut t = region_ui(&mut region, mid, "player_transport", Layout::left_to_right(Align::Center));
+            t.spacing_mut().item_spacing.x = 4.0;
+            if icons::icon_btn(&mut t, Ic::SkipBack, 15.0, false, true, "Về đầu") {
+                self.playhead = 0.0;
+                self.last_tick = Instant::now();
+            }
+            let play = if self.playing { Ic::Pause } else { Ic::Play };
+            if icons::icon_btn(&mut t, play, 18.0, false, true, "Phát / dừng (Space)") {
+                self.toggle_play(p);
+            }
+            if icons::icon_btn(&mut t, Ic::SkipForward, 15.0, false, true, "Đến cuối") {
+                self.playhead = dur;
+                self.last_tick = Instant::now();
+            }
+
+            let right = Rect::from_min_max(
+                Pos2::new(mid.right() + 4.0, status_rect.top()),
+                Pos2::new(status_rect.right() - 6.0, status_rect.bottom()),
+            );
+            let mut a = region_ui(&mut region, right, "player_view", Layout::right_to_left(Align::Center));
+            a.spacing_mut().item_spacing.x = 2.0;
+            if icons::icon_btn(&mut a, Ic::RotateCcw, 14.0, false, true, "Vừa khung") {
+                self.preview_zoom = 1.0;
+            }
+            if icons::icon_btn(&mut a, Ic::Plus, 14.0, false, true, "Phóng to") {
+                self.preview_zoom = (self.preview_zoom + 0.25).min(4.0);
+            }
+            if rect.width() >= 520.0 {
+                let pct = (fit * self.preview_zoom.clamp(0.25, 4.0) * 100.0).max(1.0);
+                a.label(RichText::new(format!("{:.0}%", pct)).size(11.5).color(theme::muted()));
+            }
+            if icons::icon_btn(&mut a, Ic::Minus, 14.0, false, true, "Thu nhỏ") {
+                self.preview_zoom = (self.preview_zoom - 0.25).max(0.25);
+            }
+            if rect.width() >= 620.0 {
+                a.spacing_mut().slider_width = 70.0;
+                let r = a.add(
+                    egui::Slider::new(&mut self.preview_volume, 0.0..=1.0)
+                        .show_value(false)
+                        .trailing_fill(true),
+                );
+                if r.changed() && self.preview_volume > 0.0 {
+                    self.preview_muted = false;
+                }
+            }
+            let vol = if self.preview_muted { Ic::VolumeX } else { Ic::Volume2 };
+            if icons::icon_btn(&mut a, vol, 15.0, self.preview_muted, true, "Bật / tắt tiếng") {
+                self.preview_muted = !self.preview_muted;
+            }
+        }
+
+        // ---- nút cảnh báo ở góc trên trình phát ----
         let warns = warnings(p);
         let wcount = warns.len();
         let (full_info, info_col, info_ic): (String, Color32, Ic) = match &p.media {
@@ -2945,8 +2707,8 @@ impl App {
         let pw = 10.0 + 13.0 + 5.0 + ptw + 10.0;
         let pill_rect = Rect::from_min_size(
             Pos2::new(
-                (status_rect.right() - 10.0 - pw).max(status_rect.left() + 4.0),
-                status_rect.center().y - 11.0 + 0.5,
+                (top_rect.right() - 8.0 - pw).max(top_rect.left() + 4.0),
+                top_rect.center().y - 11.0,
             ),
             Vec2::new(pw, 22.0),
         );
@@ -3020,54 +2782,17 @@ impl App {
                 self.show_warnings = false;
             }
         }
-        // info (left of the pill, elided)
-        {
-            let ix = status_rect.left() + 12.0;
-            let max_text_w = pill_rect.left() - 8.0 - (ix + 14.0 + 6.0);
-            if max_text_w >= 12.0 && status_rect.width() >= 120.0 {
-                sh::paint_icon_center(
-                    &mut region,
-                    info_ic,
-                    Pos2::new(ix + 7.0, status_rect.center().y + 0.5),
-                    13.0,
-                    info_col,
-                    1.8,
-                );
-                let font = theme::font(12.0);
-                let shown = super::elide_for_width(&region, &full_info, &font, max_text_w);
-                let info_rect = Rect::from_min_max(
-                    Pos2::new(ix + 20.0, status_rect.top() + 1.0),
-                    Pos2::new(pill_rect.left() - 8.0, status_rect.bottom()),
-                );
-                painter.with_clip_rect(info_rect).text(
-                    Pos2::new(ix + 20.0, status_rect.center().y + 0.5),
-                    Align2::LEFT_CENTER,
-                    &shown,
-                    font,
-                    info_col,
-                );
-                if shown != full_info && status_rect.width() >= 200.0 {
-                    let iresp = region.interact(
-                        info_rect,
-                        Id::new("stage_status_info"),
-                        Sense::hover(),
-                    );
-                    let _ = iresp.on_hover_text(&full_info);
-                }
-            }
-        }
-
         // ---- warnings popup (click on "N cảnh báo") ----
         if self.show_warnings && !self.db_changed {
             let scr = ctx.content_rect();
             let pop_w = (scr.width() - 24.0).clamp(220.0, 340.0);
             let lo = (pop_w + 8.0).min(scr.right() - 8.0);
             let anchor_x = pill_rect.right().clamp(lo, (scr.right() - 8.0).max(lo));
-            let anchor_y = (status_rect.top() - 6.0).max(scr.top() + 60.0);
+            let anchor_y = pill_rect.bottom() + 6.0;
             let mut close = false;
             let area = egui::Area::new(Id::new("stage_warnings_popup"))
                 .order(egui::Order::Foreground)
-                .pivot(Align2::RIGHT_BOTTOM)
+                .pivot(Align2::RIGHT_TOP)
                 .fixed_pos(Pos2::new(anchor_x, anchor_y))
                 .show(ctx, |ui| {
                     Frame::new()
@@ -3383,13 +3108,8 @@ impl App {
         }
         let mut region = region_ui(ui, rect, "studio_timeline", Layout::top_down(Align::Min));
         let painter = region.painter().clone();
-        painter.rect_filled(rect, 0, theme::panel());
-        painter.rect_filled(
-            Rect::from_min_max(rect.left_top(), Pos2::new(rect.right(), rect.top() + 1.0)),
-            0,
-            theme::line(),
-        );
-        let bar_h = 46.0_f32.min(rect.height());
+        painter.rect_filled(rect, CornerRadius::same(6), theme::panel());
+        let bar_h = 40.0_f32.min(rect.height());
         let bar_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), bar_h));
         painter.rect_filled(
             Rect::from_min_max(
@@ -3402,81 +3122,61 @@ impl App {
         let dur = p.media.as_ref().map(|m| m.duration).unwrap_or(0.0).max(0.0);
         let total_dur = if dur > 0.0 { dur } else { 30.0 };
 
-        // ---- toolbar geometry (measured so clusters never clip/overlap) ----
-        let title_font = theme::font_semibold(13.5);
-        let count_font = theme::font(12.0);
-        let title_w = painter
-            .layout_no_wrap("Timeline".to_owned(), title_font.clone(), theme::text())
-            .size()
-            .x;
-        let count_txt = format!("{} câu", p.segments.len());
-        let count_w = painter
-            .layout_no_wrap(count_txt.clone(), count_font.clone(), theme::muted())
-            .size()
-            .x;
-        let left_x0 = bar_rect.left() + 14.0;
-        let left_w = title_w + 6.0 + count_w;
-        let left_x1 = left_x0 + left_w;
-
-        let pct_label = format!("{:.0}%", self.timeline_zoom * 100.0);
-        let pct_font = theme::font_medium(12.0);
-        let pct_w = painter
-            .layout_no_wrap(pct_label.clone(), pct_font.clone(), theme::text())
-            .size()
-            .x
-            + 8.0;
-        let icon_side = 30.0_f32;
-        let gap = 4.0_f32;
-        let right_x1 = bar_rect.right() - 10.0;
-        // right cluster: [minus] [pct] [plus] | [cut] [copy] [delete]
-        let right_w = icon_side * 5.0 + 1.0 + pct_w + gap * 6.0;
-        let right_x0 = right_x1 - right_w;
-        let cy_bar = bar_rect.center().y - 0.5;
-
-        // Auto pipeline button in the timeline header (left of the right cluster).
-        let auto_w = 158.0_f32;
-        let auto_gap = 8.0_f32;
-        let auto_rect = Rect::from_min_max(
-            Pos2::new(right_x0 - auto_gap - auto_w, bar_rect.top() + 8.0),
-            Pos2::new(right_x0 - auto_gap, bar_rect.bottom() - 8.0),
-        );
-        let content_right = (auto_rect.left() - 8.0).max(left_x0);
-
-        // left title (clipped before the auto button / right cluster)
+        // ---- thanh công cụ: sửa bên trái, tự động + thu phóng bên phải ----
         {
-            let clip = Rect::from_min_max(
-                Pos2::new(left_x0, bar_rect.top() + 1.0),
-                Pos2::new(content_right, bar_rect.bottom() - 1.0),
+            let lr = Rect::from_min_max(
+                Pos2::new(bar_rect.left() + 8.0, bar_rect.top()),
+                Pos2::new(bar_rect.center().x, bar_rect.bottom()),
             );
-            let lp = painter.with_clip_rect(clip);
-            let g1 = lp.layout_no_wrap("Timeline".to_owned(), title_font, theme::text());
-            lp.galley(
-                Pos2::new(left_x0, cy_bar - g1.size().y / 2.0),
-                g1,
-                theme::text(),
-            );
-            let g2 = lp.layout_no_wrap(count_txt, count_font, theme::muted());
-            lp.galley(
-                Pos2::new(left_x0 + title_w + 6.0, cy_bar - g2.size().y / 2.0),
-                g2,
-                theme::muted(),
-            );
-        }
+            let mut l = region_ui(&mut region, lr, "tl_edit", Layout::left_to_right(Align::Center));
+            l.spacing_mut().item_spacing.x = 2.0;
+            let can_undo = !self.undo.is_empty();
+            if icons::icon_btn(&mut l, Ic::Undo2, 15.0, false, can_undo, "Hoàn tác (Ctrl+Z)") {
+                self.undo_step(p);
+            }
+            let can_redo = !self.redo.is_empty();
+            if icons::icon_btn(&mut l, Ic::Redo2, 15.0, false, can_redo, "Làm lại (Ctrl+Shift+Z)") {
+                self.redo_step(p);
+            }
+            sh::v_divider(&mut l);
+            let can_cut = self.can_cut(p);
+            if icons::icon_btn(&mut l, Ic::Scissors, 15.0, false, can_cut, "Cắt tại đầu phát (S)") {
+                self.tl_cut(p);
+            }
+            let has_sel = self.tl_has_sel(p);
+            if icons::icon_btn(&mut l, Ic::Copy, 15.0, false, has_sel, "Nhân bản (Ctrl+D)") {
+                self.tl_duplicate(p);
+            }
+            if icons::icon_btn(&mut l, Ic::Trash, 15.0, false, has_sel, "Xóa (Delete)") {
+                self.tl_delete(p);
+            }
 
-        {
-            let mut au = region_ui(
-                &mut region,
-                auto_rect,
-                "tl_auto",
-                Layout::left_to_right(Align::Center),
+            let rr = Rect::from_min_max(
+                Pos2::new(bar_rect.center().x, bar_rect.top()),
+                Pos2::new(bar_rect.right() - 8.0, bar_rect.bottom()),
             );
+            let mut r = region_ui(&mut region, rr, "tl_view", Layout::right_to_left(Align::Center));
+            r.spacing_mut().item_spacing.x = 4.0;
+            if icons::icon_btn(&mut r, Ic::Plus, 14.0, false, true, "Phóng to timeline") {
+                self.timeline_zoom = (self.timeline_zoom * 1.5).min(20.0);
+            }
+            r.spacing_mut().slider_width = 110.0;
+            r.add(
+                egui::Slider::new(&mut self.timeline_zoom, 0.25..=20.0)
+                    .logarithmic(true)
+                    .show_value(false),
+            );
+            if icons::icon_btn(&mut r, Ic::Minus, 14.0, false, true, "Thu nhỏ timeline") {
+                self.timeline_zoom = (self.timeline_zoom / 1.5).max(0.25);
+            }
+            sh::v_divider(&mut r);
             let running = self.auto_pipeline.is_some();
             let (ic, label, kind) = if running {
-                (Ic::X, "Dừng tự động", icons::Btn::DangerSoft)
+                (Ic::X, "Dừng tự động", Btn::DangerSoft)
             } else {
-                (Ic::ListChecks, "Tự động toàn bộ", icons::Btn::Soft)
+                (Ic::ListChecks, "Tự động toàn bộ", Btn::Soft)
             };
-            if icons::btn_small_icon_w(&mut au, Some(ic), label, kind, auto_w) {
+            if icons::btn_small_w(&mut r, Some(ic), label, kind, 150.0) {
                 if running {
                     self.stop_auto_pipeline();
                 } else {
@@ -3484,227 +3184,6 @@ impl App {
                     self.auto_source_platform = self.settings.use_platform_ai;
                     self.show_auto_modal = true;
                 }
-            }
-        }
-
-        // center transport (responsive: shrink/hide slider first, then hide time/mute/skips)
-        {
-            let cs0 = (left_x1 + 8.0).max(bar_rect.left() + 8.0);
-            let cs1 = content_right.min(bar_rect.right() - 8.0);
-            let avail_c = (cs1 - cs0).max(0.0);
-            let time_full = format!("{} / {}", format_time(self.playhead), format_time(dur));
-            let time_font = theme::font_medium(12.0);
-            let want_time = painter
-                .layout_no_wrap(time_full.clone(), time_font.clone(), theme::text())
-                .size()
-                .x
-                + 8.0;
-            let mut show_skips = false;
-            let mut show_mute = false;
-            let mut show_time = false;
-            let mut slider_w = 0.0_f32;
-            if avail_c >= 180.0 + want_time {
-                show_skips = true;
-                show_mute = true;
-                show_time = true;
-                slider_w = (avail_c - (144.0 + want_time)).clamp(36.0, 100.0);
-            } else if avail_c >= 140.0 + want_time {
-                show_skips = true;
-                show_mute = true;
-                show_time = true;
-            } else if avail_c >= 106.0 + want_time {
-                show_skips = true;
-                show_time = true;
-            } else if avail_c >= 30.0 + 34.0 + 30.0 + 8.0 {
-                show_skips = true;
-            }
-            let mut parts: Vec<f32> = Vec::new();
-            if show_skips {
-                parts.push(30.0);
-                parts.push(34.0);
-                parts.push(30.0);
-            }
-            if show_time {
-                parts.push(want_time);
-            }
-            if show_mute {
-                parts.push(30.0);
-            }
-            if slider_w > 0.0 {
-                parts.push(slider_w);
-            }
-            if parts.is_empty() {
-                parts.push(34.0);
-            }
-            let total_w: f32 = parts.iter().sum::<f32>()
-                + gap * (parts.len().saturating_sub(1)) as f32;
-            let tx0 = cs0 + ((avail_c - total_w) * 0.5).max(0.0);
-            let tr_rect = Rect::from_min_max(
-                Pos2::new(tx0, bar_rect.top() + 1.0),
-                Pos2::new(
-                    (tx0 + total_w).min(bar_rect.right() - 2.0),
-                    bar_rect.bottom() - 1.0,
-                ),
-            );
-            let mut tr = region_ui(
-                &mut region,
-                tr_rect,
-                "tl_transport",
-                Layout::left_to_right(Align::Center),
-            );
-            tr.spacing_mut().item_spacing.x = gap;
-            if show_skips {
-                if icons::icon_btn(&mut tr, Ic::SkipBack, 15.0, false, true, "Về đầu") {
-                    self.playhead = 0.0;
-                    self.last_tick = Instant::now();
-                }
-            }
-            {
-                let (pr, _) = tr.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
-                let pid = Id::new("tl_play_btn");
-                let presp = tr.interact(pr, pid, Sense::click());
-                let pcol = if presp.hovered() {
-                    theme::primary_hover()
-                } else {
-                    theme::primary()
-                };
-                tr.painter().circle_filled(pr.center(), 15.0, pcol);
-                sh::paint_icon_center(
-                    &mut tr,
-                    if self.playing { Ic::Pause } else { Ic::Play },
-                    pr.center()
-                        + if self.playing {
-                            Vec2::ZERO
-                        } else {
-                            Vec2::new(1.0, 0.0)
-                        },
-                    14.0,
-                    Color32::WHITE,
-                    2.2,
-                );
-                if presp.hovered() {
-                    tr.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                }
-                if presp.clicked() {
-                    if !self.playing && dur > 0.0 && self.playhead >= dur - 0.02 {
-                        self.playhead = 0.0;
-                    }
-                    self.playing = !self.playing;
-                    self.last_tick = Instant::now();
-                }
-            }
-            if show_skips {
-                if icons::icon_btn(&mut tr, Ic::SkipForward, 15.0, false, true, "Đến cuối") {
-                    self.playhead = dur;
-                    self.last_tick = Instant::now();
-                }
-            }
-            if show_time {
-                let (t_rect, _) =
-                    tr.allocate_exact_size(Vec2::new(want_time, 22.0), Sense::hover());
-                let tg = tr
-                    .painter()
-                    .layout_no_wrap(time_full, time_font, theme::text());
-                let tp = tr.painter().with_clip_rect(t_rect);
-                tp.galley(
-                    Pos2::new(
-                        t_rect.center().x - tg.size().x / 2.0,
-                        t_rect.center().y - tg.size().y / 2.0,
-                    ),
-                    tg,
-                    theme::text(),
-                );
-            }
-            if show_mute {
-                if icons::icon_btn(
-                    &mut tr,
-                    if self.preview_muted {
-                        Ic::VolumeX
-                    } else {
-                        Ic::Volume2
-                    },
-                    16.0,
-                    self.preview_muted,
-                    true,
-                    if self.preview_muted {
-                        "Bật tiếng"
-                    } else {
-                        "Tắt tiếng"
-                    },
-                ) {
-                    self.preview_muted = !self.preview_muted;
-                }
-            }
-            if slider_w > 0.0 {
-                let mut vresp = None;
-                tr.scope(|ui| {
-                    ui.spacing_mut().slider_width = slider_w;
-                    ui.spacing_mut().slider_rail_height = 6.0;
-                    let v = ui.visuals_mut();
-                    v.selection.bg_fill = theme::accent();
-                    v.widgets.inactive.bg_fill = theme::line_strong();
-                    v.widgets.inactive.fg_stroke = Stroke::new(2.0, theme::accent());
-                    v.widgets.hovered.bg_fill = theme::accent();
-                    v.widgets.hovered.fg_stroke = Stroke::new(2.0, theme::panel());
-                    v.widgets.active.bg_fill = theme::accent();
-                    v.widgets.active.fg_stroke = Stroke::new(2.0, Color32::WHITE);
-                    let r = ui.add(
-                        egui::Slider::new(&mut self.preview_volume, 0.0..=1.0)
-                            .show_value(false)
-                            .trailing_fill(true),
-                    );
-                    vresp = Some(r);
-                });
-                if let Some(r) = vresp {
-                    if r.changed() && self.preview_volume > 0.0 {
-                        self.preview_muted = false;
-                    }
-                    if r.hovered() {
-                        let _ = r.on_hover_text("Âm lượng");
-                    }
-                }
-            }
-        }
-
-        // ---- right actions ----
-        {
-            let rr = Rect::from_min_max(
-                Pos2::new(right_x0, bar_rect.top() + 1.0),
-                Pos2::new(right_x1, bar_rect.bottom() - 1.0),
-            );
-            let mut rt = region_ui(
-                &mut region,
-                rr,
-                "tl_actions",
-                Layout::right_to_left(Align::Center),
-            );
-            rt.spacing_mut().item_spacing.x = gap;
-            let has_sel = self.tl_has_sel(p);
-            if icons::icon_btn(&mut rt, Ic::Trash, 15.0, false, has_sel, "Xóa mục đã chọn") {
-                self.tl_delete(p);
-            }
-            if icons::icon_btn(&mut rt, Ic::Copy, 15.0, false, has_sel, "Nhân bản mục đã chọn") {
-                self.tl_duplicate(p);
-            }
-            let can_cut = self.can_cut(p);
-            if icons::icon_btn(&mut rt, Ic::Scissors, 15.0, false, can_cut, "Cắt tại playhead (S)") {
-                self.tl_cut(p);
-            }
-            let (dr, _) = rt.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
-            rt.painter().rect_filled(dr, 0, theme::line());
-            if icons::icon_btn(&mut rt, Ic::Plus, 15.0, false, true, "Phóng to timeline") {
-                self.timeline_zoom = (self.timeline_zoom * 1.5).min(20.0);
-            }
-            let (zr, _) = rt.allocate_exact_size(Vec2::new(pct_w, 22.0), Sense::hover());
-            rt.painter().with_clip_rect(zr).text(
-                zr.center(),
-                Align2::CENTER_CENTER,
-                &pct_label,
-                pct_font,
-                theme::muted(),
-            );
-            if icons::icon_btn(&mut rt, Ic::Minus, 15.0, false, true, "Thu nhỏ timeline") {
-                self.timeline_zoom = (self.timeline_zoom / 1.5).max(0.25);
             }
         }
 
@@ -3832,7 +3311,7 @@ impl App {
                 }
 
                 let mut hits: Vec<TlHit> = Vec::new();
-                let row_y = |row: usize| top + RULER_H + row as f32 * TRACK_H;
+                let row_y = |row: usize| top + RULER_H + ROW_POS[row] as f32 * TRACK_H;
                 let block_rect = |start: f64, end: f64, row: usize| -> Option<Rect> {
                     let x0 = crect.left() + (start.max(0.0) * pps) as f32;
                     if x0 >= crect.right() - 1.0 {
@@ -4109,7 +3588,7 @@ impl App {
                 );
             }
             for (i, (ic, name, dot)) in tracks.iter().enumerate() {
-                let y = base_top + RULER_H + i as f32 * TRACK_H;
+                let y = base_top + RULER_H + ROW_POS[i] as f32 * TRACK_H;
                 if y + TRACK_H < label_rect.top() - 2.0 || y > label_rect.bottom() + 2.0 {
                     continue;
                 }
@@ -4126,19 +3605,18 @@ impl App {
                     sh::paint_icon_center(
                         &mut labels,
                         *ic,
-                        Pos2::new(label_rect.left() + 22.0, cy),
+                        Pos2::new(label_rect.left() + 18.0, cy),
                         14.5,
                         *dot,
                         1.9,
                     );
                     lp.text(
-                        Pos2::new(label_rect.left() + 40.0, cy),
+                        Pos2::new(label_rect.left() + 34.0, cy),
                         Align2::LEFT_CENTER,
                         *name,
                         theme::font_medium(12.0),
                         theme::text(),
                     );
-                    lp.circle_filled(Pos2::new(label_rect.right() - 16.0, cy), 3.0, *dot);
                 }
             }
             lp.rect_filled(
@@ -4190,10 +3668,7 @@ impl App {
                                         _ => "",
                                     };
                                     if tab_key == key {
-                                        self.tab = Tab::Export;
-                                    }
-                                    if key == "music" && self.right_tab == RightTab::Music {
-                                        self.right_tab = RightTab::Design;
+                                        self.tab = Tab::Design;
                                     }
                                 }
                             }

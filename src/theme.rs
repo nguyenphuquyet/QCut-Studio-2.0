@@ -40,63 +40,63 @@ fn c(dark: [u8; 3], light: [u8; 3]) -> Color32 {
 
 /// Main application background.
 pub fn bg() -> Color32 {
-    c([13, 14, 16], [244, 245, 247])
+    c([10, 10, 11], [226, 228, 232])
 }
 /// Canvas/stage background behind the preview.
 pub fn stage() -> Color32 {
-    c([8, 9, 11], [230, 232, 236])
+    c([26, 26, 28], [255, 255, 255])
 }
 /// Panel and header surface.
 pub fn panel() -> Color32 {
-    c([20, 21, 24], [255, 255, 255])
+    c([26, 26, 28], [255, 255, 255])
 }
 /// Secondary raised surface.
 pub fn panel2() -> Color32 {
-    c([27, 28, 32], [247, 248, 250])
+    c([36, 36, 39], [242, 243, 245])
 }
 /// Third-level surface (hover, chips).
 pub fn panel3() -> Color32 {
-    c([37, 39, 44], [236, 238, 242])
+    c([50, 50, 55], [230, 232, 236])
 }
 pub fn line() -> Color32 {
-    c([42, 44, 51], [228, 230, 235])
+    c([42, 42, 46], [228, 230, 234])
 }
 pub fn line_strong() -> Color32 {
-    c([65, 68, 79], [196, 200, 208])
+    c([72, 72, 79], [196, 199, 206])
 }
 pub fn text() -> Color32 {
-    c([237, 239, 243], [20, 22, 26])
+    c([232, 232, 235], [24, 25, 28])
 }
 pub fn muted() -> Color32 {
-    c([142, 149, 165], [100, 108, 122])
+    c([140, 141, 148], [104, 108, 118])
 }
 /// Bright accent used for active highlights, icons and outlines.
 pub fn accent() -> Color32 {
-    c([45, 212, 191], [13, 148, 136])
+    c([34, 207, 222], [0, 143, 158])
 }
 /// Secondary / lighter accent (gradient end, highlights).
 pub fn accent2() -> Color32 {
-    c([94, 234, 212], [15, 118, 110])
+    c([128, 229, 238], [0, 116, 130])
 }
 /// Primary solid button color (mapped from the old purple token).
 pub fn primary() -> Color32 {
-    c([15, 143, 136], [13, 148, 136])
+    c([0, 163, 180], [0, 151, 168])
 }
 pub fn primary_hover() -> Color32 {
-    c([20, 184, 166], [15, 118, 110])
+    c([18, 186, 204], [0, 128, 143])
 }
 pub fn accent_soft() -> Color32 {
     if is_dark() {
-        Color32::from_rgba_unmultiplied(45, 212, 191, 28)
+        Color32::from_rgba_unmultiplied(34, 207, 222, 28)
     } else {
-        Color32::from_rgba_unmultiplied(13, 148, 136, 22)
+        Color32::from_rgba_unmultiplied(0, 143, 158, 22)
     }
 }
 pub fn accent_line() -> Color32 {
     if is_dark() {
-        Color32::from_rgba_unmultiplied(45, 212, 191, 105)
+        Color32::from_rgba_unmultiplied(34, 207, 222, 105)
     } else {
-        Color32::from_rgba_unmultiplied(13, 148, 136, 95)
+        Color32::from_rgba_unmultiplied(0, 143, 158, 95)
     }
 }
 pub fn ok() -> Color32 {
@@ -197,34 +197,34 @@ pub fn apply_style(ctx: &Context) {
 
         w.inactive.bg_fill = panel2;
         w.inactive.weak_bg_fill = panel2;
-        w.inactive.bg_stroke = Stroke::new(1.0, line);
+        w.inactive.bg_stroke = Stroke::NONE;
         w.inactive.fg_stroke = Stroke::new(1.0, text);
-        w.inactive.corner_radius = egui::CornerRadius::same(5);
+        w.inactive.corner_radius = egui::CornerRadius::same(4);
 
         w.hovered.bg_fill = panel3;
         w.hovered.weak_bg_fill = panel3;
         w.hovered.bg_stroke = Stroke::new(1.0, line_strong);
         w.hovered.fg_stroke = Stroke::new(1.0, text);
-        w.hovered.corner_radius = egui::CornerRadius::same(5);
+        w.hovered.corner_radius = egui::CornerRadius::same(4);
         w.hovered.expansion = 0.0;
 
         w.active.bg_fill = accent_soft;
         w.active.weak_bg_fill = accent_soft;
         w.active.bg_stroke = Stroke::new(1.0, accent_line);
         w.active.fg_stroke = Stroke::new(1.0, accent);
-        w.active.corner_radius = egui::CornerRadius::same(5);
+        w.active.corner_radius = egui::CornerRadius::same(4);
         w.active.expansion = 0.0;
 
         w.open.bg_fill = panel3;
         w.open.weak_bg_fill = panel3;
         w.open.bg_stroke = Stroke::new(1.0, accent_line);
         w.open.fg_stroke = Stroke::new(1.0, text);
-        w.open.corner_radius = egui::CornerRadius::same(5);
+        w.open.corner_radius = egui::CornerRadius::same(4);
 
         v.selection.bg_fill = if dark {
-            Color32::from_rgba_unmultiplied(45, 212, 191, 110)
+            Color32::from_rgba_unmultiplied(34, 207, 222, 110)
         } else {
-            Color32::from_rgba_unmultiplied(13, 148, 136, 64)
+            Color32::from_rgba_unmultiplied(0, 143, 158, 64)
         };
         v.selection.stroke = Stroke::new(1.0, accent);
         v.text_cursor.stroke = Stroke::new(1.5, accent);

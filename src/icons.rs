@@ -42,8 +42,8 @@ pub fn icon_btn(ui: &mut Ui, ic: Lucide, size: f32, active: bool, enabled: bool,
         ui.painter().rect(
             rect.shrink(1.0),
             CornerRadius::same(radius),
-            theme::accent_soft(),
-            Stroke::new(1.0, theme::accent_line()),
+            theme::panel3(),
+            Stroke::NONE,
             StrokeKind::Inside,
         );
     } else if hovered {
@@ -128,11 +128,8 @@ fn btn_colors(kind: Btn, hovered: bool, enabled: bool) -> (Color32, Color32, Col
             }
         }
         Btn::Secondary => {
-            if hovered {
-                (theme::panel3(), theme::line_strong(), theme::text())
-            } else {
-                (theme::panel2(), theme::line(), theme::text())
-            }
+            let fill = if hovered { theme::panel3() } else { theme::panel2() };
+            (fill, Color32::TRANSPARENT, theme::text())
         }
         Btn::Ghost => {
             if hovered {
@@ -142,11 +139,8 @@ fn btn_colors(kind: Btn, hovered: bool, enabled: bool) -> (Color32, Color32, Col
             }
         }
         Btn::Soft => {
-            if hovered {
-                (theme::accent_line(), theme::accent(), theme::text())
-            } else {
-                (theme::accent_soft(), theme::accent_line(), theme::accent())
-            }
+            let fill = if hovered { theme::panel3() } else { theme::panel2() };
+            (fill, Color32::TRANSPARENT, theme::accent())
         }
         Btn::Danger => {
             if hovered {
@@ -159,7 +153,7 @@ fn btn_colors(kind: Btn, hovered: bool, enabled: bool) -> (Color32, Color32, Col
             if hovered {
                 (theme::err(), theme::err(), Color32::WHITE)
             } else {
-                (theme::accent_soft(), theme::line(), theme::err())
+                (theme::panel2(), Color32::TRANSPARENT, theme::err())
             }
         }
     };
@@ -231,7 +225,7 @@ fn paint_button(
     let pressed = enabled && resp.is_pointer_button_down_on();
     let (fill, stroke, fg) = btn_colors(kind, hovered, enabled);
     let r = rect.shrink(if pressed { 0.4 } else { 0.0 });
-    let radius = 6;
+    let radius = 4;
     if fill.a() > 0 || stroke.a() > 0 {
         ui.painter().rect(
             r,

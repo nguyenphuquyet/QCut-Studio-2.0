@@ -1480,15 +1480,6 @@ impl App {
                 );
             });
         }
-        ui.add_space(8.0);
-        card(ui, "Mẹo thiết kế", |ui| {
-            note(
-                ui,
-                "• Lớp phụ đề lấy nội dung từ câu phụ đề đang phát tại thời điểm playhead.\n• Bấm vào preview hoặc timeline để tua và chọn câu.\n• Thứ tự lớp trong danh sách chính là thứ tự vẽ (dưới → trên).\n• Nút ▲/▼ đổi thứ tự vẽ; Nhân bản tạo bản sao độc lập.",
-                theme::muted(),
-                12.0,
-            );
-        });
     }
 
     pub(super) fn add_design_layer(&mut self, p: &mut Project, kind: &str, overlay_id: &str) {
@@ -2020,7 +2011,7 @@ impl App {
                     enqueue_clicked = true;
                 }
                 ui.label(
-                    RichText::new("Tác vụ xuất dùng ảnh chụp dự án hiện tại; có thể hủy trong cột Tác vụ bên phải.")
+                    RichText::new("Tác vụ xuất dùng ảnh chụp dự án hiện tại; có thể hủy trong Hàng đợi tác vụ trên thanh tiêu đề.")
                         .size(12.0)
                         .color(theme::muted()),
                 );

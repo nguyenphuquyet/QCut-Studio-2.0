@@ -1670,103 +1670,51 @@ impl super::App {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
 
-                        // Create area.
+                        // Create area: cả banner là nút tạo dự án.
                         let avail_w = ui.available_width();
-                        let (area_rect, area_resp) =
-                            ui.allocate_exact_size(Vec2::new(avail_w, 132.0), Sense::hover());
-                        let area_hover = area_resp.contains_pointer();
-                        ui.painter().rect(
-                            area_rect,
-                            CornerRadius::same(10),
-                            if area_hover { theme::panel2() } else { theme::panel() },
-                            Stroke::new(
-                                1.0,
-                                if area_hover { theme::accent_line() } else { theme::line() },
-                            ),
-                            StrokeKind::Inside,
+                        let (area, banner) =
+                            ui.allocate_exact_size(Vec2::new(avail_w, 120.0), Sense::click());
+                        let fill = if banner.hovered() {
+                            theme::primary_hover()
+                        } else {
+                            theme::primary()
+                        };
+                        ui.painter().rect_filled(area, CornerRadius::same(8), fill);
+                        let c = area.center();
+                        paint_icon_center(
+                            ui,
+                            Ic::Plus,
+                            Pos2::new(c.x - 62.0, c.y - 10.0),
+                            24.0,
+                            Color32::WHITE,
+                            2.4,
                         );
-                        {
-                            let mut child = ui.new_child(
-                                UiBuilder::new()
-                                    .max_rect(area_rect.shrink2(Vec2::new(20.0, 10.0)))
-                                    .layout(Layout::top_down(Align::Center)),
-                            );
-                            child.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                            child.add_space(4.0);
-
-                            // Main "Dự án mới" button.
-                            let (mrect, mresp) = child.allocate_exact_size(
-                                Vec2::new(208.0, 38.0),
-                                Sense::click(),
-                            );
-                            let mh = mresp.hovered();
-                            let circle_c = Pos2::new(mrect.left() + 19.0, mrect.center().y);
-                            child.painter().circle_filled(
-                                circle_c,
-                                17.0,
-                                if mh { theme::primary_hover() } else { theme::primary() },
-                            );
-                            paint_icon_center(&mut child, Ic::Plus, circle_c, 18.0, Color32::WHITE, 2.1);
-                            child.painter().text(
-                                Pos2::new(mrect.left() + 46.0, mrect.center().y),
-                                Align2::LEFT_CENTER,
-                                "Dự án mới",
-                                theme::font_semibold(17.0),
-                                if mh { theme::accent() } else { theme::text() },
-                            );
-                            if mh {
-                                child.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            }
-                            if mresp.clicked() {
-                                pick_file_clicked = true;
-                            }
-
-                            child.label(
-                                RichText::new(
-                                    "Chọn video hoặc audio — MP4, MOV, MKV, MP3, WAV. Kéo thả file vào cửa sổ để tạo dự án.",
-                                )
-                                .font(theme::font(11.5))
-                                .color(theme::muted()),
-                            );
-
-                            // "hoặc tạo project trống"
-                            let (brect, bresp) =
-                                child.allocate_exact_size(Vec2::new(200.0, 22.0), Sense::click());
-                            let bh = bresp.hovered();
-                            let bc = if bh { theme::accent() } else { theme::muted() };
-                            let label = "Tạo dự án trống";
-                            let bw = 14.0
-                                + 6.0
-                                + child
-                                    .painter()
-                                    .layout_no_wrap(label.to_owned(), theme::font_medium(12.0), bc)
-                                    .size()
-                                    .x;
-                            let bx = brect.center().x - bw / 2.0;
-                            paint_icon_center(
-                                &mut child,
-                                Ic::Upload,
-                                Pos2::new(bx + 7.0, brect.center().y),
-                                14.0,
-                                bc,
-                                1.8,
-                            );
-                            child.painter().text(
-                                Pos2::new(bx + 20.0, brect.center().y),
-                                Align2::LEFT_CENTER,
-                                label,
-                                theme::font_medium(11.5),
-                                bc,
-                            );
-                            if bh {
-                                child.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            }
-                            if bresp.clicked() {
-                                open_blank_modal = true;
-                            }
+                        ui.painter().text(
+                            Pos2::new(c.x - 40.0, c.y - 10.0),
+                            Align2::LEFT_CENTER,
+                            "Dự án mới",
+                            theme::font_semibold(19.0),
+                            Color32::WHITE,
+                        );
+                        ui.painter().text(
+                            Pos2::new(c.x, c.y + 24.0),
+                            Align2::CENTER_CENTER,
+                            "Chọn video hoặc audio — MP4, MOV, MKV, MP3, WAV",
+                            theme::font(12.0),
+                            Color32::from_white_alpha(210),
+                        );
+                        if banner.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if banner.clicked() {
+                            pick_file_clicked = true;
+                        }
+                        ui.add_space(8.0);
+                        if icons::btn_small(ui, Some(Ic::Upload), "Tạo dự án trống", Btn::Secondary) {
+                            open_blank_modal = true;
                         }
 
-                        ui.add_space(24.0);
+                        ui.add_space(20.0);
 
                         // Projects header.
                         ui.horizontal(|ui| {
