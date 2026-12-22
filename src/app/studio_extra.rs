@@ -2893,13 +2893,22 @@ impl App {
                         if let Some(path) = snapshot.downloaded_path.clone() {
                             if path.is_file() {
                                 match update::launch_update(&path) {
-                                    Ok(()) => {
+                                    Ok(installer_launched) => {
                                         if let Ok(mut s) = self.update_state.lock() {
                                             s.phase = UpdatePhase::Launched;
                                             s.error = None;
-                                            s.message =
-                                                "Đã mở bộ cài đặt. Hoàn tất cập nhật rồi mở lại ứng dụng."
-                                                    .into();
+                                            s.message = if installer_launched {
+                                                "Đã mở bộ cài đặt. Ứng dụng sẽ tự đóng để hoàn tất cập nhật."
+                                                    .into()
+                                            } else {
+                                                "Đã mở thư mục chứa bản cập nhật. Hãy giải nén và thay bản cũ."
+                                                    .into()
+                                            };
+                                        }
+                                        if installer_launched {
+                                            // Installer is running: quit immediately so it can
+                                            // replace/upgrade the app without file locks.
+                                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                                         }
                                     }
                                     Err(e) => {
@@ -2927,8 +2936,12 @@ impl App {
                     }
                     UpdatePhase::Launched => {
                         if let Some(path) = snapshot.downloaded_path.clone() {
-                            if let Err(e) = update::launch_update(&path) {
-                                self.toast_err(e);
+                            match update::launch_update(&path) {
+                                Ok(true) => {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                }
+                                Ok(false) => {}
+                                Err(e) => self.toast_err(e),
                             }
                         }
                     }

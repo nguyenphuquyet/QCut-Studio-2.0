@@ -539,7 +539,9 @@ fn open_folder_for(path: &Path) -> Result<(), String> {
 
 /// Launch a downloaded installer. Only executables/installers are run;
 /// archives or unknown files reveal their folder instead.
-pub fn launch_update(path: &Path) -> Result<(), String> {
+/// Returns `Ok(true)` when a real installer/application was launched and
+/// `Ok(false)` when only the containing folder was opened.
+pub fn launch_update(path: &Path) -> Result<bool, String> {
     if !path.is_file() {
         return Err("Không tìm thấy file cập nhật đã tải".into());
     }
@@ -555,12 +557,12 @@ pub fn launch_update(path: &Path) -> Result<(), String> {
                     .arg("/i")
                     .arg(path)
                     .spawn()
-                    .map(|_| ())
+                    .map(|_| true)
                     .map_err(|e| format!("Không mở được bộ cài đặt: {}", e))
             }
             #[cfg(not(windows))]
             {
-                open_folder_for(path)
+                open_folder_for(path).map(|_| false)
             }
         }
         "exe" => {
@@ -568,12 +570,12 @@ pub fn launch_update(path: &Path) -> Result<(), String> {
             {
                 std::process::Command::new(path)
                     .spawn()
-                    .map(|_| ())
+                    .map(|_| true)
                     .map_err(|e| format!("Không mở được bộ cài đặt: {}", e))
             }
             #[cfg(not(windows))]
             {
-                open_folder_for(path)
+                open_folder_for(path).map(|_| false)
             }
         }
         // macOS installers: Installer.app handles .pkg, DiskImageMounter opens
@@ -584,15 +586,15 @@ pub fn launch_update(path: &Path) -> Result<(), String> {
                 std::process::Command::new("open")
                     .arg(path)
                     .spawn()
-                    .map(|_| ())
+                    .map(|_| true)
                     .map_err(|e| format!("Không mở được bộ cài đặt: {}", e))
             }
             #[cfg(not(target_os = "macos"))]
             {
-                open_folder_for(path)
+                open_folder_for(path).map(|_| false)
             }
         }
-        _ => open_folder_for(path),
+        _ => open_folder_for(path).map(|_| false),
     }
 }
 
