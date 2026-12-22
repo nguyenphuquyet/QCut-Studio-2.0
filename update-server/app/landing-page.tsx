@@ -627,6 +627,89 @@ export default function LandingPage({
                 );
               })}
             </Row>
+
+            <Card
+              size="small"
+              style={{
+                marginTop: 18,
+                borderRadius: 14,
+                background: '#fbfdff',
+                borderColor: '#dbeafe',
+              }}
+              styles={{ body: { padding: 18 } }}
+            >
+              <Flex align="center" wrap gap={9} style={{ marginBottom: 8 }}>
+                <WindowsOutlined style={{ color: '#2563eb', fontSize: 18 }} />
+                <Text strong style={{ fontSize: 14.5 }}>
+                  Hướng dẫn vượt cảnh báo Windows SmartScreen
+                </Text>
+                <Tag color="orange" style={{ marginInlineEnd: 0 }}>
+                  Windows
+                </Tag>
+              </Flex>
+              <Paragraph type="secondary" style={{ marginBottom: 12, fontSize: 13.5 }}>
+                Khi mở bộ cài, Windows có thể hiện hộp thoại xanh{' '}
+                <Text strong>“Windows protected your PC”</Text> vì bộ cài chưa có chứng chỉ số
+                Microsoft (SmartScreen). Đây không phải lỗi — bạn vẫn cài đặt an toàn theo các bước
+                sau:
+              </Paragraph>
+              <Row gutter={[12, 12]}>
+                <Col xs={24} md={8}>
+                  <div className="smartscreen-step">
+                    <span className="smartscreen-step-num">1</span>
+                    <div>
+                      <Text strong>Bấm “More info”</Text>
+                      <Text
+                        type="secondary"
+                        style={{ display: 'block', fontSize: 12.5, marginTop: 2 }}
+                      >
+                        Ở hộp thoại xanh, bấm dòng gạch chân{' '}
+                        <Text strong>More info</Text> (Thông tin thêm) ở góc dưới bên trái.
+                      </Text>
+                    </div>
+                  </div>
+                </Col>
+                <Col xs={24} md={8}>
+                  <div className="smartscreen-step">
+                    <span className="smartscreen-step-num">2</span>
+                    <div>
+                      <Text strong>Bấm “Run anyway”</Text>
+                      <Text
+                        type="secondary"
+                        style={{ display: 'block', fontSize: 12.5, marginTop: 2 }}
+                      >
+                        Sau khi bấm More info, nút <Text strong>Run anyway</Text> (Vẫn chạy) sẽ
+                        hiện ra — bấm để tiếp tục mở bộ cài QCut Studio.
+                      </Text>
+                    </div>
+                  </div>
+                </Col>
+                <Col xs={24} md={8}>
+                  <div className="smartscreen-step">
+                    <span className="smartscreen-step-num">3</span>
+                    <div>
+                      <Text strong>Nếu file bị chặn tải</Text>
+                      <Text
+                        type="secondary"
+                        style={{ display: 'block', fontSize: 12.5, marginTop: 2 }}
+                      >
+                        Chuột phải file <Text strong>.msi</Text> / <Text strong>.exe</Text> →
+                        chọn <Text strong>Properties</Text> → tích <Text strong>Unblock</Text> →{' '}
+                        <Text strong>OK</Text> rồi mở lại.
+                      </Text>
+                    </div>
+                  </div>
+                </Col>
+              </Row>
+              <Text
+                type="secondary"
+                style={{ display: 'block', marginTop: 12, fontSize: 12.5 }}
+              >
+                Chỉ tải QCut Studio từ trang này hoặc GitHub Release chính thức. Ứng dụng sẽ kiểm
+                tra SHA-256 sau khi tải để đảm bảo file không bị thay đổi.
+              </Text>
+            </Card>
+
             {latest ? (
               <Text
                 type="secondary"
