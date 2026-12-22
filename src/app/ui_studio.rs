@@ -3,8 +3,8 @@ use std::time::Instant;
 
 use eframe::egui::{
     self, Align, Align2, Color32, Context, CornerRadius, CursorIcon, Frame, Id, Layout, Margin,
-    PointerButton, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui,
-    UiBuilder, Vec2,
+    PointerButton, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit,
+    TextureHandle, Ui, UiBuilder, Vec2,
 };
 
 use super::ui_shell as sh;
@@ -126,9 +126,10 @@ const TRACK_H: f32 = 30.0;
 const TRACK_COUNT: usize = 8;
 const GRID_H: f32 = RULER_H + TRACK_H * TRACK_COUNT as f32;
 const LABEL_W: f32 = 128.0;
-/// Vị trí hiển thị của từng track (chữ/ảnh/hiệu ứng ở trên, video giữa, âm thanh dưới).
-/// Chỉ số: video, âm gốc, phụ đề, lồng tiếng, nhạc, hiệu ứng, chữ, ảnh.
-const ROW_POS: [usize; TRACK_COUNT] = [4, 5, 3, 6, 7, 2, 0, 1];
+/// Thứ tự hiển thị từ trên xuống: video → phụ đề → chữ → ảnh/logo →
+/// hiệu ứng → âm thanh gốc → lồng tiếng → nhạc nền.
+/// Chỉ số mảng: video, âm gốc, phụ đề, lồng tiếng, nhạc, hiệu ứng, chữ, ảnh.
+const ROW_POS: [usize; TRACK_COUNT] = [0, 5, 1, 6, 7, 4, 2, 3];
 
 struct TlHit {
     rect: Rect,
@@ -279,9 +280,9 @@ fn tl_palette(kind: &str) -> (Color32, Color32, Color32) {
                 )
             } else {
                 (
-                    Color32::from_rgb(219, 234, 254),
-                    Color32::from_rgb(147, 197, 253),
-                    Color32::from_rgb(30, 64, 175),
+                    Color32::from_rgb(227, 238, 255),
+                    Color32::from_rgb(118, 162, 255),
+                    Color32::from_rgb(20, 68, 170),
                 )
             }
         }
@@ -294,9 +295,9 @@ fn tl_palette(kind: &str) -> (Color32, Color32, Color32) {
                 )
             } else {
                 (
-                    Color32::from_rgb(204, 251, 241),
-                    Color32::from_rgb(94, 190, 170),
-                    Color32::from_rgb(17, 94, 89),
+                    Color32::from_rgb(219, 250, 235),
+                    Color32::from_rgb(45, 190, 145),
+                    Color32::from_rgb(6, 95, 70),
                 )
             }
         }
@@ -309,9 +310,9 @@ fn tl_palette(kind: &str) -> (Color32, Color32, Color32) {
                 )
             } else {
                 (
-                    Color32::from_rgb(254, 243, 199),
-                    Color32::from_rgb(232, 172, 68),
-                    Color32::from_rgb(120, 53, 15),
+                    Color32::from_rgb(255, 236, 204),
+                    Color32::from_rgb(245, 159, 46),
+                    Color32::from_rgb(138, 66, 8),
                 )
             }
         }
@@ -324,9 +325,9 @@ fn tl_palette(kind: &str) -> (Color32, Color32, Color32) {
                 )
             } else {
                 (
-                    Color32::from_rgb(219, 234, 254),
-                    Color32::from_rgb(96, 165, 250),
-                    Color32::from_rgb(30, 64, 175),
+                    Color32::from_rgb(236, 228, 255),
+                    Color32::from_rgb(160, 130, 250),
+                    Color32::from_rgb(73, 27, 150),
                 )
             }
         }
@@ -339,9 +340,9 @@ fn tl_palette(kind: &str) -> (Color32, Color32, Color32) {
                 )
             } else {
                 (
-                    Color32::from_rgb(238, 241, 247),
-                    Color32::from_rgb(174, 184, 202),
-                    Color32::from_rgb(86, 98, 120),
+                    Color32::from_rgb(242, 244, 248),
+                    Color32::from_rgb(196, 203, 214),
+                    Color32::from_rgb(95, 104, 120),
                 )
             }
         }
@@ -354,9 +355,9 @@ fn tl_palette(kind: &str) -> (Color32, Color32, Color32) {
                 )
             } else {
                 (
-                    Color32::from_rgb(224, 231, 255),
-                    Color32::from_rgb(129, 155, 250),
-                    Color32::from_rgb(30, 58, 138),
+                    Color32::from_rgb(214, 250, 244),
+                    Color32::from_rgb(45, 200, 181),
+                    Color32::from_rgb(12, 94, 84),
                 )
             }
         }
@@ -369,9 +370,9 @@ fn tl_palette(kind: &str) -> (Color32, Color32, Color32) {
                 )
             } else {
                 (
-                    Color32::from_rgb(226, 236, 255),
-                    Color32::from_rgb(142, 176, 250),
-                    Color32::from_rgb(30, 64, 175),
+                    Color32::from_rgb(252, 231, 243),
+                    Color32::from_rgb(240, 110, 180),
+                    Color32::from_rgb(154, 22, 77),
                 )
             }
         }
@@ -384,9 +385,9 @@ fn tl_palette(kind: &str) -> (Color32, Color32, Color32) {
                 )
             } else {
                 (
-                    Color32::from_rgb(254, 243, 199),
-                    Color32::from_rgb(214, 180, 110),
-                    Color32::from_rgb(113, 63, 18),
+                    Color32::from_rgb(255, 244, 200),
+                    Color32::from_rgb(230, 172, 20),
+                    Color32::from_rgb(112, 63, 8),
                 )
             }
         }
@@ -399,9 +400,9 @@ fn tl_palette(kind: &str) -> (Color32, Color32, Color32) {
                 )
             } else {
                 (
-                    Color32::from_rgb(207, 250, 254),
-                    Color32::from_rgb(112, 186, 204),
-                    Color32::from_rgb(21, 94, 117),
+                    Color32::from_rgb(222, 242, 254),
+                    Color32::from_rgb(70, 181, 230),
+                    Color32::from_rgb(12, 74, 110),
                 )
             }
         }
@@ -469,6 +470,81 @@ fn paint_block(
                 }
             }
         }
+    }
+}
+
+/// Video timeline block with a tiled thumbnail filmstrip preview.
+fn paint_video_block(
+    painter: &egui::Painter,
+    rect: Rect,
+    label: &str,
+    selected: bool,
+    tex: Option<&TextureHandle>,
+) {
+    if rect.width() < 1.0 || rect.height() < 1.0 {
+        return;
+    }
+    let Some(tex) = tex else {
+        paint_block(painter, rect, Some(label), "video", selected);
+        return;
+    };
+    let (fill, border, _) = tl_palette("video");
+    let r = rect.shrink2(Vec2::new(0.0, 3.0));
+    painter.rect_filled(r, CornerRadius::same(5), fill);
+    let clip = r.intersect(painter.clip_rect());
+    if clip.width() > 1.0 && clip.height() > 1.0 {
+        let p = painter.with_clip_rect(clip);
+        let sz = tex.resolution_vec2();
+        let aspect = if sz.y > 0.0 {
+            (sz.x / sz.y).clamp(0.6, 2.4)
+        } else {
+            16.0 / 9.0
+        };
+        let tile_w = (r.height() * aspect).max(38.0);
+        let mut x = r.left();
+        while x < r.right() - 0.5 {
+            let tr = Rect::from_min_max(
+                Pos2::new(x, r.top()),
+                Pos2::new((x + tile_w).min(r.right()), r.bottom()),
+            );
+            sh::paint_tex_cover(&p, tex, tr);
+            x += tile_w;
+        }
+    }
+    // Readable filename pill over the filmstrip.
+    if !label.is_empty() && r.width() >= 48.0 {
+        let font = theme::font_medium(11.5);
+        let shown = elide_painter(painter, label, &font, (r.width() - 18.0).max(0.0));
+        if !shown.is_empty() {
+            let g = painter.layout_no_wrap(shown, font, Color32::WHITE);
+            let pill_w = (g.size().x + 10.0).min(r.width() - 8.0);
+            let pill_h = (g.size().y + 4.0).min(r.height() - 4.0);
+            let pill = Rect::from_min_size(
+                Pos2::new(r.left() + 4.0, r.center().y - pill_h / 2.0),
+                Vec2::new(pill_w, pill_h),
+            );
+            painter.rect_filled(pill, CornerRadius::same(4), Color32::from_black_alpha(140));
+            let clip = r.intersect(painter.clip_rect());
+            painter.with_clip_rect(clip).galley(
+                Pos2::new(pill.left() + 5.0, pill.center().y - g.size().y / 2.0),
+                g,
+                Color32::WHITE,
+            );
+        }
+    }
+    painter.rect_stroke(
+        r,
+        CornerRadius::same(5),
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    if selected {
+        painter.rect_stroke(
+            r,
+            CornerRadius::same(5),
+            Stroke::new(2.0, theme::accent()),
+            StrokeKind::Inside,
+        );
     }
 }
 
@@ -3201,7 +3277,7 @@ impl App {
             Pos2::new(rect.left(), grid_top),
             Pos2::new(rect.left() + LABEL_W, grid_bottom),
         );
-        painter.rect_filled(chart_rect, 0, theme::bg());
+        painter.rect_filled(chart_rect, 0, theme::panel2());
         painter.rect_filled(
             Rect::from_min_max(
                 Pos2::new(label_rect.right() - 1.0, grid_top),
@@ -3221,22 +3297,14 @@ impl App {
             )
         };
         let tracks: [(Ic, &str, Color32); TRACK_COUNT] = [
-            (Ic::Film, "Video", Color32::from_rgb(120, 152, 188)),
-            (Ic::AudioLines, "Âm thanh gốc", Color32::from_rgb(108, 170, 151)),
-            (Ic::Captions, "Phụ đề", theme::accent()),
-            (
-                Ic::MicVocal,
-                "Lồng tiếng",
-                if theme::is_dark() {
-                    Color32::from_rgb(162, 136, 202)
-                } else {
-                    Color32::from_rgb(124, 92, 170)
-                },
-            ),
-            (Ic::ListMusic, "Nhạc nền", theme::accent()),
-            (Ic::Layers, "Hiệu ứng", theme::accent()),
-            (Ic::Type, "Lớp chữ", Color32::from_rgb(203, 175, 110)),
-            (Ic::Image, "Ảnh / Logo", Color32::from_rgb(108, 176, 196)),
+            (Ic::Film, "Video", tl_palette("video").1),
+            (Ic::AudioLines, "Âm thanh gốc", tl_palette("original").1),
+            (Ic::Captions, "Phụ đề", tl_palette("subtitle").1),
+            (Ic::MicVocal, "Lồng tiếng", tl_palette("dubbing").1),
+            (Ic::ListMusic, "Nhạc nền", tl_palette("music").1),
+            (Ic::Layers, "Hiệu ứng", tl_palette("overlay").1),
+            (Ic::Type, "Lớp chữ", tl_palette("text").1),
+            (Ic::Image, "Ảnh / Logo", tl_palette("image").1),
         ];
 
         // The solid vertical bar reserves its own width inside the ScrollArea; take
@@ -3251,6 +3319,8 @@ impl App {
         let pps = (view_w as f64 / total_dur) * zoom as f64;
         let chart_w = ((total_dur * pps) as f32).max(view_w);
 
+        self.ensure_stage_thumb(ctx, p);
+        let video_tex = self.thumb_tex.clone();
         let mut chart_ui = region_ui(&mut region, chart_rect, "tl_chart", Layout::top_down(Align::Min));
         let scroll_out = ScrollArea::both()
             .id_salt("tl_chart_scroll")
@@ -3262,7 +3332,7 @@ impl App {
                 );
                 let cp = ui.painter().clone();
                 let top = crect.top();
-                cp.rect_filled(crect, 0, theme::bg());
+                cp.rect_filled(crect, 0, theme::panel2());
 
                 // constant track row separators
                 for i in 0..=TRACK_COUNT {
@@ -3327,11 +3397,11 @@ impl App {
                     ))
                 };
 
-                // Row 0: video
+                // Row 0: video (with tiled thumbnail preview)
                 if let Some(m) = &p.media {
                     if let Some(r) = block_rect(0.0, total_dur, 0) {
                         let label = format!("{} · {}", m.name, format_time(total_dur));
-                        paint_block(&cp, r, Some(&label), "video", false);
+                        paint_video_block(&cp, r, &label, false, video_tex.as_ref());
                     }
                 }
                 // Row 1: original audio waveform
