@@ -40,7 +40,7 @@ env:
 
 jobs:
   windows:
-    name: Windows x64 (MSI + portable)
+    name: Windows x64 (MSI + NSIS + portable)
     runs-on: windows-latest
     timeout-minutes: 90
 
@@ -282,12 +282,35 @@ jobs:
           if (-not (Test-Path $msi)) { throw "Không tạo được MSI: $msi" }
           Get-Item $msi | Select-Object Name, Length
 
+      - name: Build Windows NSIS installer
+        shell: pwsh
+        run: |
+          $exists = [bool](Get-Command makensis.exe -ErrorAction SilentlyContinue) `
+            -or (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe") `
+            -or (Test-Path "$env:ProgramFiles\NSIS\makensis.exe") `
+            -or (Test-Path "C:\ProgramData\chocolatey\bin\makensis.exe")
+          if (-not $exists) {
+            choco install nsis -y --no-progress
+          }
+          $version = "${{ steps.version.outputs.value }}"
+          $setup = "dist\QCut-Studio-$version-win-x64-setup.exe"
+          & pwsh -NoProfile -File "installer\build_nsis.ps1" `
+            -Version $version `
+            -StageDir "dist\QCut-Studio" `
+            -IconFile "public\logo.ico" `
+            -LicenseFile "LICENSE" `
+            -Output $setup
+          if ($LASTEXITCODE -ne 0) { throw "Tạo NSIS thất bại (mã $LASTEXITCODE)" }
+          if (-not (Test-Path $setup)) { throw "Không tạo được NSIS: $setup" }
+          Get-Item $setup | Select-Object Name, Length
+
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
           name: QCut-Studio-${{ steps.version.outputs.value }}-win-x64
           path: |
             dist/QCut-Studio-${{ steps.version.outputs.value }}-win-x64.msi
+            dist/QCut-Studio-${{ steps.version.outputs.value }}-win-x64-setup.exe
             ${{ steps.package.outputs.zip }}
           if-no-files-found: error
           retention-days: 14
@@ -298,11 +321,16 @@ jobs:
         run: |
           $version = "${{ steps.version.outputs.value }}"
           $msi = "dist/QCut-Studio-$version-win-x64.msi"
+          $setup = "dist/QCut-Studio-$version-win-x64-setup.exe"
           $zip = "dist/QCut-Studio-$version-win-x64-portable.zip"
           "### Windows x64" >> $env:GITHUB_STEP_SUMMARY
-          if (Test-Path $msi) {
+          if ($msi -and (Test-Path $msi)) {
             $mb = [math]::Round((Get-Item $msi).Length / 1MB, 1)
             "- Bộ cài MSI (per-user, không cần quyền admin): ``$msi`` ($mb MB)" >> $env:GITHUB_STEP_SUMMARY
+          }
+          if ($setup -and (Test-Path $setup)) {
+            $mb = [math]::Round((Get-Item $setup).Length / 1MB, 1)
+            "- Bộ cài NSIS (giao diện tiếng Việt, per-user, không cần quyền admin): ``$setup`` ($mb MB)" >> $env:GITHUB_STEP_SUMMARY
           }
           if (Test-Path $zip) {
             $mb = [math]::Round((Get-Item $zip).Length / 1MB, 1)
