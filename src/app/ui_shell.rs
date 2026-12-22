@@ -13,8 +13,8 @@ use crate::model::*;
 use crate::theme;
 
 use super::{
-    card, elide_for_width, job_result_path, kind_label, note, status_color, status_label, RightTab,
-    Tab, TlSel,
+    card, elide_for_width, job_result_path, kind_label, note, status_color, status_label, Tab,
+    TlSel,
 };
 
 // ---------------------------------------------------------------------------
@@ -3224,6 +3224,6 @@ fn dashboard_account_button(ui: &mut Ui, acc: &crate::account::AccountState) -> 
     resp.clicked()
 }
 
-// Keep RightTab/TlSel referenced from this module so future edits can reuse them.
+// Keep TlSel referenced from this module so future edits can reuse it.
 #[allow(dead_code)]
-fn _keep_types(_: RightTab, _: TlSel, _: HashSet<String>) {}
+fn _keep_types(_: TlSel, _: HashSet<String>) {}
