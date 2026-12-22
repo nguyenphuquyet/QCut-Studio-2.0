@@ -1616,6 +1616,8 @@ impl App {
                 .unwrap_or_default();
             if acc.logged_in {
                 self.show_login_modal = false;
+                self.auth_register = false;
+                self.acc_password.clear();
                 if self.open_plans_after_login {
                     self.open_plans_after_login = false;
                     self.show_plans_modal = true;

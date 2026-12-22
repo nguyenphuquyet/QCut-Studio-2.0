@@ -64,7 +64,7 @@ pub fn saved_email() -> String {
         .unwrap_or_default()
 }
 
-fn set_session(root: &Path, token: Option<String>, email: &str) {
+fn set_session(root: &Path, token: Option<String>, email: &str) -> Result<(), String> {
     if let Ok(mut s) = session().lock() {
         s.root = Some(root.to_path_buf());
         s.token = token.clone();
@@ -73,13 +73,30 @@ fn set_session(root: &Path, token: Option<String>, email: &str) {
     let file = root.join("account.json");
     match token {
         Some(t) if !t.trim().is_empty() => {
+            fs::create_dir_all(root).map_err(|e| e.to_string())?;
             let body = json!({ "token": t, "email": email });
-            let _ = fs::write(&file, serde_json::to_string_pretty(&body).unwrap_or_default());
+            let text = serde_json::to_string_pretty(&body).map_err(|e| e.to_string())?;
+            let tmp = root.join("account.json.tmp");
+            fs::write(&tmp, &text).map_err(|e| e.to_string())?;
+            if fs::rename(&tmp, &file).is_err() {
+                let _ = fs::remove_file(&file);
+                fs::rename(&tmp, &file).map_err(|e| e.to_string())?;
+            }
+            Ok(())
         }
         _ => {
             let _ = fs::remove_file(&file);
+            Ok(())
         }
     }
+}
+
+fn same_session_token(token: &str) -> bool {
+    session()
+        .lock()
+        .ok()
+        .map(|s| s.token.as_deref() == Some(token))
+        .unwrap_or(false)
 }
 
 /// Base URL of the platform/update server derived from the configured update URL
@@ -323,6 +340,11 @@ pub fn refresh(
         let url = format!("{}/api/auth/me", base.trim_end_matches('/'));
         match request_json("GET", &url, Some(&token), None) {
             Ok(data) => {
+                // Bỏ qua kết quả cũ nếu người dùng đã đăng nhập/đăng ký tài khoản khác
+                // trong lúc request này đang chạy.
+                if !same_session_token(&token) {
+                    return;
+                }
                 if let Ok(mut s) = state.lock() {
                     apply_me(&mut s, &data);
                     s.busy = false;
@@ -330,10 +352,13 @@ pub fn refresh(
                 }
             }
             Err(e) => {
+                if !same_session_token(&token) {
+                    return;
+                }
                 if e.contains("Chưa đăng nhập") || e.contains("không tồn tại") {
                     let root = session().lock().ok().and_then(|s| s.root.clone());
                     if let Some(root) = root {
-                        set_session(&root, None, "");
+                        let _ = set_session(&root, None, "");
                     }
                 }
                 set_error(&state, e, ctx.as_ref());
@@ -341,6 +366,44 @@ pub fn refresh(
         }
         finish(&state, ctx.as_ref());
     });
+}
+
+fn finish_auth(
+    state: &Arc<Mutex<AccountState>>,
+    base: &str,
+    root: &Path,
+    fallback_email: &str,
+    token: String,
+    user: &Value,
+    success_message: &str,
+) {
+    let mail = user
+        .get("email")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(fallback_email.trim())
+        .to_string();
+    let save_err = set_session(root, Some(token.clone()), &mail).err();
+    if let Ok(mut s) = state.lock() {
+        apply_user(&mut s, user);
+        s.loaded = true;
+        s.error.clear();
+        s.message.clear();
+    }
+    let me_url = format!("{}/api/auth/me", base.trim_end_matches('/'));
+    if let Ok(me) = request_json("GET", &me_url, Some(&token), None) {
+        if let Ok(mut s) = state.lock() {
+            apply_me(&mut s, &me);
+            s.loaded = true;
+            s.error.clear();
+        }
+    }
+    if let Ok(mut s) = state.lock() {
+        s.message = match save_err {
+            Some(e) => format!("{} (chưa lưu được phiên: {})", success_message, e),
+            None => success_message.to_string(),
+        };
+    }
 }
 
 pub fn login_async(
@@ -362,29 +425,20 @@ pub fn login_async(
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                let user = data.get("user").cloned().unwrap_or(Value::Null);
-                let mail = user
-                    .get("email")
-                    .and_then(Value::as_str)
-                    .unwrap_or(email.trim())
-                    .to_string();
-                if token.is_empty() {
+                if token.trim().is_empty() {
                     set_error(&state, "Máy chủ không trả token đăng nhập".into(), ctx.as_ref());
                     return;
                 }
-                set_session(&root, Some(token.clone()), &mail);
-                if let Ok(mut s) = state.lock() {
-                    apply_user(&mut s, &user);
-                }
-                let me_url = format!("{}/api/auth/me", base.trim_end_matches('/'));
-                if let Ok(me) = request_json("GET", &me_url, Some(&token), None) {
-                    if let Ok(mut s) = state.lock() {
-                        apply_me(&mut s, &me);
-                        s.message = "Đăng nhập QCut AI thành công".into();
-                    }
-                } else if let Ok(mut s) = state.lock() {
-                    s.message = "Đăng nhập QCut AI thành công".into();
-                }
+                let user = data.get("user").cloned().unwrap_or(Value::Null);
+                finish_auth(
+                    &state,
+                    &base,
+                    &root,
+                    &email,
+                    token,
+                    &user,
+                    "Đăng nhập QCut AI thành công",
+                );
             }
             Err(e) => set_error(&state, e, ctx.as_ref()),
         }
@@ -406,35 +460,55 @@ pub fn register_async(
         let url = format!("{}/api/auth/register", base.trim_end_matches('/'));
         let body = json!({ "email": email.trim(), "password": password, "name": name.trim() });
         match request_json("POST", &url, None, Some(&body)) {
-            Ok(data) => {
-                let token = data
+            Ok(mut data) => {
+                let mut token = data
                     .get("token")
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                let user = data.get("user").cloned().unwrap_or(Value::Null);
-                let mail = user
-                    .get("email")
-                    .and_then(Value::as_str)
-                    .unwrap_or(email.trim())
-                    .to_string();
-                if token.is_empty() {
-                    set_error(&state, "Máy chủ không trả token đăng ký".into(), ctx.as_ref());
-                    return;
-                }
-                set_session(&root, Some(token.clone()), &mail);
-                if let Ok(mut s) = state.lock() {
-                    apply_user(&mut s, &user);
-                }
-                let me_url = format!("{}/api/auth/me", base.trim_end_matches('/'));
-                if let Ok(me) = request_json("GET", &me_url, Some(&token), None) {
-                    if let Ok(mut s) = state.lock() {
-                        apply_me(&mut s, &me);
-                        s.message = "Đăng ký thành công, đã nhận token miễn phí".into();
+                if token.trim().is_empty() {
+                    // Một số bản máy chủ chỉ trả thông tin tài khoản sau khi đăng ký.
+                    // Tự đăng nhập ngay bằng tài khoản vừa tạo để luôn có phiên.
+                    let login_url = format!("{}/api/auth/login", base.trim_end_matches('/'));
+                    let login_body = json!({ "email": email.trim(), "password": password });
+                    match request_json("POST", &login_url, None, Some(&login_body)) {
+                        Ok(login_data) => {
+                            token = login_data
+                                .get("token")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            if token.trim().is_empty() {
+                                set_error(
+                                    &state,
+                                    "Đã tạo tài khoản nhưng máy chủ không trả token đăng nhập"
+                                        .into(),
+                                    ctx.as_ref(),
+                                );
+                                return;
+                            }
+                            data = login_data;
+                        }
+                        Err(e) => {
+                            set_error(
+                                &state,
+                                format!("Đã tạo tài khoản nhưng chưa tự đăng nhập được: {}", e),
+                                ctx.as_ref(),
+                            );
+                            return;
+                        }
                     }
-                } else if let Ok(mut s) = state.lock() {
-                    s.message = "Đăng ký thành công".into();
                 }
+                let user = data.get("user").cloned().unwrap_or(Value::Null);
+                finish_auth(
+                    &state,
+                    &base,
+                    &root,
+                    &email,
+                    token,
+                    &user,
+                    "Đăng ký thành công, đã tự đăng nhập và nhận token miễn phí",
+                );
             }
             Err(e) => set_error(&state, e, ctx.as_ref()),
         }
@@ -453,7 +527,7 @@ pub fn logout_async(
         set_busy(&state, ctx.as_ref());
         let url = format!("{}/api/auth/logout", base.trim_end_matches('/'));
         let _ = request_json("POST", &url, Some(&token), None);
-        set_session(&root, None, "");
+        let _ = set_session(&root, None, "");
         if let Ok(mut s) = state.lock() {
             let packages = s.packages.clone();
             let providers = s.providers.clone();

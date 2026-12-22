@@ -2567,6 +2567,8 @@ impl super::App {
             .unwrap_or_default();
         if self.show_login_modal && acc.logged_in {
             self.show_login_modal = false;
+            self.auth_register = false;
+            self.acc_password.clear();
         }
         if acc.busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(180));
