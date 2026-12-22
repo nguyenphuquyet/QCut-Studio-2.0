@@ -11,7 +11,7 @@ use super::ui_shell as sh;
 use super::ui_shell::TextEditMenuExt;
 use serde_json::json;
 use super::{
-    preview_subtitle_text, texture_from_bytes, App, DragHandle, LayerDrag, OcrDrag,
+    preview_subtitle_text, progress_bar, texture_from_bytes, App, DragHandle, LayerDrag, OcrDrag,
     OcrDragMode, Tab, TlSel,
 };
 use crate::icons::{self, Btn, Ic};
@@ -121,11 +121,11 @@ fn apply_ocr_drag(d: &OcrDrag, cur: (f64, f64)) -> OcrRegion {
     }
 }
 
-const RULER_H: f32 = 26.0;
-const TRACK_H: f32 = 30.0;
+const RULER_H: f32 = 28.0;
+const TRACK_H: f32 = 34.0;
 const TRACK_COUNT: usize = 8;
 const GRID_H: f32 = RULER_H + TRACK_H * TRACK_COUNT as f32;
-const LABEL_W: f32 = 128.0;
+const LABEL_W: f32 = 138.0;
 /// Thứ tự hiển thị từ trên xuống: video → phụ đề → chữ → ảnh/logo →
 /// hiệu ứng → âm thanh gốc → lồng tiếng → nhạc nền.
 /// Chỉ số mảng: video, âm gốc, phụ đề, lồng tiếng, nhạc, hiệu ứng, chữ, ảnh.
@@ -1407,16 +1407,16 @@ impl App {
             Tab::Dubbing => Some((Ic::MicVocal, "Tạo lồng tiếng cho câu còn thiếu")),
             _ => None,
         };
-        let mut footer_h = 8.0_f32;
+        let mut footer_h = 14.0_f32;
         if primary.is_some() {
-            footer_h += 40.0;
+            footer_h += 42.0;
         }
         if banner.is_some() {
             footer_h += 34.0;
         }
         let content = Rect::from_min_max(
-            Pos2::new(rect.left() + 12.0, rect.top() + BAR_H + 8.0),
-            Pos2::new(rect.right() - 4.0, rect.bottom() - footer_h),
+            Pos2::new(rect.left() + 14.0, rect.top() + BAR_H + 10.0),
+            Pos2::new(rect.right() - 10.0, rect.bottom() - footer_h - 4.0),
         );
         if content.width() < 40.0 || content.height() < 30.0 {
             return;
@@ -1443,7 +1443,7 @@ impl App {
                 .id_salt("studio_left_scroll")
                 .auto_shrink([false, false])
                 .show(&mut c, |ui| {
-                    let w = (ui.available_width() - 4.0).max(120.0);
+                    let w = (ui.available_width() - 8.0).max(120.0);
                     ui.set_width(w);
                     ui.set_max_width(w);
                     match self.tab {
@@ -1454,13 +1454,22 @@ impl App {
                         Tab::Music => self.tab_music(ui, ctx, p),
                         _ => {}
                     }
-                    ui.add_space(12.0);
+                    ui.add_space(18.0);
                 });
         }
 
+        let footer_top = rect.bottom() - footer_h;
+        region.painter().rect_filled(
+            Rect::from_min_max(
+                Pos2::new(rect.left() + 12.0, footer_top),
+                Pos2::new(rect.right() - 12.0, footer_top + 1.0),
+            ),
+            0,
+            theme::line(),
+        );
         let footer = Rect::from_min_max(
-            Pos2::new(rect.left() + 12.0, rect.bottom() - footer_h + 4.0),
-            Pos2::new(rect.right() - 12.0, rect.bottom() - 4.0),
+            Pos2::new(rect.left() + 14.0, footer_top + 6.0),
+            Pos2::new(rect.right() - 14.0, rect.bottom() - 4.0),
         );
         let mut clicked = false;
         {
@@ -1476,12 +1485,7 @@ impl App {
                     )
                     .truncate(),
                 );
-                f.add(
-                    egui::ProgressBar::new(*frac)
-                        .desired_width(footer.width())
-                        .desired_height(4.0)
-                        .fill(theme::accent()),
-                );
+                progress_bar(&mut f, *frac, theme::accent());
             }
             if let Some((ic, label)) = primary {
                 clicked = icons::btn_full(&mut f, Some(ic), label, Btn::Primary, 34.0);
@@ -1561,7 +1565,7 @@ impl App {
             .id_salt("studio_right_scroll")
             .auto_shrink([false, false])
             .show(&mut c, |ui| {
-                let w = (ui.available_width() - 4.0).max(120.0);
+                let w = (ui.available_width() - 8.0).max(120.0);
                 ui.set_width(w);
                 ui.set_max_width(w);
                 if layer {
@@ -3325,9 +3329,10 @@ impl App {
         let scroll_out = ScrollArea::both()
             .id_salt("tl_chart_scroll")
             .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .show(&mut chart_ui, |ui| {
                 let (crect, resp) = ui.allocate_exact_size(
-                    Vec2::new(chart_w, GRID_H),
+                    Vec2::new(chart_w, GRID_H + 8.0),
                     Sense::click_and_drag(),
                 );
                 let cp = ui.painter().clone();

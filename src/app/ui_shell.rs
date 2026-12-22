@@ -13,8 +13,8 @@ use crate::model::*;
 use crate::theme;
 
 use super::{
-    card, elide_for_width, job_result_path, kind_label, note, status_color, status_label, Tab,
-    TlSel,
+    card, elide_for_width, job_result_path, kind_label, note, progress_bar, status_color,
+    status_label, Tab, TlSel,
 };
 
 // ---------------------------------------------------------------------------
@@ -2146,197 +2146,296 @@ impl super::App {
             "jobs_modal",
             "Lịch sử tác vụ & cảnh báo",
             Ic::ListChecks,
-            680.0,
+            740.0,
             |ui| {
-                // Warnings
+                let jobs_max_h = (ctx.content_rect().height() - 380.0).clamp(150.0, 340.0);
+
+                // ---- Warnings ----
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let warn_color = if warns.is_empty() { theme::ok() } else { theme::warn() };
+                    icons::icon(
+                        ui,
+                        if warns.is_empty() { Ic::CircleCheck } else { Ic::CircleAlert },
+                        15.0,
+                        warn_color,
+                    );
                     ui.label(
                         RichText::new("Cảnh báo")
                             .font(theme::font_semibold(13.5))
                             .color(theme::text()),
                     );
-                    ui.label(
-                        RichText::new(format!("({})", warns.len()))
-                            .font(theme::font(12.5))
-                            .color(theme::muted()),
-                    );
-                });
-                ui.add_space(4.0);
-                if warns.is_empty() {
-                    ui.horizontal(|ui| {
-                        icons::icon(ui, Ic::CircleCheck, 14.0, theme::ok());
-                        ui.label(
-                            RichText::new("Không có cảnh báo.")
-                                .font(theme::font(12.0))
-                                .color(theme::ok()),
-                        );
-                    });
-                } else {
-                    ScrollArea::vertical()
-                        .id_salt("jobs_warns_scroll")
-                        .max_height(120.0)
-                        .auto_shrink([false, false])
+                    Frame::new()
+                        .fill(theme::panel2())
+                        .corner_radius(4)
+                        .inner_margin(Margin::symmetric(6, 1))
                         .show(ui, |ui| {
-                            for w in &warns {
-                                let text = match w.time {
-                                    Some(t) => format!("[{}] {}", format_time(t), w.text),
-                                    None => w.text.clone(),
-                                };
-                                let r = ui.add(
-                                    egui::Label::new(
-                                        RichText::new(format!("• {}", text))
-                                            .font(theme::font(12.0))
-                                            .color(theme::warn()),
-                                    )
-                                    .sense(Sense::click())
-                                    .wrap(),
-                                );
-                                if r.on_hover_text("Bấm để tới câu / mốc thời gian").clicked() {
-                                    warning_click = Some(w.clone());
-                                }
-                            }
+                            ui.label(
+                                RichText::new(format!("{}", warns.len()))
+                                    .font(theme::font_medium(11.0))
+                                    .color(theme::muted()),
+                            );
+                        });
+                    if !warns.is_empty() {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new("Bấm vào cảnh báo để tới mốc thời gian")
+                                    .font(theme::font(11.0))
+                                    .color(theme::muted()),
+                            );
+                        });
+                    }
+                });
+                ui.add_space(6.0);
+                if warns.is_empty() {
+                    Frame::new()
+                        .fill(theme::panel2())
+                        .corner_radius(6)
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new("Không có cảnh báo.")
+                                    .font(theme::font(12.0))
+                                    .color(theme::ok()),
+                            );
+                        });
+                } else {
+                    Frame::new()
+                        .fill(theme::panel2())
+                        .stroke(Stroke::new(1.0, theme::line()))
+                        .corner_radius(6)
+                        .inner_margin(Margin::same(6))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ScrollArea::vertical()
+                                .id_salt("jobs_warns_scroll")
+                                .max_height(150.0)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
+                                    for w in &warns {
+                                        Frame::new()
+                                            .fill(theme::panel())
+                                            .corner_radius(5)
+                                            .inner_margin(Margin::symmetric(8, 4))
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                                    if let Some(t) = w.time {
+                                                        Frame::new()
+                                                            .fill(theme::panel3())
+                                                            .corner_radius(3)
+                                                            .inner_margin(Margin::symmetric(5, 1))
+                                                            .show(ui, |ui| {
+                                                                ui.label(
+                                                                    RichText::new(format_time(t))
+                                                                        .font(theme::font_medium(10.5))
+                                                                        .color(theme::muted()),
+                                                                );
+                                                            });
+                                                    }
+                                                    let r = ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&w.text)
+                                                                .font(theme::font(12.0))
+                                                                .color(theme::text()),
+                                                        )
+                                                        .sense(Sense::click())
+                                                        .wrap(),
+                                                    );
+                                                    if r.hovered() {
+                                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                                    }
+                                                    if r.on_hover_text("Bấm để tới câu / mốc thời gian").clicked() {
+                                                        warning_click = Some(w.clone());
+                                                    }
+                                                });
+                                            });
+                                    }
+                                });
                         });
                 }
-                ui.add_space(10.0);
+                ui.add_space(12.0);
                 let (line_rect, _) =
                     ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
                 ui.painter().rect_filled(line_rect, 0, theme::line());
-                ui.add_space(10.0);
+                ui.add_space(12.0);
 
-                // Jobs
+                // ---- Jobs ----
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    icons::icon(ui, Ic::ListChecks, 15.0, theme::accent());
                     ui.label(
                         RichText::new("Tác vụ")
                             .font(theme::font_semibold(13.5))
                             .color(theme::text()),
                     );
-                    ui.label(
-                        RichText::new(format!("({})", jobs.len()))
-                            .font(theme::font(12.5))
-                            .color(theme::muted()),
-                    );
+                    Frame::new()
+                        .fill(theme::panel2())
+                        .corner_radius(4)
+                        .inner_margin(Margin::symmetric(6, 1))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(format!("{}", jobs.len()))
+                                    .font(theme::font_medium(11.0))
+                                    .color(theme::muted()),
+                            );
+                        });
                 });
                 ui.add_space(6.0);
                 if jobs.is_empty() {
-                    ui.label(
-                        RichText::new("Chưa có tác vụ nào.")
-                            .font(theme::font(12.0))
-                            .color(theme::muted()),
-                    );
-                }
-                ScrollArea::vertical()
-                    .id_salt("jobs_list_scroll")
-                    .max_height(340.0)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for job in &jobs {
-                            let is_active =
-                                job.status == "queued" || job.status == "processing";
-                            Frame::new()
-                                .fill(theme::panel2())
-                                .stroke(Stroke::new(1.0, theme::line()))
-                                .corner_radius(10)
-                                .inner_margin(10)
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(kind_label(&job.kind))
-                                                .font(theme::font_semibold(12.5))
-                                                .color(theme::text()),
-                                        );
-                                        ui.label(
-                                            RichText::new(status_label(&job.status))
-                                                .font(theme::font_medium(12.0))
-                                                .color(status_color(&job.status)),
-                                        );
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            if is_active {
-                                                if icons::btn_small_enabled(
-                                                    ui,
-                                                    Some(Ic::X),
-                                                    "Hủy",
-                                                    Btn::Danger,
-                                                    true,
-                                                    "",
-                                                ) {
-                                                    cancel_id = Some(job.id.clone());
-                                                }
-                                            }
-                                            if job.status == "failed"
-                                                || job.status == "cancelled"
-                                            {
-                                                if icons::btn_small_enabled(
-                                                    ui,
-                                                    Some(Ic::RefreshCw),
-                                                    "Thử lại",
-                                                    Btn::Soft,
-                                                    true,
-                                                    "",
-                                                ) {
-                                                    retry_id = Some(job.id.clone());
-                                                }
-                                            }
+                    Frame::new()
+                        .fill(theme::panel2())
+                        .corner_radius(6)
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new("Chưa có tác vụ nào.")
+                                    .font(theme::font(12.0))
+                                    .color(theme::muted()),
+                            );
+                        });
+                } else {
+                    ScrollArea::vertical()
+                        .id_salt("jobs_list_scroll")
+                        .max_height(jobs_max_h)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for job in &jobs {
+                                let is_active =
+                                    job.status == "queued" || job.status == "processing";
+                                let sc = status_color(&job.status);
+                                Frame::new()
+                                    .fill(theme::panel2())
+                                    .stroke(Stroke::new(1.0, theme::line()))
+                                    .corner_radius(7)
+                                    .inner_margin(Margin::same(10))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 7.0;
+                                            // Status dot
+                                            let (dot, _) = ui.allocate_exact_size(
+                                                Vec2::splat(8.0),
+                                                Sense::hover(),
+                                            );
+                                            ui.painter().circle_filled(dot.center(), 3.5, sc);
+                                            ui.label(
+                                                RichText::new(kind_label(&job.kind))
+                                                    .font(theme::font_semibold(12.5))
+                                                    .color(theme::text()),
+                                            );
+                                            Frame::new()
+                                                .fill(Color32::from_rgba_unmultiplied(
+                                                    sc.r(), sc.g(), sc.b(), 26,
+                                                ))
+                                                .corner_radius(4)
+                                                .inner_margin(Margin::symmetric(6, 2))
+                                                .show(ui, |ui| {
+                                                    ui.label(
+                                                        RichText::new(status_label(&job.status))
+                                                            .font(theme::font_medium(11.0))
+                                                            .color(sc),
+                                                    );
+                                                });
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    if is_active {
+                                                        if icons::btn_small_enabled(
+                                                            ui,
+                                                            Some(Ic::X),
+                                                            "Hủy",
+                                                            Btn::DangerSoft,
+                                                            true,
+                                                            "",
+                                                        ) {
+                                                            cancel_id = Some(job.id.clone());
+                                                        }
+                                                    }
+                                                    if job.status == "failed"
+                                                        || job.status == "cancelled"
+                                                    {
+                                                        if icons::btn_small_enabled(
+                                                            ui,
+                                                            Some(Ic::RefreshCw),
+                                                            "Thử lại",
+                                                            Btn::Secondary,
+                                                            true,
+                                                            "",
+                                                        ) {
+                                                            retry_id = Some(job.id.clone());
+                                                        }
+                                                    }
+                                                },
+                                            );
                                         });
-                                    });
-                                    ui.add_space(4.0);
-                                    let progress = (job.progress / 100.0).clamp(0.0, 1.0) as f32;
-                                    ui.add(
-                                        egui::ProgressBar::new(progress)
-                                            .desired_width(ui.available_width())
-                                            .fill(status_color(&job.status)),
-                                    );
-                                    if !job.step.is_empty() {
-                                        ui.label(
-                                            RichText::new(&job.step)
-                                                .font(theme::font(12.0))
-                                                .color(theme::muted()),
-                                        );
-                                    }
-                                    if !job.error.is_empty() {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(&job.error)
-                                                    .font(theme::font(12.0))
-                                                    .color(theme::err()),
-                                            )
-                                            .wrap(),
-                                        );
-                                    }
-                                    if job.kind == "export" && job.status == "completed" {
-                                        if let Some(path) = job_result_path(job) {
+                                        ui.add_space(6.0);
+                                        let progress =
+                                            (job.progress / 100.0).clamp(0.0, 1.0) as f32;
+                                        progress_bar(ui, progress, sc);
+                                        if !job.step.is_empty() {
+                                            ui.add_space(3.0);
                                             ui.add(
                                                 egui::Label::new(
-                                                    RichText::new(&path)
-                                                        .font(theme::font(12.0))
-                                                        .color(theme::ok()),
+                                                    RichText::new(&job.step)
+                                                        .font(theme::font(11.5))
+                                                        .color(theme::muted()),
                                                 )
                                                 .wrap(),
                                             );
-                                            ui.horizontal(|ui| {
-                                                if icons::btn_small(
-                                                    ui,
-                                                    Some(Ic::Copy),
-                                                    "Sao chép đường dẫn",
-                                                    Btn::Secondary,
-                                                ) {
-                                                    ui.ctx().copy_text(path.clone());
-                                                }
-                                                if icons::btn_small(
-                                                    ui,
-                                                    Some(Ic::FolderOpen),
-                                                    "Mở thư mục",
-                                                    Btn::Secondary,
-                                                ) {
-                                                    reveal_path = Some(path.clone());
-                                                }
-                                            });
                                         }
-                                    }
-                                });
-                            ui.add_space(8.0);
-                        }
-                    });
+                                        if !job.error.is_empty() {
+                                            ui.add_space(3.0);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&job.error)
+                                                        .font(theme::font(11.5))
+                                                        .color(theme::err()),
+                                                )
+                                                .wrap(),
+                                            );
+                                        }
+                                        if job.kind == "export" && job.status == "completed" {
+                                            if let Some(path) = job_result_path(job) {
+                                                ui.add_space(4.0);
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&path)
+                                                            .font(theme::font(11.5))
+                                                            .color(theme::ok()),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                                ui.add_space(2.0);
+                                                ui.horizontal(|ui| {
+                                                    if icons::btn_small(
+                                                        ui,
+                                                        Some(Ic::Copy),
+                                                        "Sao chép đường dẫn",
+                                                        Btn::Secondary,
+                                                    ) {
+                                                        ui.ctx().copy_text(path.clone());
+                                                    }
+                                                    if icons::btn_small(
+                                                        ui,
+                                                        Some(Ic::FolderOpen),
+                                                        "Mở thư mục",
+                                                        Btn::Secondary,
+                                                    ) {
+                                                        reveal_path = Some(path.clone());
+                                                    }
+                                                });
+                                            }
+                                        }
+                                    });
+                                ui.add_space(6.0);
+                            }
+                        });
+                }
             },
         );
         if !open {

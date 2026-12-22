@@ -162,17 +162,23 @@ pub fn apply_style(ctx: &Context) {
         style.spacing.interact_size = egui::Vec2::new(34.0, 28.0);
         style.spacing.combo_width = 140.0;
         style.spacing.slider_width = 160.0;
-        // Solid scroll bars that reserve their own space, so they never overlap
-        // content. Kept inside `all_styles_mut` so it survives theme switches.
+        // Slim floating overlay scroll bars (modern editor / macOS style):
+        // 3px dormant thumb that expands to 5px on hover; no bulky track.
         style.spacing.scroll = egui::style::ScrollStyle {
-            floating: false,
-            bar_width: 8.0,
-            bar_inner_margin: 10.0,
+            floating: true,
+            bar_width: 5.0,
+            floating_width: 3.0,
+            handle_min_length: 24.0,
+            bar_inner_margin: 2.0,
             bar_outer_margin: 2.0,
-            // Draw the handle with the text/foreground color; the default
-            // inactive bg_fill is almost identical to the panel background.
             foreground_color: true,
-            ..egui::style::ScrollStyle::solid()
+            dormant_background_opacity: 0.0,
+            active_background_opacity: 0.12,
+            interact_background_opacity: 0.22,
+            dormant_handle_opacity: 0.35,
+            active_handle_opacity: 0.62,
+            interact_handle_opacity: 0.92,
+            ..egui::style::ScrollStyle::floating()
         };
 
         let v = &mut style.visuals;

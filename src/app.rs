@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, ComboBox, Context, CornerRadius, DragValue, FontId,
-    Frame, Layout, Margin, Pos2, ProgressBar, Rect, RichText, ScrollArea, Sense, Slider, Stroke,
-    StrokeKind, TextEdit, TextureHandle, TextureOptions, Ui, Vec2, vec2,
+    Frame, Layout, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Slider, Stroke, StrokeKind,
+    TextEdit, TextureHandle, TextureOptions, Ui, Vec2, vec2,
 };
 use serde_json::{json, Value};
 
@@ -362,6 +362,25 @@ fn note(ui: &mut Ui, text: &str, color: Color32, size: f32) {
     ui.add(egui::Label::new(RichText::new(text).size(size).color(color)).wrap());
 }
 
+/// Slim 5px progress bar with rounded track, used across the app instead of
+/// the default chunky pill.
+fn progress_bar(ui: &mut Ui, frac: f32, color: Color32) {
+    let w = ui.available_width();
+    let h = 5.0_f32;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    let radius = CornerRadius::same(3);
+    ui.painter().rect_filled(rect, radius, theme::panel3());
+    let f = frac.clamp(0.0, 1.0);
+    if f > 0.0 {
+        let fw = (rect.width() * f).max(h).min(rect.width());
+        ui.painter().rect_filled(
+            Rect::from_min_size(rect.min, Vec2::new(fw, h)),
+            radius,
+            color,
+        );
+    }
+}
+
 fn card<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     let result = Frame::new()
         .inner_margin(Margin { left: 0, right: 0, top: 4, bottom: 10 })
@@ -502,6 +521,9 @@ fn combo_pairs(ui: &mut Ui, id: &str, current: &mut String, options: &[(&str, &s
         .selected_text(RichText::new(shown).size(13.0))
         .show_ui(ui, |ui| {
             ui.set_min_width(w.max(180.0));
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+            ui.spacing_mut().button_padding = Vec2::new(8.0, 4.0);
+            ui.spacing_mut().interact_size.y = 24.0;
             for (v, l) in options {
                 ui.selectable_value(current, (*v).to_string(), *l);
             }
@@ -522,6 +544,9 @@ fn combo_owned(ui: &mut Ui, id: &str, current: &mut String, options: &[(String, 
         .selected_text(RichText::new(shown).size(13.0))
         .show_ui(ui, |ui| {
             ui.set_min_width(w.max(180.0));
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+            ui.spacing_mut().button_padding = Vec2::new(8.0, 4.0);
+            ui.spacing_mut().interact_size.y = 24.0;
             for (v, l) in options {
                 ui.selectable_value(current, v.clone(), l);
             }
@@ -979,7 +1004,7 @@ impl App {
             timeline_zoom: 1.0,
             left_w: 340.0,
             right_w: 340.0,
-            timeline_h: 260.0,
+            timeline_h: 320.0,
             show_warnings: false,
             show_original_subtitle: false,
             update_state: update_state.clone(),
@@ -1844,11 +1869,7 @@ impl App {
                     });
                     if installing {
                         ui.add_space(4.0);
-                        ui.add(
-                            ProgressBar::new((progress / 100.0) as f32)
-                                .desired_width(ui.available_width())
-                                .fill(theme::accent2()),
-                        );
+                        progress_bar(ui, (progress / 100.0) as f32, theme::accent2());
                         ui.label(
                             RichText::new(format!("{:.0}% · {}", progress, detail))
                                 .size(12.0)
@@ -2668,11 +2689,7 @@ impl App {
                                     );
                                 });
                                 let progress = (job.progress / 100.0).clamp(0.0, 1.0) as f32;
-                                ui.add(
-                                    ProgressBar::new(progress)
-                                        .desired_width(ui.available_width())
-                                        .fill(status_color(&job.status)),
-                                );
+                                progress_bar(ui, progress, status_color(&job.status));
                                 if !job.step.is_empty() {
                                     ui.label(
                                         RichText::new(&job.step).size(12.0).color(theme::muted()),
@@ -3106,11 +3123,7 @@ impl App {
                 if active {
                     ui.add_space(6.0);
                     let frac = (j.progress / 100.0).clamp(0.0, 1.0) as f32;
-                    ui.add(
-                        ProgressBar::new(frac)
-                            .desired_width(ui.available_width())
-                            .fill(theme::accent()),
-                    );
+                    progress_bar(ui, frac, theme::accent());
                     if !j.step.is_empty() {
                         note(ui, &j.step, theme::muted(), 12.0);
                     }
@@ -3366,10 +3379,10 @@ impl App {
                         theme::muted(),
                         12.0,
                     );
-                    ui.add(
-                        ProgressBar::new((acc.usage_percent / 100.0).clamp(0.0, 1.0) as f32)
-                            .desired_width(ui.available_width())
-                            .fill(theme::accent()),
+                    progress_bar(
+                        ui,
+                        (acc.usage_percent / 100.0).clamp(0.0, 1.0) as f32,
+                        theme::accent(),
                     );
                     note(
                         ui,
@@ -3641,7 +3654,6 @@ impl App {
                         .id_salt("translation_context_window")
                         .max_height(230.0)
                         .auto_shrink([false, true])
-                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                         .show(ui, |ui| {
                             ui.set_max_width(inner_w);
                             ui.spacing_mut().item_spacing.y = 4.0;
@@ -4232,14 +4244,14 @@ impl App {
                 "Tổng {} câu · có văn bản đọc {} · audio hợp lệ {}",
                 total, with_text, valid
             ));
-            ui.add(
-                ProgressBar::new(if total > 0 {
+            progress_bar(
+                ui,
+                if total > 0 {
                     valid as f32 / total as f32
                 } else {
                     0.0
-                })
-                .desired_width(ui.available_width())
-                .fill(theme::ok()),
+                },
+                theme::ok(),
             );
             if checked.is_empty() {
                 if action_button(ui, "Tạo lồng tiếng (tất cả câu còn thiếu)") {

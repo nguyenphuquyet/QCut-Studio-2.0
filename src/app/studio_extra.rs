@@ -2278,9 +2278,6 @@ impl App {
                     ScrollArea::vertical()
                         .id_salt("settings_body_scroll")
                         .auto_shrink([false, false])
-                        .scroll_bar_visibility(
-                            egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
-                        )
                         .show(&mut content_u, |ui| {
                             ui.set_width(ui.available_width());
                             Frame::new()
@@ -2767,16 +2764,12 @@ impl App {
                         let frac = total
                             .map(|t| (snapshot.received as f32 / t as f32).clamp(0.0, 1.0))
                             .unwrap_or(0.0);
-                        ui.add(
-                            egui::ProgressBar::new(frac)
-                                .desired_width(ui.available_width())
-                                .fill(theme::accent())
-                                .show_percentage(),
-                        );
+                        progress_bar(ui, frac, theme::accent());
                         let received_mb = snapshot.received as f64 / (1024.0 * 1024.0);
                         let detail = match total {
                             Some(t) => format!(
-                                "Đang tải... {:.1} / {:.1} MB",
+                                "Đang tải... {:.0}% · {:.1} / {:.1} MB",
+                                frac * 100.0,
                                 received_mb,
                                 t as f64 / (1024.0 * 1024.0)
                             ),
@@ -3602,11 +3595,7 @@ impl App {
                     ),
                 );
                 ui.add_space(4.0);
-                ui.add(
-                    egui::ProgressBar::new((used / 100.0) as f32)
-                        .desired_width(ui.available_width())
-                        .fill(theme::accent()),
-                );
+                progress_bar(ui, (used / 100.0) as f32, theme::accent());
                 ui.add_space(6.0);
                 settings_note(
                     ui,
@@ -4244,10 +4233,10 @@ impl App {
                                 .and_then(|d| d.get("total"))
                                 .and_then(Value::as_f64)
                                 .unwrap_or(0.0);
-                            ui.add(
-                                ProgressBar::new((progress / 100.0).clamp(0.0, 1.0) as f32)
-                                    .desired_width(ui.available_width())
-                                    .fill(theme::accent2()),
+                            progress_bar(
+                                ui,
+                                (progress / 100.0).clamp(0.0, 1.0) as f32,
+                                theme::accent2(),
                             );
                             ui.label(
                                 RichText::new(format!(
