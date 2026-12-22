@@ -617,12 +617,16 @@ impl Db {
             settings.reasoning_medium_default_migrated = true;
             settings.reasoning_levels_enabled = true;
         }
-        // Migrate the previous small default context window (8k in / 4k out)
-        // to the new defaults (500k in / 128k out).
-        if (settings.translation_input_tokens - 8192.0).abs() < 0.5 {
+        // Migrate old/probed context defaults to the canonical defaults
+        // (500k input / 128k output).
+        if (settings.translation_input_tokens - 8192.0).abs() < 0.5
+            || (settings.translation_input_tokens - 131_072.0).abs() < 0.5
+        {
             settings.translation_input_tokens = 500_000.0;
         }
-        if (settings.translation_output_tokens - 4096.0).abs() < 0.5 {
+        if (settings.translation_output_tokens - 4096.0).abs() < 0.5
+            || (settings.translation_output_tokens - 8192.0).abs() < 0.5
+        {
             settings.translation_output_tokens = 128_000.0;
         }
         settings.export_dir = export_dir;

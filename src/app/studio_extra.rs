@@ -2119,7 +2119,8 @@ impl App {
     // ---------- settings window ----------
 
     pub(super) fn settings_window(&mut self, ctx: &Context) {
-        if !self.show_settings {
+        let anim = sh::modal_anim(ctx, egui::Id::new("qcut_settings_anim"), self.show_settings);
+        if !self.show_settings && anim <= 0.001 {
             return;
         }
         let screen = ctx.viewport_rect();
@@ -2140,11 +2141,15 @@ impl App {
         egui::Area::new(egui::Id::new("qcut_settings_backdrop"))
             .order(egui::Order::Background)
             .fixed_pos(screen.min)
-            .interactable(true)
+            .interactable(self.show_settings)
+            .fade_in(false)
             .show(ctx, |ui| {
                 let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, Color32::from_black_alpha(140));
+                ui.painter().rect_filled(
+                    rect,
+                    0.0,
+                    Color32::from_black_alpha((140.0 * anim).round() as u8),
+                );
                 if resp.clicked() {
                     backdrop_clicked = true;
                 }
@@ -2152,6 +2157,7 @@ impl App {
 
         let window_resp = egui::Window::new("Cài đặt")
             .id(egui::Id::new("qcut_settings_window"))
+            .order(egui::Order::Foreground)
             .collapsible(false)
             .resizable(true)
             .title_bar(false)
@@ -2174,6 +2180,7 @@ impl App {
                     .inner_margin(Margin::same(0)),
             )
             .show(ctx, |ui| {
+                ui.set_opacity(anim);
                 let avail = ui.available_size();
                 let avail_w = avail.x.max(1.0);
                 let avail_h = avail.y.max(1.0);
@@ -2281,14 +2288,11 @@ impl App {
                         .show(&mut content_u, |ui| {
                             ui.set_width(ui.available_width());
                             Frame::new()
-                                // The solid scroll bar already reserves 20 px
-                                // (10 px gap + 8 px bar + 2 px edge margin),
-                                // so the frame needs no extra right padding.
                                 .inner_margin(Margin {
                                     left: 20,
-                                    right: 0,
+                                    right: 24,
                                     top: 20,
-                                    bottom: 20,
+                                    bottom: 24,
                                 })
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
@@ -2359,6 +2363,11 @@ impl App {
                 }
             });
 
+        sh::modal_scale_center(
+            ctx,
+            egui::LayerId::new(egui::Order::Foreground, egui::Id::new("qcut_settings_window")),
+            anim,
+        );
         let enter_pressed = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         if enter_pressed && !close_clicked {
             save_clicked = true;
@@ -3464,20 +3473,30 @@ impl App {
                         .and_then(Value::as_f64)
                         .unwrap_or(0.0);
                     if ctx_in > 0.0 {
-                        self.settings.translation_input_tokens = ctx_in.clamp(
-                            TRANSLATION_INPUT_MIN,
-                            TRANSLATION_INPUT_MAX,
-                        );
+                        let keep_default = (self.settings.translation_input_tokens - 500_000.0)
+                            .abs()
+                            < 0.5;
+                        if !keep_default {
+                            self.settings.translation_input_tokens = ctx_in.clamp(
+                                TRANSLATION_INPUT_MIN,
+                                TRANSLATION_INPUT_MAX,
+                            );
+                        }
                         parts.push(format!(
                             "ngữ cảnh vào {:.0} token",
                             self.settings.translation_input_tokens
                         ));
                     }
                     if ctx_out > 0.0 {
-                        self.settings.translation_output_tokens = ctx_out.clamp(
-                            TRANSLATION_OUTPUT_MIN,
-                            TRANSLATION_OUTPUT_MAX,
-                        );
+                        let keep_default = (self.settings.translation_output_tokens - 128_000.0)
+                            .abs()
+                            < 0.5;
+                        if !keep_default {
+                            self.settings.translation_output_tokens = ctx_out.clamp(
+                                TRANSLATION_OUTPUT_MIN,
+                                TRANSLATION_OUTPUT_MAX,
+                            );
+                        }
                         parts.push(format!(
                             "ngữ cảnh ra {:.0} token",
                             self.settings.translation_output_tokens

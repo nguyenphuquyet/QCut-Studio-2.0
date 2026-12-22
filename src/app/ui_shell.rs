@@ -1078,7 +1078,25 @@ pub(super) fn search_box(ui: &mut Ui, query: &mut String, hint: &str, width: f32
     changed
 }
 
+/// Eased 0..1 modal animation value (open from center / close reverse).
+pub(super) fn modal_anim(ctx: &Context, id: Id, open: bool) -> f32 {
+    let raw = ctx.animate_bool_with_time(id, open, 0.16);
+    if raw > 0.0 && raw < 1.0 {
+        ctx.request_repaint();
+    }
+    raw * raw * (3.0 - 2.0 * raw)
+}
+
+/// Scale a modal layer from 90% to 100% around the screen center.
+pub(super) fn modal_scale_center(ctx: &Context, layer_id: LayerId, t: f32) {
+    let scale = 0.90 + 0.10 * t;
+    let center = ctx.content_rect().center();
+    let tr = egui::emath::TSTransform::new(center.to_vec2() * (1.0 - scale), scale);
+    ctx.transform_layer_shapes_after_rounding(layer_id, tr);
+}
+
 /// Custom modal with a header (icon badge + title + close X), divider and body.
+/// Opens from the center with a scale/fade animation and closes in reverse.
 /// Returns `(still_open, body_result)`.
 pub(super) fn modal_shell<R>(
     ctx: &Context,
@@ -1088,10 +1106,44 @@ pub(super) fn modal_shell<R>(
     width: f32,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> (bool, R) {
+    let closing_id = Id::new(("qcut_modal_closing", id));
+    let anim_id = Id::new(("qcut_modal_anim", id));
+    let closing = ctx.data(|d| d.get_temp::<bool>(closing_id).unwrap_or(false));
+    let raw = ctx.animate_bool_with_time(anim_id, !closing, 0.16);
+    if raw > 0.0 && raw < 1.0 {
+        ctx.request_repaint();
+    }
+    let t = raw * raw * (3.0 - 2.0 * raw);
+    let screen = ctx.viewport_rect();
     let mut close_clicked = false;
-    let resp = egui::Modal::new(Id::new(("qcut_modal", id)))
-        .backdrop_color(Color32::from_black_alpha(150))
-        .frame(
+
+    // Backdrop (separate layer so only the panel scales).
+    egui::Area::new(Id::new(("qcut_modal_backdrop", id)))
+        .order(Order::Background)
+        .fixed_pos(screen.min)
+        .interactable(!closing)
+        .fade_in(false)
+        .show(ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter().rect_filled(
+                rect,
+                0.0,
+                Color32::from_black_alpha((150.0 * t).round() as u8),
+            );
+            if resp.clicked() {
+                close_clicked = true;
+            }
+        });
+
+    let panel_id = Id::new(("qcut_modal_panel", id));
+    let resp = egui::Area::new(panel_id)
+        .order(Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .movable(false)
+        .interactable(!closing)
+        .fade_in(false)
+        .show(ctx, |ui| {
+            ui.set_opacity(t);
             Frame::new()
                 .fill(theme::panel())
                 .stroke(Stroke::new(1.0, theme::line()))
@@ -1101,53 +1153,68 @@ pub(super) fn modal_shell<R>(
                     blur: 24,
                     spread: 0,
                     color: theme::shadow(),
-                }),
-        )
-        .show(ctx, |ui| {
-            ui.set_width(width);
-            Frame::new()
-                .inner_margin(Margin {
-                    left: 20,
-                    right: 12,
-                    top: 12,
-                    bottom: 12,
                 })
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
-                        ui.painter()
-                            .rect_filled(ir, CornerRadius::same(6), theme::panel2());
-                        paint_icon_center(ui, ic, ir.center(), 15.0, theme::accent(), 1.9);
-                        ui.add_space(2.0);
-                        ui.label(
-                            RichText::new(title)
-                                .font(theme::font_semibold(17.0))
-                                .color(theme::text()),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if icons::icon_btn(ui, Ic::X, 16.0, false, true, "Đóng") {
-                                close_clicked = true;
-                            }
+                    ui.set_width(width);
+                    Frame::new()
+                        .inner_margin(Margin {
+                            left: 20,
+                            right: 12,
+                            top: 12,
+                            bottom: 12,
+                        })
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let (ir, _) =
+                                    ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                                ui.painter()
+                                    .rect_filled(ir, CornerRadius::same(6), theme::panel2());
+                                paint_icon_center(ui, ic, ir.center(), 15.0, theme::accent(), 1.9);
+                                ui.add_space(2.0);
+                                ui.label(
+                                    RichText::new(title)
+                                        .font(theme::font_semibold(17.0))
+                                        .color(theme::text()),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if icons::icon_btn(ui, Ic::X, 16.0, false, !closing, "Đóng") {
+                                        close_clicked = true;
+                                    }
+                                });
+                            });
                         });
-                    });
-                });
-            let (line_rect, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
-            ui.painter().rect_filled(line_rect, 0, theme::line());
-            Frame::new()
-                .inner_margin(Margin {
-                    left: 20,
-                    right: 20,
-                    top: 16,
-                    bottom: 20,
-                })
-                .show(ui, |ui| {
-                    ui.set_width(width - 40.0);
-                    add(ui)
+                    let (line_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
+                    ui.painter().rect_filled(line_rect, 0, theme::line());
+                    Frame::new()
+                        .inner_margin(Margin {
+                            left: 20,
+                            right: 20,
+                            top: 16,
+                            bottom: 20,
+                        })
+                        .show(ui, |ui| {
+                            ui.set_width(width - 40.0);
+                            add(ui)
+                        })
+                        .inner
                 })
                 .inner
-        });
-    let open = !close_clicked && !resp.should_close();
-    (open, resp.inner)
+        })
+        .inner;
+
+    modal_scale_center(ctx, LayerId::new(Order::Foreground, panel_id), t);
+
+    let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    if !closing && (close_clicked || esc) {
+        ctx.data_mut(|d| d.insert_temp(closing_id, true));
+        ctx.request_repaint();
+    }
+    let finished = closing && raw <= 0.001;
+    if finished {
+        ctx.data_mut(|d| d.insert_temp(closing_id, false));
+    }
+    (!finished, resp)
 }
 
 pub(super) fn field_label(ui: &mut Ui, text: &str) {
@@ -2489,7 +2556,8 @@ impl super::App {
     /// Login/register popup opened from the bottom-left account button on the
     /// project dashboard (and from the translation tab when using platform AI).
     pub(super) fn login_modal(&mut self, ctx: &Context) {
-        if !self.show_login_modal {
+        let anim = modal_anim(ctx, Id::new("qcut_login_anim"), self.show_login_modal);
+        if !self.show_login_modal && anim <= 0.001 {
             return;
         }
         let acc = self
@@ -2497,9 +2565,8 @@ impl super::App {
             .lock()
             .map(|s| s.clone())
             .unwrap_or_default();
-        if acc.logged_in {
+        if self.show_login_modal && acc.logged_in {
             self.show_login_modal = false;
-            return;
         }
         if acc.busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(180));
@@ -2510,11 +2577,15 @@ impl super::App {
         egui::Area::new(Id::new("qcut_login_backdrop"))
             .order(Order::Background)
             .fixed_pos(screen.min)
-            .interactable(true)
+            .interactable(self.show_login_modal)
+            .fade_in(false)
             .show(ctx, |ui| {
                 let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, Color32::from_black_alpha(140));
+                ui.painter().rect_filled(
+                    rect,
+                    0.0,
+                    Color32::from_black_alpha((140.0 * anim).round() as u8),
+                );
                 if resp.clicked() {
                     backdrop_clicked = true;
                 }
@@ -2525,6 +2596,7 @@ impl super::App {
         let win_h = if self.auth_register { 520.0_f32 } else { 460.0_f32 };
         egui::Window::new("Đăng nhập QCut AI")
             .id(Id::new("qcut_login_modal"))
+            .order(Order::Foreground)
             .collapsible(false)
             .resizable(false)
             .title_bar(false)
@@ -2544,6 +2616,7 @@ impl super::App {
                     .inner_margin(Margin::same(24)),
             )
             .show(ctx, |ui| {
+                ui.set_opacity(anim);
                 ui.set_width(win_w - 48.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
@@ -2690,6 +2763,7 @@ impl super::App {
                     );
                 });
             });
+        modal_scale_center(ctx, LayerId::new(Order::Foreground, Id::new("qcut_login_modal")), anim);
         if close
             || backdrop_clicked
             || ctx.input(|i| i.key_pressed(egui::Key::Escape))
@@ -2701,7 +2775,8 @@ impl super::App {
 
     /// Packages / pricing / top-up popup opened from the project dashboard sidebar.
     pub(super) fn plans_modal(&mut self, ctx: &Context) {
-        if !self.show_plans_modal {
+        let anim = modal_anim(ctx, Id::new("qcut_plans_anim"), self.show_plans_modal);
+        if !self.show_plans_modal && anim <= 0.001 {
             return;
         }
         let logged_in = self
@@ -2709,7 +2784,7 @@ impl super::App {
             .lock()
             .map(|s| s.logged_in)
             .unwrap_or(false);
-        if !logged_in {
+        if self.show_plans_modal && !logged_in {
             // Packages/payment require an account: show the shared login/register
             // popup instead, then continue to this modal after login.
             self.show_plans_modal = false;
@@ -2724,11 +2799,15 @@ impl super::App {
         egui::Area::new(Id::new("qcut_plans_backdrop"))
             .order(Order::Background)
             .fixed_pos(screen.min)
-            .interactable(true)
+            .interactable(self.show_plans_modal)
+            .fade_in(false)
             .show(ctx, |ui| {
                 let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, Color32::from_black_alpha(140));
+                ui.painter().rect_filled(
+                    rect,
+                    0.0,
+                    Color32::from_black_alpha((140.0 * anim).round() as u8),
+                );
                 if resp.clicked() {
                     backdrop_clicked = true;
                 }
@@ -2738,6 +2817,7 @@ impl super::App {
         let mut close = false;
         egui::Window::new("QCut AI · Gói & Token")
             .id(Id::new("qcut_plans_modal"))
+            .order(Order::Foreground)
             .collapsible(false)
             .resizable(false)
             .title_bar(false)
@@ -2757,6 +2837,7 @@ impl super::App {
                     .inner_margin(Margin::same(0)),
             )
             .show(ctx, |ui| {
+                ui.set_opacity(anim);
                 let avail = ui.available_size();
                 ui.set_width(avail.x);
                 let (header, _) = ui.allocate_exact_size(Vec2::new(avail.x, 52.0), Sense::hover());
@@ -2821,6 +2902,7 @@ impl super::App {
                             });
                     });
             });
+        modal_scale_center(ctx, LayerId::new(Order::Foreground, Id::new("qcut_plans_modal")), anim);
         if close
             || backdrop_clicked
             || ctx.input(|i| i.key_pressed(egui::Key::Escape))
@@ -2832,7 +2914,8 @@ impl super::App {
     /// Popup for configuring the automatic 4-step pipeline before starting:
     /// Whisper/OCR, platform AI vs custom AI, and export video options.
     pub(super) fn auto_modal(&mut self, ctx: &Context) {
-        if !self.show_auto_modal {
+        let anim = modal_anim(ctx, Id::new("qcut_auto_anim"), self.show_auto_modal);
+        if !self.show_auto_modal && anim <= 0.001 {
             return;
         }
         let screen = ctx.viewport_rect();
@@ -2840,11 +2923,15 @@ impl super::App {
         egui::Area::new(Id::new("qcut_auto_backdrop"))
             .order(Order::Background)
             .fixed_pos(screen.min)
-            .interactable(true)
+            .interactable(self.show_auto_modal)
+            .fade_in(false)
             .show(ctx, |ui| {
                 let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, Color32::from_black_alpha(140));
+                ui.painter().rect_filled(
+                    rect,
+                    0.0,
+                    Color32::from_black_alpha((140.0 * anim).round() as u8),
+                );
                 if resp.clicked() {
                     backdrop_clicked = true;
                 }
@@ -2870,6 +2957,7 @@ impl super::App {
         let mut start = false;
         egui::Window::new("Tự động toàn bộ")
             .id(Id::new("qcut_auto_modal"))
+            .order(Order::Foreground)
             .collapsible(false)
             .resizable(false)
             .title_bar(false)
@@ -2889,6 +2977,7 @@ impl super::App {
                     .inner_margin(Margin::same(0)),
             )
             .show(ctx, |ui| {
+                ui.set_opacity(anim);
                 let avail = ui.available_size();
                 ui.set_width(avail.x);
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -3231,6 +3320,7 @@ impl super::App {
                     }
                 });
             });
+        modal_scale_center(ctx, LayerId::new(Order::Foreground, Id::new("qcut_auto_modal")), anim);
         if close
             || backdrop_clicked
             || ctx.input(|i| i.key_pressed(egui::Key::Escape))
