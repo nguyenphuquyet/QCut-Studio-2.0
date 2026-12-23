@@ -811,6 +811,69 @@ fn run_checks(root: &Path, checks: &mut Vec<Value>) -> bool {
         })(),
     );
 
+    // ---- 8d2. Forced fallback to CPU when requested hardware encoder is missing ----
+    let t = Instant::now();
+    ok &= record(
+        checks,
+        "export_fallback_reason",
+        t,
+        (|| -> Result<String, String> {
+            let saved = db.get_project(&project_id)?;
+            let mut options = ExportOptions::default();
+            options.width = 640.0;
+            options.height = 360.0;
+            options.fps = "25".into();
+            options.codec = "h264".into();
+            options.quality = 30.0;
+            options.hardware = true;
+            options.hardware_encoder = "encoder_khong_ton_tai".into();
+            options.components.dubbing = false;
+            options.components.music = false;
+            options.components.glass = false;
+            options.components.text = false;
+            options.components.image = false;
+            options.components.overlay = false;
+            let result = crate::export::ExportEngine::run(
+                &db,
+                &saved,
+                &options,
+                "selftest-fallback",
+            )?;
+            let value: Value = serde_json::from_str(&result).map_err(|e| e.to_string())?;
+            let metrics = value
+                .get("metrics")
+                .ok_or_else(|| "Fallback export result thiếu metrics".to_string())?;
+            let enc = metrics
+                .get("encoder")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let is_hw = metrics
+                .get("encoderHardware")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let reason = metrics
+                .get("fallbackReason")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if enc != "libx264" || is_hw || reason.is_empty() {
+                return Err(format!(
+                    "Fallback không đúng: encoder={} hardware={} reason={:?}",
+                    enc, is_hw, reason
+                ));
+            }
+            Ok(format!("CPU fallback OK · lý do: {}", reason))
+        })(),
+    );
+
+    // ---- 8d3. Benchmark harness smoke (real tiny export scenarios) ----
+    let t = Instant::now();
+    ok &= record(
+        checks,
+        "export_benchmark_smoke",
+        t,
+        (|| -> Result<String, String> { crate::export::benchmark::smoke() })(),
+    );
+
     // ---- 8e. Timeline video clip edit (split/delete EDL) renders correctly ----
     let t = Instant::now();
     ok &= record(

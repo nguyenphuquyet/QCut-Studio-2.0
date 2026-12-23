@@ -204,6 +204,13 @@ fn main() -> eframe::Result {
             .filter(|arg| !arg.starts_with("--"));
         std::process::exit(selftest::run(report.as_deref()));
     }
+    // Reproducible export benchmark (`qcut-studio --benchmark [report.json]`).
+    if let Some(pos) = std::env::args().position(|a| a == "--benchmark") {
+        let report = std::env::args()
+            .nth(pos + 1)
+            .filter(|arg| !arg.starts_with("--"));
+        std::process::exit(export::benchmark::run(report.as_deref()));
+    }
     #[cfg(target_os = "macos")]
     clear_bundle_quarantine();
     let root = process::data_root();

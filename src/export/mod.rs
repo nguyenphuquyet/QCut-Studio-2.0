@@ -11,6 +11,7 @@
 //!
 //! Không phụ thuộc egui; có thể gọi từ worker thread hoặc self-test.
 
+pub mod benchmark;
 pub mod config;
 pub mod hardware;
 pub mod progress;

@@ -1952,6 +1952,12 @@ impl App {
                 theme::muted(),
                 12.0,
             );
+            note(
+                ui,
+                "CPU/GPU/RAM/VRAM: không khả dụng trong bản này (chưa đo, không hiển thị số ước đoán).",
+                theme::muted(),
+                12.0,
+            );
         });
         ui.add_space(10.0);
 
