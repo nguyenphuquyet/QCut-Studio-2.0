@@ -1285,7 +1285,7 @@ impl App {
 
         // Phải: công cụ và nút Xuất.
         let right = Rect::from_min_max(
-            Pos2::new(rect.right() - win_w - 345.0, rect.top()),
+            Pos2::new(rect.right() - win_w - 300.0, rect.top()),
             Pos2::new(rect.right() - win_w - 8.0, rect.bottom()),
         );
         {
@@ -1293,9 +1293,6 @@ impl App {
             u.spacing_mut().item_spacing.x = 4.0;
             if icons::btn_small_w(&mut u, Some(Ic::Download), "Xuất", Btn::Primary, 84.0) {
                 self.show_export = true;
-            }
-            if icons::btn_small_w(&mut u, Some(Ic::Scissors), "Cắt video", Btn::Secondary, 96.0) {
-                self.show_trim = true;
             }
             sh::v_divider(&mut u);
             if icons::icon_btn(&mut u, Ic::Settings2, 16.0, false, true, "Cài đặt") {

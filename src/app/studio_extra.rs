@@ -1908,11 +1908,31 @@ impl App {
                             );
                         }
                     }
+                    note(
+                        ui,
+                        &format!(
+                            "Phần mềm: AV1 = {} · H.265 10-bit = {}",
+                            if caps.av1_encoder.is_empty() {
+                                "không khả dụng"
+                            } else {
+                                caps.av1_encoder.as_str()
+                            },
+                            if caps.h265_10bit {
+                                "khả dụng (libx265 main10)"
+                            } else {
+                                "không khả dụng"
+                            }
+                        ),
+                        theme::muted(),
+                        12.0,
+                    );
+                    let bit_depth = if self.export.bit_depth >= 9.5 { 10 } else { 8 };
                     let choice = crate::export::hardware::select_encoder(
                         caps,
                         &self.export.codec,
                         self.export.hardware,
                         &self.export.hardware_encoder,
+                        bit_depth,
                     );
                     let preview = if !self.export.hardware {
                         format!(
@@ -1954,7 +1974,7 @@ impl App {
             );
             note(
                 ui,
-                "CPU/GPU/RAM/VRAM: không khả dụng trong bản này (chưa đo, không hiển thị số ước đoán).",
+                "Tài nguyên: đo thật khi khả dụng (Linux: CPU%/RAM/RSS từ /proc; macOS: RSS tiến trình; GPU/VRAM khi có nvidia-smi; Windows chưa hỗ trợ). Không hiển thị số ước đoán.",
                 theme::muted(),
                 12.0,
             );
@@ -2059,8 +2079,57 @@ impl App {
                     ui,
                     "export_codec",
                     &mut self.export.codec,
-                    &[("h264", "H.264"), ("h265", "H.265 / HEVC")],
+                    &[
+                        ("h264", "H.264"),
+                        ("h265", "H.265 / HEVC"),
+                        ("av1", "AV1 (nếu FFmpeg có encoder khả dụng)"),
+                    ],
                 );
+            });
+            field(ui, "Độ sâu màu", |ui| {
+                let mut depth = if self.export.bit_depth >= 9.5 {
+                    "10".to_string()
+                } else {
+                    "8".to_string()
+                };
+                combo_pairs(
+                    ui,
+                    "export_bit_depth",
+                    &mut depth,
+                    &[
+                        ("8", "8-bit (yuv420p)"),
+                        ("10", "10-bit (H.265 main10, libx265 phần mềm)"),
+                    ],
+                );
+                self.export.bit_depth = if depth == "10" { 10.0 } else { 8.0 };
+                let supported = hw_caps.as_ref().map(|c| c.h265_10bit).unwrap_or(true);
+                let av1_ok = hw_caps
+                    .as_ref()
+                    .map(|c| !c.av1_encoder.is_empty())
+                    .unwrap_or(true);
+                if self.export.bit_depth >= 9.5 && self.export.codec != "h265" {
+                    note(
+                        ui,
+                        "10-bit chỉ hỗ trợ codec H.265 — hãy chọn H.265 hoặc quay lại 8-bit.",
+                        theme::warn(),
+                        12.0,
+                    );
+                } else if self.export.bit_depth >= 9.5 && !supported {
+                    note(
+                        ui,
+                        "Bản FFmpeg/libx265 này không probe được main10 10-bit — sẽ báo lỗi khi xuất; hãy chọn 8-bit.",
+                        theme::warn(),
+                        12.0,
+                    );
+                }
+                if self.export.codec == "av1" && !av1_ok {
+                    note(
+                        ui,
+                        "Bản FFmpeg này không có encoder AV1 khả dụng (libsvtav1/libaom-av1) — sẽ báo lỗi khi xuất.",
+                        theme::warn(),
+                        12.0,
+                    );
+                }
             });
             field(ui, "Preset encoder (CPU)", |ui| {
                 let mut preset = crate::export::config::normalize_preset(&self.export.preset);
@@ -2353,6 +2422,47 @@ impl App {
                                         );
                                         if smart {
                                             line.push_str(" · Smart Render stream-copy");
+                                        }
+                                        if let Some(res) = m.get("resources") {
+                                            if res.get("available").and_then(Value::as_bool)
+                                                == Some(true)
+                                            {
+                                                let mut parts: Vec<String> = Vec::new();
+                                                if let Some(v) = res
+                                                    .get("cpuPercentPeak")
+                                                    .and_then(Value::as_f64)
+                                                {
+                                                    parts.push(format!("CPU {:.0}%", v));
+                                                }
+                                                if let Some(v) = res
+                                                    .get("ramUsedPeakMb")
+                                                    .and_then(Value::as_f64)
+                                                {
+                                                    parts.push(format!("RAM {:.0}MB", v));
+                                                }
+                                                if let Some(v) = res
+                                                    .get("processRssPeakMb")
+                                                    .and_then(Value::as_f64)
+                                                {
+                                                    parts.push(format!("RSS {:.0}MB", v));
+                                                }
+                                                if let Some(v) = res
+                                                    .get("gpuPercentPeak")
+                                                    .and_then(Value::as_f64)
+                                                {
+                                                    parts.push(format!("GPU {:.0}%", v));
+                                                }
+                                                if let Some(v) = res
+                                                    .get("vramUsedPeakMb")
+                                                    .and_then(Value::as_f64)
+                                                {
+                                                    parts.push(format!("VRAM {:.0}MB", v));
+                                                }
+                                                if !parts.is_empty() {
+                                                    line.push_str(" · ");
+                                                    line.push_str(&parts.join(" · "));
+                                                }
+                                            }
                                         }
                                         if let Some(fb) =
                                             m.get("fallbackReason").and_then(Value::as_str)

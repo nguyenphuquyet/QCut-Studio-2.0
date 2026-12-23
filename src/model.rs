@@ -1947,6 +1947,8 @@ pub struct ExportOptions {
     pub threads: f64,
     /// "auto" hoặc tên encoder phần cứng cụ thể (vd h264_nvenc).
     pub hardware_encoder: String,
+    /// Độ sâu màu đầu ra: 8 (mặc định) hoặc 10 (H.265 main10, libx265 phần mềm).
+    pub bit_depth: f64,
 }
 impl Default for ExportOptions {
     fn default() -> Self {
@@ -1968,6 +1970,7 @@ impl Default for ExportOptions {
             bframes: 0.0,
             threads: 0.0,
             hardware_encoder: "auto".into(),
+            bit_depth: 8.0,
         }
     }
 }

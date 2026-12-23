@@ -60,6 +60,10 @@ pub struct HardwareCapabilities {
     pub encoders: Vec<EncoderProbe>,
     /// Encoder phần mềm có sẵn (libx264, libx265...).
     pub software_encoders: Vec<String>,
+    /// Đã probe `libx265 -profile:v main10` với đầu vào 10-bit thành công chưa.
+    pub h265_10bit: bool,
+    /// Encoder AV1 phần mềm đã probe thành công ("libsvtav1" / "libaom-av1" / rỗng).
+    pub av1_encoder: String,
     pub probed: bool,
     pub note: String,
 }
@@ -294,6 +298,82 @@ pub fn detect(ffmpeg: &str) -> HardwareCapabilities {
             caps.software_encoders.push(name.to_string());
         }
     }
+    // Probe thật H.265 10-bit (main10) bằng libx265 nếu có.
+    if enc_names.iter().any(|x| x == "libx265") {
+        let args = str_args(&[
+            "-hide_banner",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=256x144:r=30:d=0.4",
+            "-pix_fmt",
+            "yuv420p10le",
+            "-frames:v",
+            "5",
+            "-c:v",
+            "libx265",
+            "-profile:v",
+            "main10",
+            "-f",
+            "null",
+            "-",
+        ]);
+        caps.h265_10bit =
+            process::run_plain(ffmpeg, &args, None, Some(Duration::from_secs(25))).is_ok();
+    }
+    // Probe thật encoder AV1 phần mềm (ưu tiên libsvtav1 nhanh hơn libaom-av1).
+    for av1 in ["libsvtav1", "libaom-av1"] {
+        if !enc_names.iter().any(|x| x == av1) {
+            continue;
+        }
+        let args: Vec<String> = if av1 == "libsvtav1" {
+            str_args(&[
+                "-hide_banner",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=256x144:r=30:d=0.4",
+                "-frames:v",
+                "3",
+                "-c:v",
+                "libsvtav1",
+                "-preset",
+                "10",
+                "-f",
+                "null",
+                "-",
+            ])
+        } else {
+            str_args(&[
+                "-hide_banner",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=256x144:r=30:d=0.4",
+                "-frames:v",
+                "2",
+                "-c:v",
+                "libaom-av1",
+                "-cpu-used",
+                "8",
+                "-b:v",
+                "200k",
+                "-f",
+                "null",
+                "-",
+            ])
+        };
+        if process::run_plain(ffmpeg, &args, None, Some(Duration::from_secs(30))).is_ok() {
+            caps.av1_encoder = av1.to_string();
+            break;
+        }
+    }
     for c in ENCODER_CANDIDATES {
         if !enc_names.iter().any(|n| n == c.name) {
             continue;
@@ -351,11 +431,13 @@ pub struct EncoderChoice {
 }
 
 /// Chọn encoder: ưu tiên encoder phần cứng đã probe thành công, fallback CPU.
+/// `bit_depth >= 10` chỉ hỗ trợ H.265 qua libx265 phần mềm (main10).
 pub fn select_encoder(
     caps: &HardwareCapabilities,
     codec: &str,
     hardware_enabled: bool,
     preferred: &str,
+    bit_depth: u32,
 ) -> EncoderChoice {
     let codec_key = if codec == "h265" || codec == "hevc" {
         "h265"
@@ -364,18 +446,40 @@ pub fn select_encoder(
     } else {
         "h264"
     };
+    if bit_depth >= 10 {
+        if codec_key != "h265" {
+            return EncoderChoice {
+                encoder: "libx265".into(),
+                hardware: false,
+                fallback_reason: "10-bit chỉ hỗ trợ codec H.265 (libx265 main10)".into(),
+            };
+        }
+        let reason = if !caps.h265_10bit {
+            "Bản FFmpeg/libx265 không hỗ trợ H.265 10-bit (main10)".to_string()
+        } else if hardware_enabled {
+            "10-bit dùng libx265 phần mềm (không dùng hardware encoder)".to_string()
+        } else {
+            String::new()
+        };
+        return EncoderChoice {
+            encoder: "libx265".into(),
+            hardware: false,
+            fallback_reason: reason,
+        };
+    }
     let software = match codec_key {
-        "h265" => "libx265",
+        "h265" => "libx265".to_string(),
         "av1" => {
-            if caps.software_encoders.iter().any(|n| n == "libsvtav1") {
-                "libsvtav1"
+            if !caps.av1_encoder.is_empty() {
+                caps.av1_encoder.clone()
+            } else if caps.software_encoders.iter().any(|n| n == "libsvtav1") {
+                "libsvtav1".to_string()
             } else {
-                "libaom-av1"
+                "libaom-av1".to_string()
             }
         }
-        _ => "libx264",
+        _ => "libx264".to_string(),
     };
-    let software = software.to_string();
     if !hardware_enabled {
         return EncoderChoice {
             encoder: software,
@@ -528,13 +632,15 @@ pub fn is_vaapi_encoder(name: &str) -> bool {
     name.ends_with("_vaapi")
 }
 
-/// Danh sách encoder phần cứng (tên) khả dụng cho codec UI (`h264`/`h265`).
+/// Danh sách encoder phần cứng (tên) khả dụng cho codec UI (`h264`/`h265`/`av1`).
 pub fn available_hardware_encoders<'a>(
     caps: &'a HardwareCapabilities,
     codec: &str,
 ) -> Vec<&'a EncoderProbe> {
     let key = if codec == "h265" || codec == "hevc" {
         "h265"
+    } else if codec == "av1" {
+        "av1"
     } else {
         "h264"
     };
@@ -581,21 +687,29 @@ mod tests {
                 },
             ],
             software_encoders: vec!["libx264".into(), "libx265".into()],
+            h265_10bit: true,
+            av1_encoder: String::new(),
             probed: true,
             note: String::new(),
         };
-        let auto = select_encoder(&caps, "h264", true, "auto");
+        let auto = select_encoder(&caps, "h264", true, "auto", 8);
         assert_eq!(auto.encoder, "h264_nvenc");
         assert!(auto.hardware);
-        let off = select_encoder(&caps, "h264", false, "auto");
+        let off = select_encoder(&caps, "h264", false, "auto", 8);
         assert_eq!(off.encoder, "libx264");
         assert!(!off.hardware);
-        let hevc = select_encoder(&caps, "h265", true, "auto");
+        let hevc = select_encoder(&caps, "h265", true, "auto", 8);
         assert_eq!(hevc.encoder, "libx265");
         assert!(!hevc.hardware);
         assert!(!hevc.fallback_reason.is_empty());
-        let wrong = select_encoder(&caps, "h265", true, "h264_nvenc");
+        let wrong = select_encoder(&caps, "h265", true, "h264_nvenc", 8);
         assert_eq!(wrong.encoder, "libx265");
         assert!(wrong.fallback_reason.contains("không hỗ trợ"));
+        let h10 = select_encoder(&caps, "h265", true, "auto", 10);
+        assert_eq!(h10.encoder, "libx265");
+        assert!(!h10.hardware);
+        assert!(h10.fallback_reason.contains("10-bit"));
+        let h10_bad = select_encoder(&caps, "h264", false, "auto", 10);
+        assert!(h10_bad.fallback_reason.contains("H.265"));
     }
 }

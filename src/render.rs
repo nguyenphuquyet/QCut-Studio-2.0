@@ -889,6 +889,20 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
 
     // Dò năng lực phần cứng thật (có cache) và chọn backend có fallback rõ ràng.
     let caps = crate::export::hardware::detect_cached(&ffmpeg);
+    let codec_opt = o.codec.trim().to_lowercase();
+    let bit_depth: u32 = if o.bit_depth >= 9.5 { 10 } else { 8 };
+    if !matches!(codec_opt.as_str(), "h264" | "h265" | "hevc" | "av1") {
+        return Err(format!("Codec xuất không được hỗ trợ: {}", o.codec));
+    }
+    if bit_depth >= 10 && !matches!(codec_opt.as_str(), "h265" | "hevc") {
+        return Err("Độ sâu màu 10-bit chỉ hỗ trợ codec H.265 (libx265 main10)".into());
+    }
+    if bit_depth >= 10 && !caps.h265_10bit {
+        return Err(
+            "Bản FFmpeg/libx265 không hỗ trợ H.265 10-bit (main10); hãy chọn 8-bit hoặc dùng FFmpeg có libx265 main10."
+                .into(),
+        );
+    }
     let choice = if copy_video {
         crate::export::hardware::EncoderChoice {
             encoder: "copy".into(),
@@ -896,8 +910,19 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
             fallback_reason: String::new(),
         }
     } else {
-        crate::export::hardware::select_encoder(&caps, &o.codec, o.hardware, &o.hardware_encoder)
+        crate::export::hardware::select_encoder(
+            &caps,
+            &o.codec,
+            o.hardware,
+            &o.hardware_encoder,
+            bit_depth,
+        )
     };
+    if codec_opt == "av1" && !choice.hardware && caps.av1_encoder.is_empty() {
+        return Err(
+            "Bản FFmpeg không có encoder AV1 phần mềm khả dụng (libsvtav1/libaom-av1).".into(),
+        );
+    }
     let mut encoder_name = choice.encoder.clone();
     let mut encoder_is_hw = choice.hardware;
     let mut fallback_reason = choice.fallback_reason.clone();
@@ -1429,17 +1454,21 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
         let cpu = if copy_video {
             "copy".to_string()
         } else {
-            crate::export::hardware::select_encoder(&caps, &o.codec, false, "auto").encoder
+            crate::export::hardware::select_encoder(&caps, &o.codec, false, "auto", bit_depth)
+                .encoder
         };
         let encode_started = Instant::now();
         let mut metrics_frames: u64 = 0;
         let mut metrics_fps: f64 = 0.0;
+        let mut resource_metrics: Value = Value::Null;
         let mut encode = |codec: &str| -> Result<(), String> {
             // Filter graph cuối phụ thuộc encoder (VAAPI cần hwupload; CPU xuất yuv420p).
             let mut filters = base_filters.clone();
             if !copy_video {
                 if crate::export::hardware::is_vaapi_encoder(codec) {
                     filters.push(format!("[{}]format=nv12,hwupload[outvideo]", ctx.current));
+                } else if bit_depth >= 10 {
+                    filters.push(format!("[{}]format=yuv420p10le[outvideo]", ctx.current));
                 } else {
                     filters.push(format!("[{}]format=yuv420p[outvideo]", ctx.current));
                 }
@@ -1459,12 +1488,40 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
             args.push("-c:v".into());
             args.push(codec.to_string());
             let is_software = codec == cpu;
+            let is_av1_soft = codec == "libsvtav1" || codec == "libaom-av1";
             if !copy_video {
-                if is_software {
+                if is_av1_soft {
+                    if codec == "libsvtav1" {
+                        args.push("-preset".into());
+                        args.push("8".into());
+                        args.push("-crf".into());
+                        args.push(o.quality.clamp(1.0, 63.0).to_string());
+                        if o.bitrate > 0.0 {
+                            args.push("-b:v".into());
+                            args.push(format!("{}k", o.bitrate));
+                        }
+                    } else {
+                        args.push("-cpu-used".into());
+                        args.push("6".into());
+                        if o.bitrate > 0.0 {
+                            args.push("-b:v".into());
+                            args.push(format!("{}k", o.bitrate));
+                        } else {
+                            args.push("-crf".into());
+                            args.push(o.quality.clamp(1.0, 63.0).to_string());
+                            args.push("-b:v".into());
+                            args.push("0".into());
+                        }
+                    }
+                } else if is_software {
                     args.push("-preset".into());
                     args.push(crate::export::config::normalize_preset(&o.preset));
                     args.push("-crf".into());
                     args.push(o.quality.to_string());
+                    if bit_depth >= 10 {
+                        args.push("-pix_fmt".into());
+                        args.push("yuv420p10le".into());
+                    }
                     if o.bitrate > 0.0 {
                         args.push("-b:v".into());
                         args.push(format!("{}k", o.bitrate));
@@ -1478,11 +1535,16 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
                     args.push("-b:v".into());
                     args.push(format!("{}k", rate));
                 }
-                if is_software {
-                    let profile = o.profile.trim().to_lowercase();
+                if is_software && !is_av1_soft {
+                    let mut profile = o.profile.trim().to_lowercase();
+                    if bit_depth >= 10 {
+                        profile = "main10".into();
+                    }
+                    let codec_is_h265 = o.codec == "h265" || o.codec == "hevc";
                     let allowed_profile = (o.codec == "h264"
                         && matches!(profile.as_str(), "baseline" | "main" | "high"))
-                        || (o.codec == "h265" && profile == "main");
+                        || (codec_is_h265 && profile == "main")
+                        || (codec_is_h265 && bit_depth >= 10 && profile == "main10");
                     if allowed_profile {
                         args.push("-profile:v".into());
                         args.push(profile);
@@ -1492,7 +1554,7 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
                     args.push("-g".into());
                     args.push((o.gop.round() as i64).clamp(1, 1_000_000).to_string());
                 }
-                if is_software && o.bframes >= 1.0 && o.bframes.is_finite() {
+                if is_software && !is_av1_soft && o.bframes >= 1.0 && o.bframes.is_finite() {
                     args.push("-bf".into());
                     args.push((o.bframes.round() as i64).clamp(0, 16).to_string());
                 }
@@ -1527,7 +1589,8 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
                     },
                 );
             };
-            process::run(
+            let monitor = crate::export::sysinfo::ResourceMonitor::start();
+            let run_result = process::run(
                 db,
                 &ffmpeg,
                 &args,
@@ -1536,7 +1599,9 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
                     on_data: Some(&mut cb),
                     ..Default::default()
                 },
-            )?;
+            );
+            resource_metrics = monitor.finish();
+            run_result?;
             drop(cb);
             metrics_frames = tracker.data.frame;
             metrics_fps = if tracker.data.fps > 0.0 {
@@ -1650,6 +1715,7 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
             } else {
                 "software"
             },
+            "resources": resource_metrics,
         });
         Ok(serde_json::to_string(&json!({
             "file": if saved_to.is_empty() { output.clone() } else { String::new() },
@@ -1658,6 +1724,7 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
             "duration": actual_duration,
             "size": size,
             "codec": encoder_name,
+            "bitDepth": bit_depth,
             "savedTo": saved_to,
             "saveError": save_error,
             "metrics": metrics,

@@ -578,6 +578,13 @@ fn run_checks(root: &Path, checks: &mut Vec<Value>) -> bool {
             if metrics.get("encoderHardware").and_then(Value::as_bool) != Some(false) {
                 return Err("hardware=false nhưng metrics báo encoder phần cứng".into());
             }
+            if !metrics
+                .get("resources")
+                .map(|r| r.is_object())
+                .unwrap_or(false)
+            {
+                return Err("metrics thiếu đối tượng resources".into());
+            }
             let saved_to = value
                 .get("savedTo")
                 .and_then(Value::as_str)
@@ -633,7 +640,7 @@ fn run_checks(root: &Path, checks: &mut Vec<Value>) -> bool {
             if !caps.software_encoders.iter().any(|n| n == "libx264") {
                 return Err("Bản FFmpeg thiếu libx264".into());
             }
-            let cpu = crate::export::hardware::select_encoder(&caps, "h264", false, "auto");
+            let cpu = crate::export::hardware::select_encoder(&caps, "h264", false, "auto", 8);
             if cpu.hardware || cpu.encoder != "libx264" {
                 return Err("Chọn encoder khi tắt phần cứng không trả về libx264".into());
             }
@@ -972,6 +979,122 @@ fn run_checks(root: &Path, checks: &mut Vec<Value>) -> bool {
                 "2 clip (0→{:.2}s, {:.2}→{:.2}s) → {:.2}s · video+audio OK",
                 a, b, d, got
             ))
+        })(),
+    );
+
+    // ---- 8f. AV1 / H.265 10-bit optional (chỉ chạy khi FFmpeg probe được) ----
+    let t = Instant::now();
+    ok &= record(
+        checks,
+        "export_av1_10bit_optional",
+        t,
+        (|| -> Result<String, String> {
+            let caps = crate::export::hardware::detect_cached(&settings.ffmpeg);
+            let base = db.get_project(&project_id)?;
+            let mut notes: Vec<String> = Vec::new();
+            let base_options = || {
+                let mut options = ExportOptions::default();
+                options.width = 640.0;
+                options.height = 360.0;
+                options.fps = "25".into();
+                options.quality = 30.0;
+                options.hardware = false;
+                options.components.subtitle = false;
+                options.components.glass = false;
+                options.components.dubbing = false;
+                options.components.text = false;
+                options.components.image = false;
+                options.components.music = false;
+                options.components.overlay = false;
+                options
+            };
+            if caps.h265_10bit {
+                let saved = base.clone();
+                let mut options = base_options();
+                options.codec = "h265".into();
+                options.bit_depth = 10.0;
+                options.preset = "ultrafast".into();
+                let result = crate::export::ExportEngine::run(
+                    &db,
+                    &saved,
+                    &options,
+                    "selftest-10bit",
+                )?;
+                let value: Value = serde_json::from_str(&result).map_err(|e| e.to_string())?;
+                if value.get("bitDepth").and_then(Value::as_u64) != Some(10) {
+                    return Err("Kết quả 10-bit thiếu bitDepth=10".into());
+                }
+                let path = value
+                    .get("savedTo")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                    .or_else(|| {
+                        value
+                            .get("file")
+                            .and_then(Value::as_str)
+                            .and_then(|f| db.asset(f).ok())
+                    })
+                    .ok_or_else(|| "Không xác định được file 10-bit".to_string())?;
+                let info = probe(&db, &settings.ffprobe, &path)?;
+                let pix = info
+                    .get("streams")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| {
+                        arr.iter().find(|s| {
+                            s.get("codec_type").and_then(Value::as_str) == Some("video")
+                        })
+                    })
+                    .and_then(|s| s.get("pix_fmt"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if !pix.contains("10") {
+                    return Err(format!("File 10-bit có pix_fmt không đúng: {pix}"));
+                }
+                notes.push(format!("H.265 10-bit OK ({pix})"));
+            } else {
+                notes.push("H.265 10-bit: FFmpeg/libx265 không hỗ trợ — bỏ qua".into());
+            }
+            if !caps.av1_encoder.is_empty() {
+                let saved = base.clone();
+                let mut options = base_options();
+                options.codec = "av1".into();
+                options.quality = 35.0;
+                let result =
+                    crate::export::ExportEngine::run(&db, &saved, &options, "selftest-av1")?;
+                let value: Value = serde_json::from_str(&result).map_err(|e| e.to_string())?;
+                let path = value
+                    .get("savedTo")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                    .or_else(|| {
+                        value
+                            .get("file")
+                            .and_then(Value::as_str)
+                            .and_then(|f| db.asset(f).ok())
+                    })
+                    .ok_or_else(|| "Không xác định được file AV1".to_string())?;
+                let info = probe(&db, &settings.ffprobe, &path)?;
+                let codec_name = info
+                    .get("streams")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| {
+                        arr.iter().find(|s| {
+                            s.get("codec_type").and_then(Value::as_str) == Some("video")
+                        })
+                    })
+                    .and_then(|s| s.get("codec_name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if codec_name != "av1" {
+                    return Err(format!("File AV1 có codec_name không đúng: {codec_name}"));
+                }
+                notes.push(format!("AV1 OK ({})", caps.av1_encoder));
+            } else {
+                notes.push("AV1: không có encoder khả dụng — bỏ qua".into());
+            }
+            Ok(notes.join(" · "))
         })(),
     );
 

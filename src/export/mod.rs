@@ -16,6 +16,7 @@ pub mod config;
 pub mod hardware;
 pub mod progress;
 pub mod smart_render;
+pub mod sysinfo;
 
 use crate::db::Db;
 use crate::model::{ExportOptions, Project};

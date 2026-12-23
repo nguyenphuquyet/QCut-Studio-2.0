@@ -62,6 +62,11 @@ pub fn decide_stream_copy(
     out_h: f64,
     duration: f64,
 ) -> StreamCopyDecision {
+    if o.bit_depth >= 9.5 {
+        return StreamCopyDecision::deny(
+            "Xuất 10-bit yêu cầu render lại bằng libx265 main10 (không stream-copy)",
+        );
+    }
     if !p.video_is_full_source() {
         return StreamCopyDecision::deny(
             "Video đã bị cắt/xoá đoạn trên timeline; cần render lại theo các clip",
@@ -161,6 +166,12 @@ mod tests {
             ..o.clone()
         };
         assert!(!decide_stream_copy(&p, &o2, &m, &[&layer], 1920.0, 1080.0, 10.0).allowed);
+        let o10 = ExportOptions {
+            codec: "h265".into(),
+            bit_depth: 10.0,
+            ..o.clone()
+        };
+        assert!(!decide_stream_copy(&p, &o10, &m, &[&layer], 1920.0, 1080.0, 10.0).allowed);
         let scaled = Layer {
             scale: 0.5,
             ..video_layer()

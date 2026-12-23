@@ -54,6 +54,12 @@ Phân loại bằng chứng:
 - **Kiểm thử tự động:** `selftest` chạy `export_hardware_probe` (không fail nếu máy không có GPU) và `hardware_export_optional` (chỉ chạy nếu probe tìm thấy encoder phần cứng thật, và khi đó bắt buộc verify encoder được dùng + file hợp lệ; nếu không có thì ghi rõ bỏ qua).
 - **Chưa triển khai:** GPU compositing, GPU compute, native interoperability, zero-copy Level 1/2, AV1 UI/encode path, 10-bit pipeline.
 
+## 3b. Encoder phần mềm AV1 / H.265 10-bit
+
+- **AV1 phần mềm:** probe thật `libsvtav1` (ưu tiên, `-preset 10` khi probe/`8` khi xuất) rồi `libaom-av1` bằng 2–3 frame lavfi vào `null`; chỉ đặt `caps.av1_encoder` khi probe thành công. Nếu không có encoder AV1 khả dụng (phần mềm lẫn phần cứng), `render` trả lỗi rõ ràng thay vì chạy FFmpeg lỗi mơ hồ. Chưa test vật lý AV1 hardware (theo yêu cầu bỏ qua).
+- **H.265 10-bit (main10):** probe `libx265 -profile:v main10 -pix_fmt yuv420p10le` 5 frame vào `null`; chỉ bật `caps.h265_10bit` khi thành công. 10-bit chỉ dùng libx265 phần mềm (không dùng hardware encoder), filter cuối `format=yuv420p10le`; self-test optional `export_av1_10bit_optional` kiểm tra `pix_fmt` chứa `10` nếu máy hỗ trợ.
+- **Tài nguyên khi xuất (`src/export/sysinfo.rs`):** Linux lấy CPU% (`/proc/stat`), RAM hệ thống (`/proc/meminfo`), RSS tiến trình (`/proc/self/status`); macOS lấy RSS tiến trình qua `ps`; GPU/VRAM chỉ lấy khi `nvidia-smi` trả dữ liệu thật; Windows báo không khả dụng. Không có số ước đoán.
+
 ## 4. Rủi ro & fallback đã xử lý
 
 - Khởi tạo encoder phần cứng thất bại → probe không chọn; nếu lỗi giữa chừng khi encode → retry CPU một lần, ghi lý do; file `.part.mp4` dở bị xóa.
