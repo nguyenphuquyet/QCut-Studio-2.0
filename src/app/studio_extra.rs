@@ -420,7 +420,7 @@ impl App {
         canvas: Rect,
         scale: f32,
     ) {
-        let dur = p.media.as_ref().map(|m| m.duration).unwrap_or(0.0).max(0.0);
+        let dur = p.timeline_duration().max(0.0);
         let t = self.playhead.clamp(0.0, dur.max(0.0));
         let new_sub = active_new_subtitle_text(p, t);
         let orig_sub = active_original_subtitle_text(p, t);
@@ -730,7 +730,7 @@ impl App {
     fn design_left(&mut self, ui: &mut Ui, ctx: &Context, p: &mut Project) {
         let width = ui.available_width().max(320.0);
         ui.set_width(width);
-        let dur = p.media.as_ref().map(|m| m.duration).unwrap_or(0.0).max(0.0);
+        let dur = p.timeline_duration().max(0.0);
         let thumb_name = p.media.as_ref().map(|m| m.thumbnail.clone()).unwrap_or_default();
         if thumb_name != self.thumb_key {
             self.thumb_key = thumb_name.clone();
@@ -1690,7 +1690,7 @@ impl App {
         }
         ui.add_space(10.0);
 
-        let media_dur = p.media.as_ref().map(|m| m.duration).unwrap_or(0.0);
+        let media_dur = p.timeline_duration();
         if p.music.is_empty() {
             card(ui, "Nhạc trong dự án", |ui| {
                 ui.label(

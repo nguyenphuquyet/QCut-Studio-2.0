@@ -47,7 +47,7 @@ fn push_input(args: &mut Vec<String>, seek: f64, path: &Path, looped: bool) {
 /// Dựng lệnh FFmpeg cho preview từ thời điểm `t0`. None nếu không có gì để phát.
 fn build_plan(db: &Db, p: &Project, t0: f64) -> Option<MixPlan> {
     let media = p.media.as_ref()?;
-    let duration = media.duration;
+    let duration = p.timeline_duration();
     let mut args: Vec<String> = vec!["-v".into(), "error".into(), "-nostdin".into()];
     let mut filters: Vec<String> = Vec::new();
     let mut inputs = 0usize;
@@ -116,30 +116,93 @@ fn build_plan(db: &Db, p: &Project, t0: f64) -> Option<MixPlan> {
     // --- tiếng gốc ---
     if p.features.original && media.has_audio && p.mix.mode != "dub" {
         if let Ok(path) = db.asset(&media.file) {
-            push_input(&mut args, t0, &path, false);
-            let idx = inputs;
-            inputs += 1;
-            filters.push(format!(
-                "[{}:a:0]{},volume={}[original]",
-                idx, norm, p.mix.original
-            ));
-            if has_dub {
-                if p.mix.mode == "voiceover" {
-                    filters.push(format!(
-                        "[original]volume='1-(1-{})*({})':eval=frame[ducked]",
-                        p.mix.duck, speech
-                    ));
-                    filters.push(
-                        "[ducked][dubmix]amix=inputs=2:normalize=0:duration=longest[aout]".into(),
-                    );
-                } else {
-                    filters.push(
-                        "[original][dubmix]amix=inputs=2:normalize=0:duration=longest[aout]".into(),
-                    );
-                }
-                audio_path = "aout".into();
+            let mut original_label = String::new();
+            if p.video_is_full_source() {
+                push_input(&mut args, t0, &path, false);
+                let idx = inputs;
+                inputs += 1;
+                filters.push(format!(
+                    "[{}:a:0]{},volume={}[original]",
+                    idx, norm, p.mix.original
+                ));
+                original_label = "original".into();
             } else {
-                audio_path = "original".into();
+                // Timeline đã cắt/xoá đoạn: dựng audio gốc từ đúng các clip còn lại.
+                let clips = p.effective_video_clips();
+                let mut labels: Vec<String> = Vec::new();
+                let mut cursor = 0.0;
+                let mut k = 0usize;
+                for c in &clips {
+                    let len = (c.source_end - c.source_start).max(0.0);
+                    let ts = cursor;
+                    let te = cursor + len;
+                    cursor = te;
+                    if len <= 0.001 || te <= t0 + 0.001 {
+                        continue;
+                    }
+                    let begin_tl = ts.max(t0);
+                    let avail = te - begin_tl;
+                    if avail <= 0.02 {
+                        continue;
+                    }
+                    let seek = c.source_start + (begin_tl - ts);
+                    args.push("-ss".into());
+                    args.push(format!("{:.3}", seek.max(0.0)));
+                    args.push("-t".into());
+                    args.push(format!("{:.3}", avail));
+                    args.push("-i".into());
+                    args.push(path.to_string_lossy().to_string());
+                    let idx = inputs;
+                    inputs += 1;
+                    let tag = format!("orig{}", k);
+                    k += 1;
+                    filters.push(format!(
+                        "[{}:a:0]aresample=44100,aformat=channel_layouts=stereo,atrim=duration={:.3},asetpts=N/SR/TB[{}]",
+                        idx, avail, tag
+                    ));
+                    labels.push(tag);
+                }
+                if !labels.is_empty() {
+                    let cat = if labels.len() == 1 {
+                        labels[0].clone()
+                    } else {
+                        let joined: String =
+                            labels.iter().map(|x| format!("[{}]", x)).collect();
+                        filters.push(format!(
+                            "{}concat=n={}:v=0:a=1[origcat]",
+                            joined,
+                            labels.len()
+                        ));
+                        "origcat".to_string()
+                    };
+                    filters.push(format!(
+                        "[{}]volume={}[original]",
+                        cat, p.mix.original
+                    ));
+                    original_label = "original".into();
+                }
+            }
+            if !original_label.is_empty() {
+                if has_dub {
+                    if p.mix.mode == "voiceover" {
+                        filters.push(format!(
+                            "[original]volume='1-(1-{})*({})':eval=frame[ducked]",
+                            p.mix.duck, speech
+                        ));
+                        filters.push(
+                            "[ducked][dubmix]amix=inputs=2:normalize=0:duration=longest[aout]"
+                                .into(),
+                        );
+                    } else {
+                        filters.push(
+                            "[original][dubmix]amix=inputs=2:normalize=0:duration=longest[aout]"
+                                .into(),
+                        );
+                    }
+                    audio_path = "aout".into();
+                } else {
+                    audio_path = "original".into();
+                }
             }
         }
     }

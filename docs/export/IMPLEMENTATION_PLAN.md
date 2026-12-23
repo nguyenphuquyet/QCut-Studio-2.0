@@ -13,6 +13,17 @@
 | 6 | Advanced Rendering | **Một phần** | Smart Render giai đoạn 1: stream-copy toàn bộ video khi an toàn (`smart_render.rs`, có test + self-test). Hybrid/keyframe segment rendering: **chưa**. Audio: giữ pipeline trộn hiện có (đã có batch 48, delay mẫu, ducking); chưa tối ưu thêm. |
 | 7 | Production Integration | **Hoàn thành (một phần)** | UI modal Xuất: thẻ Engine & phần cứng, preset nhanh, fields mới, metrics trong lịch sử job. Self-test mở rộng: `export_hardware_probe`, `smart_render_copy`, `hardware_export_optional`, kiểm tra metrics trong `render_export`. Benchmark thực tế & test vật lý đa GPU: **chưa** (không có môi trường). |
 
+## 1b. Bổ sung theo yêu cầu người dùng: cắt/xoá từng đoạn video ngay trên timeline
+
+| Hạng mục | Trạng thái | Ghi chú |
+| --- | --- | --- |
+| EDL clip video trên track Video | **Hoàn thành** | `VideoClip` trong `Project`, draw filmstrip từng clip, chọn clip, bảng phải "Clip video" |
+| Cắt clip tại đầu phát (`S` / Scissors / menu chuột phải) | **Hoàn thành** | `split_video_clip_at`; clip liền kề vẫn giữ đường fast-path |
+| Xoá clip / xoá đầu→phát / xoá phát→cuối / nhân bản | **Hoàn thành** | Ripple toàn timeline, giữ đồng bộ segment/layer/music, toast + undo tự động |
+| Menu chuột phải trên clip video | **Hoàn thành** | `video_ctx_menu` (cắt tại vị trí, xoá đoạn này, xoá đầu/cuối, nhân bản) |
+| Preview + audio preview + export theo clip | **Hoàn thành về mã nguồn, kiểm chứng qua CI self-test/unit tests** | `source_at_timeline`, `timeline_duration`, render multi-input concat; chưa test bằng mắt do không có GUI/FFmpeg cục bộ |
+| ASR/OCR sau khi đã cắt video | **Chưa map** | Nhận dạng vẫn chạy trên media gốc theo thời gian nguồn; nên nhận dạng trước khi cắt hoặc nhận dạng lại sau khi đặt lại video |
+
 ## 2. Thay đổi mã nguồn chính
 
 - Thêm: `src/export/mod.rs`, `src/export/config.rs`, `src/export/hardware.rs`, `src/export/progress.rs`, `src/export/smart_render.rs`.

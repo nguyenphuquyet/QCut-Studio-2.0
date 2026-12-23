@@ -73,6 +73,14 @@ src/selftest.rs      kiểm thử headless mở rộng (probe, smart copy, hardw
 - **Level 3/4:** decode (CPU, hoặc hw decode tải frame về hệ thống khi dùng `-hwaccel` không có `-hwaccel_output_format`) → filter graph CPU → upload frame sang encoder phần cứng (VAAPI `hwupload`; NVENC/QSV/AMF/VideoToolbox nhận frame hệ thống). Không tuyên bố zero-copy.
 - Tối ưu bộ nhớ trong phạm vi: giảm số tiến trình/ảnh phụ đề không đổi (giữ nguyên hành vi), không thêm copy thừa trong pipeline Rust; metrics phản ánh đúng backend thực tế.
 
+## 5b. Timeline video clips (EDL) — cắt/xoá đoạn ngay trên timeline
+
+- `Project.video_clips: Vec<VideoClip>` (`sourceStart`, `sourceEnd`, `id`) là danh sách đoạn video nguồn được nối liền trên timeline; rỗng = toàn bộ media (tương thích project cũ).
+- `split_video_clip_at`, `ripple_delete_timeline_range`, `duplicate_video_clip_after` (trong `src/model.rs`) cập nhật đồng bộ clip video + phụ đề/lớp phủ/nhạc nền (ripple, cắt text theo tỉ lệ, xoá audio TTS cũ của đoạn bị sửa).
+- **Preview/playback:** `Project::source_at_timeline(t)` map thời gian timeline → (clip, thời gian nguồn); `video_frames` nhận thời gian nguồn và reset stream khi đổi clip. `audio_play::build_plan` dựng lại audio gốc từ các clip còn lại (mỗi clip một input `-ss/-t` + `atrim` + `concat`).
+- **Export:** nếu video phủ liên tục toàn bộ nguồn (`video_is_full_source`) giữ nguyên đường render cũ; nếu đã cắt/xoá, mỗi clip là một input `-ss/-t` (kèm `-hwaccel` nếu probe được), filter graph concat video (`[k:v]setpts→concat[basevideo]`) và audio gốc (`[k:a]atrim→concat[orig_audio_cat]`) trước khi overlay/subtitle/mix như bình thường; `duration = Project::timeline_duration()`.
+- **Smart Render:** `decide_stream_copy` từ chối stream-copy khi `!video_is_full_source()` (buộc render theo clip); nếu chỉ tách clip liền kề mà chưa xoá gì thì vẫn phủ toàn bộ nguồn nên stream-copy vẫn an toàn.
+
 ## 6. Tương thích ngược
 
 - `ExportOptions` thêm trường mới đều có `#[serde(default)]` + giá trị mặc định (`preset="medium"`, `profile="auto"`, `gop=0`, `bframes=0`, `threads=0`, `hardware_encoder="auto"`), nên project/job/preset JSON cũ vẫn đọc được.

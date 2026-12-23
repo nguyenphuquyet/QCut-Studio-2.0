@@ -1065,6 +1065,7 @@ impl App {
 
         self.export_modal(ctx, p);
         self.trim_modal(ctx, p);
+        self.video_ctx_menu(ctx, p);
         self.jobs_modal(ctx, p);
         self.feature_menu_shell(ctx, p);
     }
@@ -1079,6 +1080,7 @@ impl App {
             || self.show_jobs
             || self.show_export
             || self.show_trim
+            || self.video_ctx.is_some()
             || self.show_auto_modal
             || self.show_login_modal
             || self.show_plans_modal
@@ -1118,6 +1120,7 @@ impl App {
             self.redo.push(p.clone());
             *p = prev;
             self.skip_history = true;
+            self.after_video_edit(p);
         }
     }
 
@@ -1126,11 +1129,12 @@ impl App {
             self.undo.push(p.clone());
             *p = next;
             self.skip_history = true;
+            self.after_video_edit(p);
         }
     }
 
     fn toggle_play(&mut self, p: &Project) {
-        let dur = p.media.as_ref().map(|m| m.duration).unwrap_or(0.0);
+        let dur = p.timeline_duration();
         if dur <= 0.0 {
             return;
         }
@@ -1551,10 +1555,14 @@ impl App {
 
         // Nội dung bảng phụ thuộc vào mục đang chọn.
         let layer = matches!(self.tl_sel, TlSel::Layer(_));
+        let video_clip = matches!(self.tl_sel, TlSel::VideoClip(_));
         let segment = !layer
+            && !video_clip
             && (matches!(self.tl_sel, TlSel::Segment(_)) || self.tab == Tab::Subtitle);
         let title = if layer {
             "Thuộc tính lớp"
+        } else if video_clip {
+            "Clip video"
         } else if segment {
             "Phụ đề & giọng đọc"
         } else {
@@ -1592,6 +1600,8 @@ impl App {
                 ui.set_max_width(w);
                 if layer {
                     self.design_inspector(ui, p);
+                } else if video_clip {
+                    self.video_clip_info(ui, p);
                 } else if segment {
                     self.segment_editor(ui, p);
                 } else {
@@ -1599,6 +1609,102 @@ impl App {
                 }
                 ui.add_space(12.0);
             });
+    }
+
+    /// Bảng thao tác nhanh cho clip video đang chọn trên timeline.
+    fn video_clip_info(&mut self, ui: &mut Ui, p: &mut Project) {
+        let Some((idx, id, a, b)) = self.selected_video_clip_range(p) else {
+            ui.label(
+                RichText::new("Chưa chọn clip video. Bấm vào track Video để chọn.")
+                    .size(12.0)
+                    .color(theme::muted()),
+            );
+            return;
+        };
+        let clips = p.effective_video_clips();
+        let (src_a, src_b) = (
+            clips[idx].source_start,
+            clips[idx].source_end,
+        );
+        ui.label(
+            RichText::new(format!("Clip {} / {}", idx + 1, clips.len()))
+                .strong()
+                .size(14.0),
+        );
+        ui.label(
+            RichText::new(format!(
+                "Timeline: {} → {}",
+                format_time(a),
+                format_time(b)
+            ))
+            .size(12.0)
+            .color(theme::muted()),
+        );
+        ui.label(
+            RichText::new(format!(
+                "Nguồn gốc: {} → {}",
+                format_time(src_a),
+                format_time(src_b)
+            ))
+            .size(12.0)
+            .color(theme::muted()),
+        );
+        ui.label(
+            RichText::new(format!(
+                "Dài {:.2}s · Đầu phát {}",
+                (b - a).max(0.0),
+                format_time(self.playhead)
+            ))
+            .size(12.0)
+            .color(theme::muted()),
+        );
+        ui.add_space(8.0);
+        let at = self.playhead;
+        let can_split = at > a + 0.05 && at < b - 0.05;
+        let can_left = at > a + 0.05 && at < b - 0.02;
+        let can_right = at > a + 0.02 && at < b - 0.05;
+        if ui
+            .add_enabled(can_split, egui::Button::new("Cắt tại đầu phát (S)"))
+            .clicked()
+        {
+            self.tl_sel = TlSel::VideoClip(id.clone());
+            self.tl_cut(p);
+        }
+        if ui
+            .add_enabled(
+                can_left,
+                egui::Button::new("Xoá từ đầu clip → đầu phát"),
+            )
+            .clicked()
+        {
+            self.tl_sel = TlSel::VideoClip(id.clone());
+            self.tl_video_delete_before_playhead(p);
+        }
+        if ui
+            .add_enabled(
+                can_right,
+                egui::Button::new("Xoá từ đầu phát → cuối clip"),
+            )
+            .clicked()
+        {
+            self.tl_sel = TlSel::VideoClip(id.clone());
+            self.tl_video_delete_after_playhead(p);
+        }
+        if ui.button("Xoá cả clip này (ripple)").clicked() {
+            self.tl_sel = TlSel::VideoClip(id.clone());
+            self.delete_selected_video_clip(p);
+        }
+        if ui.button("Nhân bản clip").clicked() {
+            self.tl_sel = TlSel::VideoClip(id.clone());
+            self.tl_duplicate(p);
+        }
+        ui.add_space(8.0);
+        super::note(
+            ui,
+            "Bấm phải clip trên track Video để mở menu nhanh. Phím S: cắt tại đầu phát · Delete/Backspace: xoá clip đang chọn · Ctrl+D: nhân bản · Ctrl+Z: hoàn tác.",
+            theme::muted(),
+            12.0,
+        );
     }
 
     fn project_info(&mut self, ui: &mut Ui, p: &mut Project) {
@@ -1616,8 +1722,20 @@ impl App {
         match &p.media {
             Some(m) => {
                 row(ui, "Tệp", m.name.clone());
-                row(ui, "Thời lượng", format_time(m.duration));
+                row(
+                    ui,
+                    "Thời lượng timeline",
+                    format_time(p.timeline_duration()),
+                );
+                row(ui, "Media gốc", format_time(m.duration));
                 row(ui, "Video gốc", format!("{}×{}", m.width as i64, m.height as i64));
+                let clips = p.effective_video_clips();
+                let edl = if p.video_is_full_source() {
+                    "Nguyên bản".to_string()
+                } else {
+                    format!("Đã cắt · {} clip", clips.len())
+                };
+                row(ui, "Clip video", edl);
             }
             None => row(ui, "Media", "Chưa nhập".to_string()),
         }
@@ -1982,7 +2100,7 @@ impl App {
             Pos2::new(rect.right(), status_rect.top().max(top_rect.bottom())),
         );
 
-        let dur = p.media.as_ref().map(|m| m.duration).unwrap_or(0.0).max(0.0);
+        let dur = p.timeline_duration().max(0.0);
         let cw = p.canvas.width.max(1.0) as f32;
         let ch = p.canvas.height.max(1.0) as f32;
         let pad_x = if host.width() < 320.0 { 16.0 } else { 56.0 };
@@ -2059,9 +2177,15 @@ impl App {
             if let Some(m) = p.media.as_ref().filter(|m| !m.thumbnail.is_empty()) {
                 if let Ok(path) = self.db.asset(&m.file) {
                     let t = self.playhead.clamp(0.0, dur);
+                    // Map thời gian timeline -> thời gian media gốc theo các clip đã cắt.
+                    let (clip_idx, src_t) = p.source_at_timeline(t).unwrap_or((0, t));
+                    if self.video_clip_index != Some(clip_idx) {
+                        self.video.reset();
+                        self.video_clip_index = Some(clip_idx);
+                    }
                     if let Some(tex) =
                         self.video
-                            .update(ctx, &path, m.width, m.height, t, self.playing)
+                            .update(ctx, &path, m.width, m.height, src_t, self.playing)
                     {
                         sh::paint_tex_contain(&cp, &tex, canvas);
                         drawn = true;
@@ -2770,12 +2894,17 @@ impl App {
         let (full_info, info_col, info_ic): (String, Color32, Ic) = match &p.media {
             Some(m) => (
                 format!(
-                    "{} · {} · {}×{} · {}",
+                    "{} · {} · {}×{} · {}{}",
                     m.name,
-                    format_time(m.duration),
+                    format_time(p.timeline_duration()),
                     m.width as i64,
                     m.height as i64,
-                    m.codec
+                    m.codec,
+                    if p.video_is_full_source() {
+                        String::new()
+                    } else {
+                        format!(" · {} clip", p.effective_video_clips().len())
+                    }
                 ),
                 theme::muted(),
                 Ic::Film,
@@ -2989,6 +3118,7 @@ impl App {
 
     fn tl_has_sel(&self, p: &Project) -> bool {
         match &self.tl_sel {
+            TlSel::VideoClip(id) => p.effective_video_clips().iter().any(|c| &c.id == id),
             TlSel::Segment(id) => p.segments.iter().any(|s| &s.id == id),
             TlSel::Layer(id) => p
                 .layers
@@ -3003,6 +3133,17 @@ impl App {
         let at = self.playhead;
         let inside = |a: f64, b: f64| at - a > 0.05 && b - at > 0.05;
         match &self.tl_sel {
+            TlSel::VideoClip(id) => {
+                let clips = p.effective_video_clips();
+                clips
+                    .iter()
+                    .position(|c| &c.id == id)
+                    .map(|i| {
+                        let (a, b) = crate::model::clip_timeline_range(&clips, i);
+                        inside(a, b)
+                    })
+                    .unwrap_or(false)
+            }
             TlSel::Segment(id) => p
                 .segments
                 .iter()
@@ -3019,11 +3160,104 @@ impl App {
         }
     }
 
+    fn after_video_edit(&mut self, p: &Project) {
+        let dur = p.timeline_duration().max(0.0);
+        if self.playhead > dur {
+            self.playhead = dur;
+        }
+        self.playing = false;
+        self.video.reset();
+        self.video_clip_index = None;
+        self.audio.stop();
+    }
+
+    fn selected_video_clip_range(&self, p: &Project) -> Option<(usize, String, f64, f64)> {
+        let TlSel::VideoClip(id) = self.tl_sel.clone() else {
+            return None;
+        };
+        let clips = p.effective_video_clips();
+        let idx = clips.iter().position(|c| c.id == id)?;
+        let (a, b) = crate::model::clip_timeline_range(&clips, idx);
+        Some((idx, id, a, b))
+    }
+
+    fn delete_selected_video_clip(&mut self, p: &mut Project) {
+        let Some((idx, _, a, b)) = self.selected_video_clip_range(p) else {
+            return;
+        };
+        if !crate::model::ripple_delete_timeline_range(p, a, b) {
+            self.toast_err("Không thể xoá clip video cuối cùng");
+            return;
+        }
+        let remaining = p.effective_video_clips();
+        if remaining.is_empty() {
+            self.tl_sel = TlSel::None;
+        } else {
+            let next_idx = idx.min(remaining.len().saturating_sub(1));
+            self.tl_sel = TlSel::VideoClip(remaining[next_idx].id.clone());
+        }
+        self.after_video_edit(p);
+        self.toast("Đã xoá đoạn video (ripple)");
+    }
+
+    fn tl_video_delete_before_playhead(&mut self, p: &mut Project) {
+        let Some((_, id, a, b)) = self.selected_video_clip_range(p) else {
+            return;
+        };
+        let at = self.playhead;
+        if at <= a + 0.05 || at >= b - 0.02 {
+            self.toast_err("Đưa đầu phát vào giữa clip video đang chọn trước");
+            return;
+        }
+        if crate::model::ripple_delete_timeline_range(p, a, at) {
+            self.playhead = a;
+            self.tl_sel = TlSel::VideoClip(id);
+            self.after_video_edit(p);
+            self.toast("Đã xoá phần đầu clip video (ripple)");
+        } else {
+            self.toast_err("Không thể xoá clip video cuối cùng");
+        }
+    }
+
+    fn tl_video_delete_after_playhead(&mut self, p: &mut Project) {
+        let Some((_, id, a, b)) = self.selected_video_clip_range(p) else {
+            return;
+        };
+        let at = self.playhead;
+        if at <= a + 0.02 || at >= b - 0.05 {
+            self.toast_err("Đưa đầu phát vào giữa clip video đang chọn trước");
+            return;
+        }
+        if crate::model::ripple_delete_timeline_range(p, at, b) {
+            self.tl_sel = TlSel::VideoClip(id);
+            self.after_video_edit(p);
+            self.toast("Đã xoá phần cuối clip video (ripple)");
+        } else {
+            self.toast_err("Không thể xoá clip video cuối cùng");
+        }
+    }
+
     fn tl_cut(&mut self, p: &mut Project) {
         let at = self.playhead;
         let inside = |a: f64, b: f64| at - a > 0.05 && b - at > 0.05;
         let sel = self.tl_sel.clone();
         match sel {
+            TlSel::VideoClip(id) => {
+                let clips = p.effective_video_clips();
+                let Some(idx) = clips.iter().position(|c| c.id == id) else {
+                    return;
+                };
+                let (a, b) = crate::model::clip_timeline_range(&clips, idx);
+                if !inside(a, b) {
+                    return;
+                }
+                if let Some(nid) = crate::model::split_video_clip_at(p, at) {
+                    self.tl_sel = TlSel::VideoClip(nid);
+                    self.video.reset();
+                    self.video_clip_index = None;
+                    self.toast("Đã cắt clip video tại playhead");
+                }
+            }
             TlSel::Segment(id) => {
                 let Some(si) = p.segments.iter().position(|s| s.id == id) else {
                     return;
@@ -3103,6 +3337,13 @@ impl App {
 
     fn tl_duplicate(&mut self, p: &mut Project) {
         match self.tl_sel.clone() {
+            TlSel::VideoClip(id) => {
+                if let Some(nid) = crate::model::duplicate_video_clip_after(p, &id) {
+                    self.tl_sel = TlSel::VideoClip(nid);
+                    self.after_video_edit(p);
+                    self.toast("Đã nhân bản clip video");
+                }
+            }
             TlSel::Segment(id) => {
                 let Some(s) = p.segments.iter().find(|s| s.id == id).cloned() else {
                     return;
@@ -3164,6 +3405,9 @@ impl App {
 
     fn tl_delete(&mut self, p: &mut Project) {
         match self.tl_sel.clone() {
+            TlSel::VideoClip(_) => {
+                self.delete_selected_video_clip(p);
+            }
             TlSel::Segment(id) => {
                 let before = p.segments.len();
                 p.segments.retain(|s| s.id != id);
@@ -3221,7 +3465,7 @@ impl App {
             0,
             theme::line(),
         );
-        let dur = p.media.as_ref().map(|m| m.duration).unwrap_or(0.0).max(0.0);
+        let dur = p.timeline_duration().max(0.0);
         let total_dur = if dur > 0.0 { dur } else { 30.0 };
 
         // ---- thanh công cụ: sửa bên trái, tự động + thu phóng bên phải ----
@@ -3251,6 +3495,31 @@ impl App {
             }
             if icons::icon_btn(&mut l, Ic::Trash, 15.0, false, has_sel, "Xóa (Delete)") {
                 self.tl_delete(p);
+            }
+            if let Some((_, _, a, b)) = self.selected_video_clip_range(p) {
+                let at = self.playhead;
+                let can_left = at > a + 0.05 && at < b - 0.02;
+                let can_right = at > a + 0.02 && at < b - 0.05;
+                if l
+                    .add_enabled(
+                        can_left,
+                        egui::Button::new(RichText::new("Xoá đầu→phát").size(11.5)),
+                    )
+                    .on_hover_text("Xoá phần clip video từ đầu clip đến đầu phát (ripple toàn timeline)")
+                    .clicked()
+                {
+                    self.tl_video_delete_before_playhead(p);
+                }
+                if l
+                    .add_enabled(
+                        can_right,
+                        egui::Button::new(RichText::new("Xoá phát→cuối").size(11.5)),
+                    )
+                    .on_hover_text("Xoá phần clip video từ đầu phát đến cuối clip (ripple toàn timeline)")
+                    .clicked()
+                {
+                    self.tl_video_delete_after_playhead(p);
+                }
             }
 
             let rr = Rect::from_min_max(
@@ -3424,21 +3693,96 @@ impl App {
                     ))
                 };
 
-                // Row 0: video (with tiled thumbnail preview)
+                // Row 0: video clips (đã cắt / xoá đoạn trên timeline)
                 if let Some(m) = &p.media {
-                    if let Some(r) = block_rect(0.0, total_dur, 0) {
-                        let label = format!("{} · {}", m.name, format_time(total_dur));
-                        paint_video_block(&cp, r, &label, false, video_tex.as_ref());
+                    let clips = p.effective_video_clips();
+                    let full_source = p.video_is_full_source();
+                    let single_full = !clips.is_empty()
+                        && clips.len() == 1
+                        && clips[0].source_start.abs() <= 0.002
+                        && (clips[0].source_end - m.duration.max(0.0)).abs() <= 0.01;
+                    let mut cursor = 0.0f64;
+                    for (ci, c) in clips.iter().enumerate() {
+                        let len = (c.source_end - c.source_start).max(0.0);
+                        let ts = cursor;
+                        let te = cursor + len;
+                        cursor = te;
+                        if len <= 0.001 {
+                            continue;
+                        }
+                        let Some(r) = block_rect(ts, te, 0) else {
+                            continue;
+                        };
+                        let selected =
+                            matches!(&self.tl_sel, TlSel::VideoClip(id) if id == &c.id);
+                        let label = if single_full {
+                            format!("{} · {}", m.name, format_time(len))
+                        } else {
+                            format!(
+                                "Clip {} · {}→{}",
+                                ci + 1,
+                                format_time(c.source_start),
+                                format_time(c.source_end)
+                            )
+                        };
+                        paint_video_block(&cp, r, &label, selected, video_tex.as_ref());
+                        let tip = format!(
+                            "{} · clip {}/{} · nguồn {} → {} · dài {:.2}s{}\nBấm: chọn clip · Chuột phải: cắt/xoá · S: cắt tại đầu phát · Delete: xoá đoạn (ripple) · Ctrl+D: nhân bản",
+                            m.name,
+                            ci + 1,
+                            clips.len(),
+                            format_time(c.source_start),
+                            format_time(c.source_end),
+                            len,
+                            if full_source { "" } else { " · đã cắt" }
+                        );
+                        hits.push(TlHit {
+                            rect: r,
+                            sel: TlSel::VideoClip(c.id.clone()),
+                            start: ts,
+                            tip,
+                        });
                     }
                 }
-                // Row 1: original audio waveform
+                // Row 1: original audio waveform (theo từng clip video)
                 if p.features.original {
                     if let Some(m) = &p.media {
                         if m.has_audio {
-                            if let Some(r) = block_rect(0.0, total_dur, 1) {
+                            let clips = p.effective_video_clips();
+                            let mut cursor = 0.0f64;
+                            for c in clips.iter() {
+                                let len = (c.source_end - c.source_start).max(0.0);
+                                let ts = cursor;
+                                let te = cursor + len;
+                                cursor = te;
+                                if len <= 0.001 {
+                                    continue;
+                                }
+                                let Some(r) = block_rect(ts, te, 1) else {
+                                    continue;
+                                };
                                 paint_block(&cp, r, None, "original", false);
                                 let col = tl_palette("original").1;
-                                paint_waveform(&cp, r, col, &m.waveform, 1.7);
+                                let wf = &m.waveform;
+                                let whole = clips.len() == 1
+                                    && c.source_start.abs() <= 0.002
+                                    && (c.source_end - m.duration.max(0.0)).abs() <= 0.01;
+                                if whole && !wf.is_empty() {
+                                    paint_waveform(&cp, r, col, wf, 1.7);
+                                } else if !wf.is_empty() && m.duration > 0.0 {
+                                    let n = wf.len();
+                                    let i0 = (((c.source_start / m.duration).clamp(0.0, 1.0))
+                                        * n as f64)
+                                        .floor() as usize;
+                                    let i1 = (((c.source_end / m.duration).clamp(0.0, 1.0))
+                                        * n as f64)
+                                        .ceil() as usize;
+                                    let i0 = i0.min(n);
+                                    let i1 = i1.min(n);
+                                    if i1 > i0 {
+                                        paint_waveform(&cp, r, col, &wf[i0..i1], 1.7);
+                                    }
+                                }
                             }
                         }
                     }
@@ -3603,6 +3947,25 @@ impl App {
                     }
                 }
 
+                // Chuột phải lên clip video: chọn clip + mở menu cắt/xoá tại chỗ.
+                if resp.secondary_clicked() {
+                    if let Some(pos) = resp.interact_pointer_pos() {
+                        if let Some(h) = hits.iter().rev().find(|h| h.rect.contains(pos)) {
+                            if let TlSel::VideoClip(id) = &h.sel {
+                                let t = ((pos.x - crect.left()) / crect.width())
+                                    .clamp(0.0, 1.0) as f64
+                                    * total_dur;
+                                let t = t.clamp(0.0, total_dur);
+                                self.playhead = t;
+                                self.playing = false;
+                                self.last_tick = Instant::now();
+                                self.tl_sel = TlSel::VideoClip(id.clone());
+                                self.video_ctx = Some((pos, id.clone(), t));
+                            }
+                        }
+                    }
+                }
+
                 // Interactions: click a block to select + jump to its start; click/drag empty area to seek.
                 if resp.clicked() || resp.dragged() {
                     if let Some(pos) = resp.interact_pointer_pos() {
@@ -3615,11 +3978,22 @@ impl App {
                             None
                         };
                         if let Some((sel, start)) = hit {
-                            let t = start.clamp(0.0, total_dur);
+                            let t = match &sel {
+                                TlSel::VideoClip(_) => {
+                                    (((pos.x - crect.left()) / crect.width()).clamp(0.0, 1.0)
+                                        as f64
+                                        * total_dur)
+                                        .clamp(0.0, total_dur)
+                                }
+                                _ => start.clamp(0.0, total_dur),
+                            };
                             self.playhead = t;
                             self.playing = false;
                             self.last_tick = Instant::now();
                             match sel {
+                                TlSel::VideoClip(id) => {
+                                    self.tl_sel = TlSel::VideoClip(id);
+                                }
                                 TlSel::Segment(id) => {
                                     self.selected_segment = Some(id.clone());
                                     self.tl_sel = TlSel::Segment(id);
@@ -3724,6 +4098,125 @@ impl App {
                 0,
                 theme::line(),
             );
+        }
+    }
+
+    /// Menu chuột phải trên clip video ở track Video (cắt / xoá các kiểu tại chỗ).
+    fn video_ctx_menu(&mut self, ctx: &Context, p: &mut Project) {
+        let Some((pos, clip_id, t)) = self.video_ctx.clone() else {
+            return;
+        };
+        let clips = p.effective_video_clips();
+        let Some(ci) = clips.iter().position(|c| c.id == clip_id) else {
+            self.video_ctx = None;
+            return;
+        };
+        let (ts, te) = crate::model::clip_timeline_range(&clips, ci);
+        let mut action: Option<&'static str> = None;
+        let mut close = false;
+        let max_x = (ctx.content_rect().right() - 240.0).max(8.0);
+        let max_y = (ctx.content_rect().bottom() - 300.0).max(8.0);
+        let menu_pos = Pos2::new(pos.x.min(max_x).max(8.0), pos.y.min(max_y).max(8.0));
+        let area = egui::Area::new(Id::new("video_ctx_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(menu_pos)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(theme::panel())
+                    .stroke(Stroke::new(1.0, theme::line()))
+                    .corner_radius(8)
+                    .inner_margin(6)
+                    .show(ui, |ui| {
+                        ui.set_min_width(224.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Clip video {} · {} → {}",
+                                ci + 1,
+                                format_time(ts),
+                                format_time(te)
+                            ))
+                            .size(12.0)
+                            .color(theme::muted()),
+                        );
+                        ui.separator();
+                        let can_split = t > ts + 0.05 && t < te - 0.05;
+                        if ui
+                            .add_enabled(
+                                can_split,
+                                egui::Button::new("Cắt clip tại vị trí này"),
+                            )
+                            .clicked()
+                        {
+                            action = Some("split");
+                        }
+                        if ui.button("Xoá đoạn video này (ripple)").clicked() {
+                            action = Some("delete");
+                        }
+                        let can_left = t > ts + 0.05;
+                        let can_right = t < te - 0.05;
+                        if ui
+                            .add_enabled(
+                                can_left,
+                                egui::Button::new("Xoá từ đầu clip đến đây"),
+                            )
+                            .clicked()
+                        {
+                            action = Some("del_left");
+                        }
+                        if ui
+                            .add_enabled(
+                                can_right,
+                                egui::Button::new("Xoá từ đây đến cuối clip"),
+                            )
+                            .clicked()
+                        {
+                            action = Some("del_right");
+                        }
+                        if ui.button("Nhân bản clip").clicked() {
+                            action = Some("dup");
+                        }
+                    });
+            });
+        if let Some(act) = action {
+            self.tl_sel = TlSel::VideoClip(clip_id.clone());
+            self.playhead = t.clamp(0.0, p.timeline_duration().max(0.0));
+            match act {
+                "split" => {
+                    if let Some(nid) = crate::model::split_video_clip_at(p, t) {
+                        self.tl_sel = TlSel::VideoClip(nid);
+                        self.video.reset();
+                        self.video_clip_index = None;
+                        self.toast("Đã cắt clip video tại vị trí này");
+                    } else {
+                        self.toast_err("Không thể cắt tại vị trí này");
+                    }
+                }
+                "delete" => self.delete_selected_video_clip(p),
+                "del_left" => self.tl_video_delete_before_playhead(p),
+                "del_right" => self.tl_video_delete_after_playhead(p),
+                "dup" => {
+                    if let Some(nid) = crate::model::duplicate_video_clip_after(p, &clip_id) {
+                        self.tl_sel = TlSel::VideoClip(nid);
+                        self.after_video_edit(p);
+                        self.toast("Đã nhân bản clip video");
+                    }
+                }
+                _ => {}
+            }
+            close = true;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+        if ctx.input(|i| i.pointer.button_pressed(PointerButton::Primary)) {
+            if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
+                if !area.response.rect.contains(pos) && action.is_none() {
+                    close = true;
+                }
+            }
+        }
+        if close {
+            self.video_ctx = None;
         }
     }
 

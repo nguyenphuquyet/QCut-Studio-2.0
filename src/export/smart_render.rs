@@ -62,6 +62,11 @@ pub fn decide_stream_copy(
     out_h: f64,
     duration: f64,
 ) -> StreamCopyDecision {
+    if !p.video_is_full_source() {
+        return StreamCopyDecision::deny(
+            "Video đã bị cắt/xoá đoạn trên timeline; cần render lại theo các clip",
+        );
+    }
     if visible_layers.len() != 1 {
         return StreamCopyDecision::deny("Có nhiều hơn 1 lớp hình ảnh cần composite");
     }

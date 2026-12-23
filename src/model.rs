@@ -263,6 +263,27 @@ impl Default for Layer {
     }
 }
 
+/// Một đoạn video nguồn còn lại trên timeline (danh sách clip được nối liên
+/// tiếp từ 0 theo thứ tự trong `Project.video_clips`, không có khoảng trống).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VideoClip {
+    pub id: String,
+    /// Thời điểm bắt đầu trong media gốc (giây).
+    pub source_start: f64,
+    /// Thời điểm kết thúc trong media gốc (giây).
+    pub source_end: f64,
+}
+impl Default for VideoClip {
+    fn default() -> Self {
+        Self {
+            id: new_id(),
+            source_start: 0.0,
+            source_end: 0.0,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Music {
@@ -411,6 +432,9 @@ pub struct Project {
     pub target: String,
     pub features: Features,
     pub media: Option<Media>,
+    /// Danh sách đoạn video còn lại sau khi cắt/xoá trên timeline.
+    /// Rỗng = dùng toàn bộ media gốc từ 0 đến hết (tương thích project cũ).
+    pub video_clips: Vec<VideoClip>,
     pub segments: Vec<Segment>,
     pub dubbing_voice: String,
     pub layers: Vec<Layer>,
@@ -437,6 +461,7 @@ impl Default for Project {
             target: "vi".into(),
             features: Features::default(),
             media: None,
+            video_clips: Vec::new(),
             segments: Vec::new(),
             dubbing_voice: String::new(),
             layers: Vec::new(),
@@ -475,6 +500,100 @@ pub struct TranslationContext {
 }
 
 impl Project {
+    /// Danh sách clip video hiệu lực: project chưa cắt = 1 clip toàn bộ media.
+    pub fn effective_video_clips(&self) -> Vec<VideoClip> {
+        let dur = self
+            .media
+            .as_ref()
+            .map(|m| m.duration)
+            .unwrap_or(0.0)
+            .max(0.0);
+        let valid: Vec<VideoClip> = self
+            .video_clips
+            .iter()
+            .filter(|c| {
+                c.source_start.is_finite()
+                    && c.source_end.is_finite()
+                    && c.source_end - c.source_start > 0.001
+            })
+            .cloned()
+            .collect();
+        if valid.is_empty() {
+            if dur > 0.0 {
+                vec![VideoClip {
+                    id: "full".into(),
+                    source_start: 0.0,
+                    source_end: dur,
+                }]
+            } else {
+                Vec::new()
+            }
+        } else {
+            valid
+        }
+    }
+
+    /// Thời lượng timeline sau khi cắt/xoá video.
+    pub fn timeline_duration(&self) -> f64 {
+        let clips = self.effective_video_clips();
+        if clips.is_empty() {
+            self.media
+                .as_ref()
+                .map(|m| m.duration)
+                .unwrap_or(0.0)
+                .max(0.0)
+        } else {
+            clips
+                .iter()
+                .map(|c| (c.source_end - c.source_start).max(0.0))
+                .sum()
+        }
+    }
+
+    /// True nếu timeline video vẫn phủ liên tục toàn bộ media gốc từ 0 đến hết
+    /// (kể cả khi đã tách thành nhiều clip liền kề nhưng chưa xoá đoạn nào).
+    pub fn video_is_full_source(&self) -> bool {
+        let dur = self
+            .media
+            .as_ref()
+            .map(|m| m.duration)
+            .unwrap_or(0.0)
+            .max(0.0);
+        if dur <= 0.0 {
+            return true;
+        }
+        let clips = self.effective_video_clips();
+        if clips.is_empty() {
+            return true;
+        }
+        let mut cursor = 0.0;
+        for c in &clips {
+            if (c.source_start - cursor).abs() > 0.002 {
+                return false;
+            }
+            cursor = c.source_end;
+        }
+        (cursor - dur).abs() <= 0.01
+    }
+
+    /// Map thời điểm trên timeline -> (chỉ số clip hiệu lực, thời điểm trong media gốc).
+    pub fn source_at_timeline(&self, t: f64) -> Option<(usize, f64)> {
+        let clips = self.effective_video_clips();
+        if clips.is_empty() {
+            return None;
+        }
+        let mut cursor = 0.0;
+        for (i, c) in clips.iter().enumerate() {
+            let len = (c.source_end - c.source_start).max(0.0);
+            if t < cursor + len - 1e-9 || i + 1 == clips.len() {
+                let off = (t - cursor).clamp(0.0, len);
+                return Some((i, (c.source_start + off).clamp(c.source_start, c.source_end)));
+            }
+            cursor += len;
+        }
+        None
+    }
+
     /// Old projects defaulted subtitle layers to a dark pill background. Move them to the
     /// text-only style (transparent background, square corners).
     pub fn migrate_subtitle_backgrounds(&mut self) {
@@ -529,6 +648,338 @@ pub fn create_project(name: &str) -> Project {
         layers: vec![video, glass, subtitle],
         ..Default::default()
     }
+}
+
+// ---------- Video clip editing (timeline split / ripple delete) ----------
+
+/// Khoảng [bắt đầu, kết thúc] trên timeline của clip thứ `index` trong `clips`.
+pub fn clip_timeline_range(clips: &[VideoClip], index: usize) -> (f64, f64) {
+    let mut cursor = 0.0;
+    for (i, c) in clips.iter().enumerate() {
+        let len = (c.source_end - c.source_start).max(0.0);
+        if i == index {
+            return (cursor, cursor + len);
+        }
+        cursor += len;
+    }
+    (cursor, cursor)
+}
+
+/// Chuẩn hoá danh sách clip theo thời lượng media; nếu còn 1 clip phủ toàn bộ
+/// media thì xoá về mặc định (`video_clips` rỗng).
+pub fn normalize_video_clips(clips: &mut Vec<VideoClip>, media_duration: f64) {
+    let dur = media_duration.max(0.0);
+    for c in clips.iter_mut() {
+        c.source_start = c.source_start.clamp(0.0, dur);
+        c.source_end = c.source_end.clamp(0.0, dur);
+    }
+    clips.retain(|c| c.source_end - c.source_start > 0.02);
+    if clips.len() == 1 {
+        let c = &clips[0];
+        if c.source_start <= 0.002 && (c.source_end - dur).abs() <= 0.01 {
+            clips.clear();
+        }
+    }
+}
+
+/// Tách clip video tại thời điểm `t` trên timeline. Trả về id của clip bên phải
+/// (clip mới) nếu tách thành công.
+pub fn split_video_clip_at(p: &mut Project, t: f64) -> Option<String> {
+    if !t.is_finite() {
+        return None;
+    }
+    let clips = p.effective_video_clips();
+    let mut cursor = 0.0;
+    for (i, c) in clips.iter().enumerate() {
+        let len = (c.source_end - c.source_start).max(0.0);
+        let ts = cursor;
+        let te = cursor + len;
+        if t > ts + 0.05 && t < te - 0.05 {
+            let cut_src = c.source_start + (t - ts);
+            let mut first = c.clone();
+            first.source_end = cut_src;
+            let mut second = c.clone();
+            second.id = new_id();
+            second.source_start = cut_src;
+            let right_id = second.id.clone();
+            let mut next: Vec<VideoClip> = clips[..i].to_vec();
+            next.push(first);
+            next.push(second);
+            next.extend_from_slice(&clips[i + 1..]);
+            if let Some(m) = &p.media {
+                normalize_video_clips(&mut next, m.duration);
+            }
+            p.video_clips = next;
+            return Some(right_id);
+        }
+        cursor = te;
+    }
+    None
+}
+
+fn subtract_clip_range(c: &VideoClip, ts: f64, a: f64, b: f64) -> Vec<VideoClip> {
+    let len = (c.source_end - c.source_start).max(0.0);
+    let te = ts + len;
+    if te <= a + 0.001 || ts >= b - 0.001 {
+        return vec![c.clone()];
+    }
+    let cut_from = a.max(ts);
+    let cut_to = b.min(te);
+    let keep_left = cut_from - ts;
+    let keep_right = te - cut_to;
+    let mut out: Vec<VideoClip> = Vec::new();
+    let mut kept_left = false;
+    if keep_left > 0.02 {
+        let mut left = c.clone();
+        left.source_end = c.source_start + keep_left;
+        out.push(left);
+        kept_left = true;
+    }
+    if keep_right > 0.02 {
+        let mut right = c.clone();
+        if kept_left {
+            right.id = new_id();
+        }
+        right.source_start = c.source_start + (cut_to - ts);
+        out.push(right);
+    }
+    out
+}
+
+fn clear_segment_audio(s: &mut Segment) {
+    s.audio.clear();
+    s.audio_duration = 0.0;
+    s.audio_fingerprint.clear();
+    s.audio_timing = None;
+    s.verified = false;
+    s.translation_verified = false;
+}
+
+fn slice_chars_ratio(text: &str, from: f64, to: f64) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len() as f64;
+    let i0 = ((n * from.clamp(0.0, 1.0)).round() as usize).min(chars.len());
+    let i1 = ((n * to.clamp(0.0, 1.0)).round() as usize).min(chars.len());
+    if i1 <= i0 {
+        String::new()
+    } else {
+        chars[i0..i1]
+            .iter()
+            .collect::<String>()
+            .trim()
+            .to_string()
+    }
+}
+
+fn ripple_other_tracks(p: &mut Project, a: f64, b: f64) {
+    let cut = (b - a).max(0.0);
+    if cut <= 0.0 {
+        return;
+    }
+    // --- segments ---
+    let mut new_segments: Vec<Segment> = Vec::new();
+    for s in std::mem::take(&mut p.segments) {
+        if s.end <= a + 1e-6 {
+            new_segments.push(s);
+            continue;
+        }
+        if s.start >= b - 1e-6 {
+            let mut n = s;
+            n.start -= cut;
+            n.end -= cut;
+            new_segments.push(n);
+            continue;
+        }
+        let total = (s.end - s.start).max(1e-6);
+        let before_end = a.min(s.end);
+        let after_start = b.max(s.start);
+        if s.start < a - 0.02 && before_end - s.start > 0.05 {
+            let f1 = ((before_end - s.start) / total).clamp(0.0, 1.0);
+            let mut before = s.clone();
+            before.end = before_end;
+            before.original = slice_chars_ratio(&s.original, 0.0, f1);
+            before.translation = slice_chars_ratio(&s.translation, 0.0, f1);
+            before.subtitle = slice_chars_ratio(&s.subtitle, 0.0, f1);
+            before.tts_text = slice_chars_ratio(&s.tts_text, 0.0, f1);
+            clear_segment_audio(&mut before);
+            new_segments.push(before);
+        }
+        if s.end > b + 0.02 && s.end - after_start > 0.05 {
+            let f0 = ((after_start - s.start) / total).clamp(0.0, 1.0);
+            let mut after = s.clone();
+            after.id = new_id();
+            after.start = after_start - cut;
+            after.end = s.end - cut;
+            after.original = slice_chars_ratio(&s.original, f0, 1.0);
+            after.translation = slice_chars_ratio(&s.translation, f0, 1.0);
+            after.subtitle = slice_chars_ratio(&s.subtitle, f0, 1.0);
+            after.tts_text = slice_chars_ratio(&s.tts_text, f0, 1.0);
+            clear_segment_audio(&mut after);
+            new_segments.push(after);
+        }
+    }
+    new_segments.sort_by(|x, y| {
+        x.start
+            .partial_cmp(&y.start)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    p.segments = new_segments;
+
+    // --- layers (giữ nguyên lớp video gốc) ---
+    let mut new_layers: Vec<Layer> = Vec::new();
+    for l in std::mem::take(&mut p.layers) {
+        if l.kind == "video" {
+            new_layers.push(l);
+            continue;
+        }
+        if l.end <= a + 1e-6 {
+            new_layers.push(l);
+            continue;
+        }
+        if l.start >= b - 1e-6 {
+            let mut n = l;
+            n.start -= cut;
+            n.end -= cut;
+            new_layers.push(n);
+            continue;
+        }
+        let before_end = a.min(l.end);
+        let after_start = b.max(l.start);
+        if l.start < a - 0.02 && before_end - l.start > 0.05 {
+            let mut before = l.clone();
+            before.end = before_end;
+            new_layers.push(before);
+        }
+        if l.end > b + 0.02 && l.end - after_start > 0.05 {
+            let mut after = l.clone();
+            after.id = new_id();
+            after.name = format!("{} (2)", l.name);
+            after.start = after_start - cut;
+            after.end = l.end - cut;
+            new_layers.push(after);
+        }
+    }
+    p.layers = new_layers;
+
+    // --- music ---
+    let mut new_music: Vec<Music> = Vec::new();
+    for m in std::mem::take(&mut p.music) {
+        if m.end <= a + 1e-6 {
+            new_music.push(m);
+            continue;
+        }
+        if m.start >= b - 1e-6 {
+            let mut n = m;
+            n.start -= cut;
+            n.end -= cut;
+            new_music.push(n);
+            continue;
+        }
+        if m.start < a - 1e-6 {
+            if m.end > b + 1e-6 {
+                let mut n = m;
+                n.end -= cut;
+                new_music.push(n);
+            } else {
+                let mut n = m;
+                n.end = a;
+                if n.end - n.start > 0.05 {
+                    new_music.push(n);
+                }
+            }
+        } else if m.end > b + 1e-6 {
+            let mut n = m;
+            n.start = a;
+            n.end -= cut;
+            if n.end - n.start > 0.05 {
+                new_music.push(n);
+            }
+        }
+    }
+    p.music = new_music;
+}
+
+fn shift_tracks_after(p: &mut Project, at: f64, delta: f64) {
+    if delta <= 0.0 {
+        return;
+    }
+    for s in &mut p.segments {
+        if s.start >= at - 0.001 {
+            s.start += delta;
+            s.end += delta;
+        }
+    }
+    for l in &mut p.layers {
+        if l.kind != "video" && l.start >= at - 0.001 {
+            l.start += delta;
+            l.end += delta;
+        }
+    }
+    for m in &mut p.music {
+        if m.start >= at - 0.001 {
+            m.start += delta;
+            m.end += delta;
+        }
+    }
+}
+
+/// Xoá khoảng `[a, b]` trên timeline khỏi video và ripple (dồn trái) toàn bộ
+/// clip video, phụ đề, lớp phủ, nhạc nền để giữ đồng bộ.
+/// Trả về `false` (không thay đổi gì) nếu không còn đoạn video nào.
+pub fn ripple_delete_timeline_range(p: &mut Project, a: f64, b: f64) -> bool {
+    if !a.is_finite() || !b.is_finite() {
+        return false;
+    }
+    let tl_dur = p.timeline_duration();
+    let a = a.clamp(0.0, tl_dur);
+    let b = b.clamp(a, tl_dur);
+    if b - a < 0.02 {
+        return false;
+    }
+    let clips = p.effective_video_clips();
+    let mut cursor = 0.0;
+    let mut next_clips: Vec<VideoClip> = Vec::new();
+    for c in &clips {
+        let len = (c.source_end - c.source_start).max(0.0);
+        next_clips.extend(subtract_clip_range(c, cursor, a, b));
+        cursor += len;
+    }
+    next_clips.retain(|c| c.source_end - c.source_start > 0.02);
+    if next_clips.is_empty() {
+        return false;
+    }
+    if let Some(m) = &p.media {
+        normalize_video_clips(&mut next_clips, m.duration);
+    }
+    p.video_clips = next_clips;
+    ripple_other_tracks(p, a, b);
+    true
+}
+
+/// Nhân bản một clip video (chèn ngay sau nó) và đẩy các track phía sau sang phải.
+/// Trả về id clip mới.
+pub fn duplicate_video_clip_after(p: &mut Project, id: &str) -> Option<String> {
+    let clips = p.effective_video_clips();
+    let idx = clips.iter().position(|c| c.id == id)?;
+    let len = (clips[idx].source_end - clips[idx].source_start).max(0.0);
+    if len <= 0.02 {
+        return None;
+    }
+    let (_, te) = clip_timeline_range(&clips, idx);
+    let mut next = clips.clone();
+    let mut dup = clips[idx].clone();
+    dup.id = new_id();
+    let nid = dup.id.clone();
+    next.insert(idx + 1, dup);
+    shift_tracks_after(p, te, len);
+    p.video_clips = next;
+    if let Some(m) = &p.media {
+        normalize_video_clips(&mut p.video_clips, m.duration);
+    }
+    Some(nid)
 }
 
 pub fn feature_for(l: &Layer) -> Option<&'static str> {
@@ -737,8 +1188,16 @@ pub fn warnings(p: &Project) -> Vec<WarningItem> {
                 .get(i + 1)
                 .map(|n| n.start.min(n.start + n.delay))
                 .unwrap_or(f64::INFINITY);
+            let timeline_dur = {
+                let d = p.timeline_duration();
+                if d.is_finite() && d > 0.0 {
+                    d
+                } else {
+                    f64::INFINITY
+                }
+            };
             let slot_end = (s.end + MAX_BORROW_SECONDS)
-                .min(p.media.as_ref().map(|m| m.duration).unwrap_or(f64::INFINITY))
+                .min(timeline_dur)
                 .min(next_start);
             if s.audio_duration > 0.0
                 && s.start + s.delay + s.audio_duration > slot_end + 0.001
@@ -807,8 +1266,16 @@ pub fn speech_window_for(
 ) -> SpeechWindow {
     let start = s.start + s.delay;
     let next = sorted.get(index + 1);
+    let timeline_dur = {
+        let d = p.timeline_duration();
+        if d.is_finite() && d > 0.0 {
+            d
+        } else {
+            f64::INFINITY
+        }
+    };
     let end = (s.end + borrow)
-        .min(p.media.as_ref().map(|m| m.duration).unwrap_or(f64::INFINITY))
+        .min(timeline_dur)
         .min(
             next.map(|n| n.start.min(n.start + n.delay))
                 .unwrap_or(f64::INFINITY),
@@ -1928,5 +2395,95 @@ mod tests {
         let sub = p.layers.iter().find(|l| l.kind == "subtitle").unwrap();
         assert_eq!(sub.background_opacity, 0.0);
         assert_eq!(sub.radius, 0.0);
+    }
+
+    fn clip_test_project() -> Project {
+        let mut p = create_project("clips");
+        p.media = Some(Media {
+            file: "a.mp4".into(),
+            name: "a.mp4".into(),
+            duration: 10.0,
+            width: 640.0,
+            height: 360.0,
+            fps: 25.0,
+            codec: "h264".into(),
+            has_audio: true,
+            thumbnail: String::new(),
+            waveform: Vec::new(),
+        });
+        p.segments = vec![
+            Segment::new(1.0, 3.0, "Một hai ba bốn".into(), "vi".into()),
+            Segment::new(6.0, 8.0, "Sáu bảy tám".into(), "vi".into()),
+        ];
+        p.music = vec![Music {
+            start: 0.0,
+            end: 10.0,
+            ..Default::default()
+        }];
+        p
+    }
+
+    #[test]
+    fn split_video_clip_and_identity_flags() {
+        let mut p = clip_test_project();
+        assert!(p.video_is_full_source());
+        assert_eq!(p.timeline_duration(), 10.0);
+        let right = split_video_clip_at(&mut p, 4.0).expect("split");
+        assert_eq!(p.video_clips.len(), 2);
+        assert_eq!((p.video_clips[0].source_start, p.video_clips[0].source_end), (0.0, 4.0));
+        assert_eq!((p.video_clips[1].source_start, p.video_clips[1].source_end), (4.0, 10.0));
+        assert_eq!(p.video_clips[1].id, right);
+        // Tách liền kề vẫn phủ toàn bộ nguồn → vẫn có thể dùng đường fast-path.
+        assert!(p.video_is_full_source());
+        assert_eq!(p.timeline_duration(), 10.0);
+        assert_eq!(p.source_at_timeline(5.0), Some((1, 5.0)));
+        assert!(split_video_clip_at(&mut p, 4.0).is_none());
+    }
+
+    #[test]
+    fn ripple_delete_middle_clip_closes_gap_and_shifts_tracks() {
+        let mut p = clip_test_project();
+        split_video_clip_at(&mut p, 4.0).unwrap();
+        split_video_clip_at(&mut p, 7.0).unwrap();
+        // clips: [0,4], [4,7], [7,10]; xoá clip giữa [4,7]
+        assert!(ripple_delete_timeline_range(&mut p, 4.0, 7.0));
+        assert_eq!(p.video_clips.len(), 2);
+        assert_eq!((p.video_clips[0].source_start, p.video_clips[0].source_end), (0.0, 4.0));
+        assert_eq!((p.video_clips[1].source_start, p.video_clips[1].source_end), (7.0, 10.0));
+        assert!(!p.video_is_full_source());
+        assert_eq!(p.timeline_duration(), 7.0);
+        assert_eq!(p.source_at_timeline(5.0), Some((1, 8.0)));
+        // Đoạn phụ đề [1,3] giữ nguyên; [6,8] bị cắt đầu 1s và dời về [3,5].
+        assert_eq!(p.segments[0].start, 1.0);
+        assert_eq!(p.segments[0].end, 3.0);
+        // [6,8] mất phần [6,7] nằm trong vùng xoá, phần [7,8] dồn về [4,5].
+        assert_eq!(p.segments[1].start, 4.0);
+        assert_eq!(p.segments[1].end, 5.0);
+        // Nhạc nền co lại theo timeline.
+        assert_eq!(p.music[0].end, 7.0);
+        // Không thể xoá toàn bộ video.
+        assert!(!ripple_delete_timeline_range(&mut p, 0.0, 100.0));
+    }
+
+    #[test]
+    fn duplicate_video_clip_shifts_later_tracks() {
+        let mut p = clip_test_project();
+        split_video_clip_at(&mut p, 5.0).unwrap();
+        assert_eq!(p.video_clips.len(), 2);
+        let first_id = p.video_clips[0].id.clone();
+        let nid = duplicate_video_clip_after(&mut p, &first_id).expect("dup");
+        assert_eq!(p.video_clips.len(), 3);
+        assert_eq!(p.video_clips[1].id, nid);
+        assert_eq!(
+            (
+                p.video_clips[1].source_start,
+                p.video_clips[1].source_end
+            ),
+            (0.0, 5.0)
+        );
+        // Clip [0,5] được nhân bản nên timeline dài 15s; track sau mốc 5s dời +5s.
+        assert_eq!(p.timeline_duration(), 15.0);
+        assert_eq!(p.segments[1].start, 11.0);
+        assert_eq!(p.segments[1].end, 13.0);
     }
 }

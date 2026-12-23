@@ -811,6 +811,96 @@ fn run_checks(root: &Path, checks: &mut Vec<Value>) -> bool {
         })(),
     );
 
+    // ---- 8e. Timeline video clip edit (split/delete EDL) renders correctly ----
+    let t = Instant::now();
+    ok &= record(
+        checks,
+        "timeline_video_clip_export",
+        t,
+        (|| -> Result<String, String> {
+            let mut p = db.get_project(&project_id)?;
+            let d = media_duration.max(0.5);
+            let fps = 25.0f64;
+            let a = ((d * 0.35 * fps).round() / fps).clamp(0.05, d - 0.1);
+            let mut b = ((d * 0.55 * fps).round() / fps).clamp(a + 0.05, d - 0.05);
+            if b >= d - 1.0 / fps {
+                b = (d - 2.0 / fps).max(a + 1.0 / fps);
+            }
+            let expected = a + (d - b);
+            p.name = "Self-test timeline clips".into();
+            p.video_clips = vec![
+                VideoClip {
+                    id: new_id(),
+                    source_start: 0.0,
+                    source_end: a,
+                },
+                VideoClip {
+                    id: new_id(),
+                    source_start: b,
+                    source_end: d,
+                },
+            ];
+            if let Some(l) = p.layers.iter_mut().find(|l| l.kind == "video") {
+                l.end = l.end.max(expected + 0.5);
+            }
+            let mut options = ExportOptions::default();
+            options.width = 640.0;
+            options.height = 360.0;
+            options.fps = "original".into();
+            options.codec = "h264".into();
+            options.quality = 30.0;
+            options.preset = "veryfast".into();
+            options.hardware = false;
+            options.components.video = true;
+            options.components.original = true;
+            options.components.subtitle = false;
+            options.components.glass = false;
+            options.components.dubbing = false;
+            options.components.text = false;
+            options.components.image = false;
+            options.components.music = false;
+            options.components.overlay = false;
+            let result =
+                crate::export::ExportEngine::run(&db, &p, &options, "selftest-clips")?;
+            let value: Value = serde_json::from_str(&result).map_err(|e| e.to_string())?;
+            let metrics = value
+                .get("metrics")
+                .ok_or_else(|| "Clip export result thiếu metrics".to_string())?;
+            if metrics.get("smartRender").and_then(Value::as_bool) != Some(false) {
+                return Err("Video đã cắt/xoá đoạn không được phép stream-copy".into());
+            }
+            let path = value
+                .get("savedTo")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| {
+                    value
+                        .get("file")
+                        .and_then(Value::as_str)
+                        .and_then(|f| db.asset(f).ok())
+                })
+                .ok_or_else(|| "Không xác định được file clip export".to_string())?;
+            if !path.is_file() {
+                return Err(format!("Không thấy file clip export: {}", path.display()));
+            }
+            let info = probe(&db, &settings.ffprobe, &path)?;
+            if stream_count(&info, "video") == 0 || stream_count(&info, "audio") == 0 {
+                return Err("File clip export thiếu stream video/audio".into());
+            }
+            let got = probe_duration(&info);
+            if (got - expected).abs() > 0.2 {
+                return Err(format!(
+                    "Thời lượng timeline sau khi cắt không đúng: {got:.2}s (mong đợi {expected:.2}s)"
+                ));
+            }
+            Ok(format!(
+                "2 clip (0→{:.2}s, {:.2}→{:.2}s) → {:.2}s · video+audio OK",
+                a, b, d, got
+            ))
+        })(),
+    );
+
     // ---- 9. SVG overlay/subtitle rasterization ----
     let t = Instant::now();
     ok &= record(

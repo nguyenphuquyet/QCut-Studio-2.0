@@ -76,6 +76,7 @@ enum SettingsTab {
 #[derive(Clone, PartialEq)]
 enum TlSel {
     None,
+    VideoClip(String),
     Segment(String),
     Layer(String),
     Music(String),
@@ -292,6 +293,10 @@ pub struct App {
     show_trim: bool,
     trim: TrimOptions,
     tl_sel: TlSel,
+    /// Menu chuột phải trên clip video: (vị trí màn hình, id clip, thời điểm timeline).
+    video_ctx: Option<(Pos2, String, f64)>,
+    /// Chỉ số clip video đang hiển thị ở preview (reset stream khi đổi clip).
+    video_clip_index: Option<usize>,
     logo_tex: Option<TextureHandle>,
     timeline_zoom: f32,
     /// Resizable panel sizes (logical points).
@@ -1009,6 +1014,8 @@ impl App {
             show_trim: false,
             trim: TrimOptions::default(),
             tl_sel: TlSel::None,
+            video_ctx: None,
+            video_clip_index: None,
             logo_tex: texture_from_bytes(&cc.egui_ctx, include_bytes!("../public/logo.png")),
             timeline_zoom: 1.0,
             left_w: 340.0,
@@ -1172,6 +1179,8 @@ impl App {
                 self.versions_for.clear();
                 self.rename_id = None;
                 self.tl_sel = TlSel::None;
+                self.video_ctx = None;
+                self.video_clip_index = None;
                 self.feature_menu = false;
                 self.show_jobs = false;
                 self.show_export = false;
@@ -1199,6 +1208,8 @@ impl App {
         self.header_rename = false;
         self.show_export = false;
         self.show_trim = false;
+        self.video_ctx = None;
+        self.video_clip_index = None;
         self.layer_drag = None;
         self.snap_guide_v = None;
         self.snap_guide_h = None;
@@ -1719,8 +1730,7 @@ impl App {
                 let dur = self
                     .project
                     .as_ref()
-                    .and_then(|p| p.media.as_ref())
-                    .map(|m| m.duration)
+                    .map(|p| p.timeline_duration())
                     .unwrap_or(0.0);
                 self.playhead += dt;
                 if self.playhead >= dur || dur <= 0.0 {
@@ -2441,6 +2451,10 @@ impl App {
                             self.redo.push(cur);
                             *p = prev;
                             self.skip_history = true;
+                            self.playing = false;
+                            self.video.reset();
+                            self.video_clip_index = None;
+                            self.audio.stop();
                         }
                     }
                     let redo_enabled = !self.redo.is_empty();
@@ -2453,6 +2467,10 @@ impl App {
                             self.undo.push(cur);
                             *p = next;
                             self.skip_history = true;
+                            self.playing = false;
+                            self.video.reset();
+                            self.video_clip_index = None;
+                            self.audio.stop();
                         }
                     }
                     if ui.button("Phiên bản").clicked() {
@@ -2652,7 +2670,8 @@ impl App {
     }
 
     fn add_segment_at(p: &mut Project, at: f64) -> String {
-        let dur = p.media.as_ref().map(|m| m.duration).unwrap_or(60.0);
+        let timeline = p.timeline_duration();
+        let dur = if timeline > 0.0 { timeline } else { 60.0 };
         let start = at.clamp(0.0, (dur - 0.5).max(0.0));
         let mut end = (start + 2.0).min(dur.max(start + 1.0));
         if end <= start {

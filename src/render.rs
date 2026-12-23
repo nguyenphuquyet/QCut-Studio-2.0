@@ -611,12 +611,41 @@ struct RenderCtx<'a> {
     ry: f64,
     current: String,
     audio_path: String,
+    /// Nhãn video nguồn (mặc định `0:v`; khi cắt clip là `basevideo` đã concat).
+    source_video: String,
+    /// Nhãn audio gốc (mặc định `0:a:0`; khi cắt clip là `orig_audio_cat`).
+    source_audio: String,
 }
 
 impl<'a> RenderCtx<'a> {
     fn label(&mut self) -> String {
         self.serial += 1;
         format!("v{}", self.serial)
+    }
+
+    /// Dựng chuỗi video nguồn từ các clip đã cắt (mỗi clip là một input riêng).
+    fn ensure_source_video(&mut self, clips: &[VideoClip], full_source: bool) {
+        if full_source || self.source_video != "0:v" {
+            return;
+        }
+        let n = clips.len();
+        if n <= 1 {
+            self.filters
+                .push("[0:v:0]setpts=PTS-STARTPTS[basevideo]".into());
+        } else {
+            for k in 0..n {
+                self.filters.push(format!(
+                    "[{}:v:0]setpts=PTS-STARTPTS[vclip{}]",
+                    k, k
+                ));
+            }
+            let labels: String = (0..n).map(|k| format!("[vclip{}]", k)).collect();
+            self.filters.push(format!(
+                "{}concat=n={}:v=1:a=0[basevideo]",
+                labels, n
+            ));
+        }
+        self.source_video = "basevideo".into();
     }
 
     fn add_image(
@@ -813,7 +842,12 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
     let settings = resolve_tools(db.get_settings(false)?, &db.root);
     let ffmpeg = settings.ffmpeg.clone();
     let ffprobe = settings.ffprobe.clone();
-    let duration = media.duration;
+    let duration = p.timeline_duration().max(0.0);
+    if !duration.is_finite() || duration <= 0.0 {
+        return Err("Media chưa có thời lượng hợp lệ để xuất".into());
+    }
+    let clips = p.effective_video_clips();
+    let full_source = p.video_is_full_source();
     let w = even(o.width);
     let h = even(o.height);
     let fps = if o.fps == "original" {
@@ -882,12 +916,34 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
             input_args.push(dev.to_string());
         }
     }
-    if let Some(hw) = &hw_decoder {
-        input_args.push("-hwaccel".into());
-        input_args.push(hw.clone());
+    if full_source {
+        if let Some(hw) = &hw_decoder {
+            input_args.push("-hwaccel".into());
+            input_args.push(hw.clone());
+        }
+        input_args.push("-i".into());
+        input_args.push(src_path.to_string_lossy().to_string());
+    } else {
+        // Mỗi clip là một input được seek đúng đoạn nguồn; filter graph sẽ concat.
+        for c in &clips {
+            let len = (c.source_end - c.source_start).max(0.0);
+            if let Some(hw) = &hw_decoder {
+                input_args.push("-hwaccel".into());
+                input_args.push(hw.clone());
+            }
+            input_args.push("-ss".into());
+            input_args.push(format!("{:.3}", c.source_start.max(0.0)));
+            input_args.push("-t".into());
+            input_args.push(format!("{:.3}", len.max(0.001)));
+            input_args.push("-i".into());
+            input_args.push(src_path.to_string_lossy().to_string());
+        }
     }
-    input_args.push("-i".into());
-    input_args.push(src_path.to_string_lossy().to_string());
+    let source_input_count = if full_source {
+        1i64
+    } else {
+        clips.len().max(1) as i64
+    };
     let thread_plan = crate::export::config::thread_plan(o, encoder_is_hw);
     let _ = db.job_update(
         job_id,
@@ -916,7 +972,7 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
         temp: temp.clone(),
         args: input_args,
         filters: Vec::new(),
-        inputs: 1,
+        inputs: source_input_count,
         serial: 0,
         w,
         h,
@@ -926,6 +982,8 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
         ry: h / p.canvas.height,
         current: "base".into(),
         audio_path: String::new(),
+        source_video: "0:v".into(),
+        source_audio: "0:a:0".into(),
     };
     if !copy_video {
         ctx.filters.push(format!(
@@ -989,7 +1047,11 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
                         l.rotation, l.rotation, l.rotation
                     ));
                 }
-                ctx.filters.push(format!("[0:v]{}[{}]", transform, scaled));
+                ctx.ensure_source_video(&clips, full_source);
+                ctx.filters.push(format!(
+                    "[{}]{}[{}]",
+                    ctx.source_video, transform, scaled
+                ));
                 let next = ctx.label();
                 ctx.filters.push(format!(
                     "[{}][{}]overlay=x={}-overlay_w/2:y={}-overlay_h/2:enable='between(t,{},{})'[{}]",
@@ -1071,9 +1133,38 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
             && media.has_audio
             && p.mix.mode != "dub";
         if original {
+            if !full_source {
+                let n = clips.len();
+                if n <= 1 {
+                    let len = clips
+                        .first()
+                        .map(|c| (c.source_end - c.source_start).max(0.0))
+                        .unwrap_or(duration)
+                        .min(duration)
+                        .max(0.001);
+                    ctx.filters.push(format!(
+                        "[0:a:0]atrim=duration={:.3},asetpts=PTS-STARTPTS[orig_audio_cat]",
+                        len
+                    ));
+                } else {
+                    for (k, c) in clips.iter().enumerate() {
+                        let len = (c.source_end - c.source_start).max(0.0).max(0.001);
+                        ctx.filters.push(format!(
+                            "[{}:a:0]atrim=duration={:.3},asetpts=PTS-STARTPTS[aclip{}]",
+                            k, len, k
+                        ));
+                    }
+                    let labels: String = (0..n).map(|k| format!("[aclip{}]", k)).collect();
+                    ctx.filters.push(format!(
+                        "{}concat=n={}:v=0:a=1[orig_audio_cat]",
+                        labels, n
+                    ));
+                }
+                ctx.source_audio = "orig_audio_cat".into();
+            }
             ctx.filters.push(format!(
-                "[0:a:0]aresample=48000,asetpts=N/SR/TB,volume={}[original]",
-                p.mix.original
+                "[{}]aresample=48000,asetpts=N/SR/TB,volume={}[original]",
+                ctx.source_audio, p.mix.original
             ));
             if !ctx.audio_path.is_empty() {
                 if p.mix.mode == "voiceover" {
