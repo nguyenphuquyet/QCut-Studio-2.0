@@ -842,34 +842,69 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
                 }
         })
         .collect();
-    let video_layer = visible_layers.first().copied();
-    let copy_video = visible_layers.len() == 1
-        && video_layer.map(|l| l.kind == "video").unwrap_or(false)
-        && video_layer.is_some()
-        && media.codec
-            == (if o.codec == "h264" {
-                "h264"
-            } else {
-                "hevc"
-            })
-        && w == media.width
-        && h == media.height
-        && o.fps == "original"
-        && p.canvas.width == w
-        && p.canvas.height == h
-        && video_layer.map(|l| {
-            l.x == 0.0
-                && l.y == 0.0
-                && l.width == w
-                && l.height == h
-                && l.scale == 1.0
-                && l.rotation == 0.0
-                && l.opacity == 1.0
-                && !l.flip_h
-                && !l.flip_v
-                && l.start == 0.0
-                && l.end >= duration
-        }) == Some(true);
+    let copy_decision = crate::export::smart_render::decide_stream_copy(
+        p,
+        o,
+        media,
+        &visible_layers,
+        w,
+        h,
+        duration,
+    );
+    let copy_video = copy_decision.allowed;
+
+    // Dò năng lực phần cứng thật (có cache) và chọn backend có fallback rõ ràng.
+    let caps = crate::export::hardware::detect_cached(&ffmpeg);
+    let choice = if copy_video {
+        crate::export::hardware::EncoderChoice {
+            encoder: "copy".into(),
+            hardware: false,
+            fallback_reason: String::new(),
+        }
+    } else {
+        crate::export::hardware::select_encoder(&caps, &o.codec, o.hardware, &o.hardware_encoder)
+    };
+    let mut encoder_name = choice.encoder.clone();
+    let mut encoder_is_hw = choice.hardware;
+    let mut fallback_reason = choice.fallback_reason.clone();
+    let src_path = db.asset(&media.file)?;
+    let hw_decoder = if o.hardware && !copy_video && media.width > 1.0 {
+        crate::export::hardware::probe_decode(&caps, &src_path)
+    } else {
+        None
+    };
+    let mut input_args: Vec<String> = vec!["-hide_banner".into(), "-y".into()];
+    let uses_vaapi = crate::export::hardware::is_vaapi_encoder(&encoder_name)
+        || hw_decoder.as_deref() == Some("vaapi");
+    if uses_vaapi {
+        if let Some(dev) = crate::export::hardware::vaapi_device() {
+            input_args.push("-vaapi_device".into());
+            input_args.push(dev.to_string());
+        }
+    }
+    if let Some(hw) = &hw_decoder {
+        input_args.push("-hwaccel".into());
+        input_args.push(hw.clone());
+    }
+    input_args.push("-i".into());
+    input_args.push(src_path.to_string_lossy().to_string());
+    let thread_plan = crate::export::config::thread_plan(o, encoder_is_hw);
+    let _ = db.job_update(
+        job_id,
+        crate::db::JobPatch {
+            step: Some(format!(
+                "Chuẩn bị xuất · {} · decode {} · encode {}",
+                if copy_video {
+                    "Smart Render (stream copy)"
+                } else {
+                    "Render"
+                },
+                hw_decoder.as_deref().unwrap_or("CPU"),
+                encoder_name
+            )),
+            ..Default::default()
+        },
+    );
 
     let mut ctx = RenderCtx {
         db,
@@ -879,12 +914,7 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
         ffmpeg: &ffmpeg,
         ffprobe: &ffprobe,
         temp: temp.clone(),
-        args: vec![
-            "-hide_banner".into(),
-            "-y".into(),
-            "-i".into(),
-            db.asset(&media.file)?.to_string_lossy().to_string(),
-        ],
+        args: input_args,
         filters: Vec::new(),
         inputs: 1,
         serial: 0,
@@ -1201,11 +1231,8 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
             ctx.args.push(file.to_string_lossy().to_string());
         }
         let graph = temp.join("filter.txt");
-        if !copy_video {
-            ctx.filters
-                .push(format!("[{}]format=yuv420p[outvideo]", ctx.current));
-        }
-        fs::write(&graph, ctx.filters.join(";\n")).map_err(|e| e.to_string())?;
+        let base_filters = ctx.filters.clone();
+        let needs_graph = !base_filters.is_empty() || !copy_video;
 
         let output = format!("{}.mp4", new_id());
         let mut out_dir: Option<PathBuf> = None;
@@ -1227,9 +1254,9 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
         };
 
         let mut common: Vec<String> = ctx.args.clone();
-        if !ctx.filters.is_empty() {
+        if needs_graph {
             common.push("-filter_complex_threads".into());
-            common.push("2".into());
+            common.push(thread_plan.filter_threads.to_string());
             common.push(filter_graph_option(db, &ffmpeg));
             common.push(graph.to_string_lossy().to_string());
         }
@@ -1257,8 +1284,6 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
         }
         common.extend(
             [
-                "-threads",
-                "2",
                 "-c:a",
                 "aac",
                 "-b:a",
@@ -1273,81 +1298,106 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
             .map(|s| s.to_string()),
         );
 
-        let mut encoder = if copy_video {
+        let cpu = if copy_video {
             "copy".to_string()
-        } else if o.codec == "h264" {
-            "libx264".to_string()
         } else {
-            "libx265".to_string()
+            crate::export::hardware::select_encoder(&caps, &o.codec, false, "auto").encoder
         };
-        let cpu = encoder.clone();
-        if o.hardware && !copy_video {
-            if let Ok(help) = process::run(
-                db,
-                &ffmpeg,
-                &["-hide_banner".into(), "-encoders".into()],
-                RunOptions::default(),
-            ) {
-                let prefix = if o.codec == "h264" { "h264" } else { "hevc" };
-                for suffix in ["nvenc", "qsv", "amf"] {
-                    if help.contains(&format!("{}_{}", prefix, suffix)) {
-                        encoder = format!("{}_{}", prefix, suffix);
-                        break;
-                    }
+        let encode_started = Instant::now();
+        let mut metrics_frames: u64 = 0;
+        let mut metrics_fps: f64 = 0.0;
+        let mut encode = |codec: &str| -> Result<(), String> {
+            // Filter graph cuối phụ thuộc encoder (VAAPI cần hwupload; CPU xuất yuv420p).
+            let mut filters = base_filters.clone();
+            if !copy_video {
+                if crate::export::hardware::is_vaapi_encoder(codec) {
+                    filters.push(format!("[{}]format=nv12,hwupload[outvideo]", ctx.current));
+                } else {
+                    filters.push(format!("[{}]format=yuv420p[outvideo]", ctx.current));
                 }
             }
-        }
-        let encode = |codec: &str| -> Result<(), String> {
+            if needs_graph {
+                fs::write(&graph, filters.join(";\n")).map_err(|e| e.to_string())?;
+            }
             db.job_update(
                 job_id,
                 crate::db::JobPatch {
                     step: Some(format!("Encoding {}×{} · {}", w, h, codec)),
+                    progress: Some(0.0),
                     ..Default::default()
                 },
             )?;
             let mut args = common.clone();
             args.push("-c:v".into());
             args.push(codec.to_string());
+            let is_software = codec == cpu;
             if !copy_video {
-                if codec == cpu {
+                if is_software {
                     args.push("-preset".into());
-                    args.push("medium".into());
+                    args.push(crate::export::config::normalize_preset(&o.preset));
                     args.push("-crf".into());
                     args.push(o.quality.to_string());
+                    if o.bitrate > 0.0 {
+                        args.push("-b:v".into());
+                        args.push(format!("{}k", o.bitrate));
+                    }
                 } else {
-                    let rate = if o.bitrate != 0.0 {
+                    let rate = if o.bitrate > 0.0 {
                         o.bitrate
                     } else {
-                        (w * h * fps * 0.08 / 1000.0).round()
+                        (w * h * fps * 0.08 / 1000.0).round().max(1.0)
                     };
                     args.push("-b:v".into());
                     args.push(format!("{}k", rate));
                 }
-                if o.bitrate != 0.0 && codec == cpu {
-                    args.push("-b:v".into());
-                    args.push(format!("{}k", o.bitrate));
-                }
-            }
-            args.push(dest.to_string_lossy().to_string());
-            let mut pending = String::new();
-            let mut cb = |chunk: &str| {
-                pending.push_str(chunk);
-                let mut lines: Vec<String> = pending.split('\n').map(|s| s.to_string()).collect();
-                pending = lines.pop().unwrap_or_default();
-                for line in lines {
-                    if let Some(rest) = line.strip_prefix("out_time_us=") {
-                        if let Ok(us) = rest.trim().parse::<f64>() {
-                            let progress = ((us / 1_000_000.0 / duration) * 100.0).min(99.0);
-                            let _ = db.job_update(
-                                job_id,
-                                crate::db::JobPatch {
-                                    progress: Some(progress),
-                                    ..Default::default()
-                                },
-                            );
-                        }
+                if is_software {
+                    let profile = o.profile.trim().to_lowercase();
+                    let allowed_profile = (o.codec == "h264"
+                        && matches!(profile.as_str(), "baseline" | "main" | "high"))
+                        || (o.codec == "h265" && profile == "main");
+                    if allowed_profile {
+                        args.push("-profile:v".into());
+                        args.push(profile);
                     }
                 }
+                if o.gop >= 1.0 && o.gop.is_finite() {
+                    args.push("-g".into());
+                    args.push((o.gop.round() as i64).clamp(1, 1_000_000).to_string());
+                }
+                if is_software && o.bframes >= 1.0 && o.bframes.is_finite() {
+                    args.push("-bf".into());
+                    args.push((o.bframes.round() as i64).clamp(0, 16).to_string());
+                }
+                args.push("-threads".into());
+                args.push(thread_plan.encoder_threads.to_string());
+            }
+            args.push(dest.to_string_lossy().to_string());
+
+            let mut tracker = crate::export::progress::ProgressTracker::new();
+            let codec_label = if copy_video { "Stream copy" } else { codec };
+            let mut cb = |chunk: &str| {
+                if !tracker.feed(chunk) {
+                    return;
+                }
+                if !tracker.should_emit(Duration::from_millis(250)) {
+                    return;
+                }
+                let progress = ((tracker.data.out_time / duration.max(0.001)) * 100.0)
+                    .clamp(0.0, 99.0);
+                let prefix = format!("Encoding {}×{} · {}", w, h, codec_label);
+                let step = crate::export::progress::progress_step(
+                    &prefix,
+                    &tracker.data,
+                    duration,
+                );
+                let _ = db.job_update(
+                    job_id,
+                    crate::db::JobPatch {
+                        progress: Some(progress),
+                        step: Some(step),
+                        ..Default::default()
+                    },
+                );
             };
             process::run(
                 db,
@@ -1359,22 +1409,41 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
                     ..Default::default()
                 },
             )?;
+            drop(cb);
+            metrics_frames = tracker.data.frame;
+            metrics_fps = if tracker.data.fps > 0.0 {
+                tracker.data.fps
+            } else if tracker.elapsed().as_secs_f64() > 0.001 {
+                tracker.data.frame as f64 / tracker.elapsed().as_secs_f64()
+            } else {
+                0.0
+            };
             Ok(())
         };
-        if let Err(e) = encode(&encoder) {
-            if encoder == cpu || e.contains("hủy") {
+        if let Err(e) = encode(&encoder_name) {
+            if encoder_name == cpu || !encoder_is_hw || e.contains("hủy") || e.contains("Đã hủy") {
                 return Err(e);
             }
+            let short_err: String = e.chars().take(180).collect();
+            fallback_reason = format!(
+                "Encoder phần cứng {} lỗi khi chạy ({}); fallback {}",
+                encoder_name, short_err, cpu
+            );
+            let fallback_step = format!(
+                "Encoder {} lỗi; chuyển CPU ({})",
+                encoder_name, cpu
+            );
             db.job_update(
                 job_id,
                 crate::db::JobPatch {
-                    step: Some("Hardware không khả dụng; chuyển CPU".into()),
+                    step: Some(fallback_step),
                     progress: Some(0.0),
                     ..Default::default()
                 },
             )?;
+            encoder_name = cpu.clone();
+            encoder_is_hw = false;
             encode(&cpu)?;
-            encoder = cpu;
         }
         let info = process::probe(db, &ffprobe, &dest)?;
         let audio_streams = info
@@ -1408,15 +1477,46 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
             partial = None;
         }
         let size = num(info.get("format").and_then(|f| f.get("size")));
+        let elapsed = encode_started.elapsed().as_secs_f64();
+        let avg_fps = if elapsed > 0.001 {
+            metrics_frames as f64 / elapsed
+        } else {
+            metrics_fps
+        };
+        let metrics = json!({
+            "engine": "ffmpeg-cli-control-plane-v1",
+            "elapsedMs": (elapsed * 1000.0).round() as i64,
+            "frames": metrics_frames,
+            "lastFps": (metrics_fps * 100.0).round() / 100.0,
+            "avgFps": (avg_fps * 100.0).round() / 100.0,
+            "encoder": encoder_name.clone(),
+            "encoderHardware": encoder_is_hw,
+            "encoderRequested": if copy_video { "copy" } else { choice.encoder.as_str() },
+            "decoder": if copy_video { "copy" } else { hw_decoder.as_deref().unwrap_or("software") },
+            "smartRender": copy_video,
+            "smartRenderReason": copy_decision.reason,
+            "filterThreads": thread_plan.filter_threads,
+            "encoderThreads": thread_plan.encoder_threads,
+            "threadsAuto": thread_plan.auto,
+            "fallbackReason": fallback_reason,
+            "hardwareAcceleration": if copy_video {
+                "stream-copy"
+            } else if encoder_is_hw || hw_decoder.is_some() {
+                "hardware"
+            } else {
+                "software"
+            },
+        });
         Ok(serde_json::to_string(&json!({
             "file": if saved_to.is_empty() { output.clone() } else { String::new() },
             "width": w.round() as i64,
             "height": h.round() as i64,
             "duration": actual_duration,
             "size": size,
-            "codec": encoder,
+            "codec": encoder_name,
             "savedTo": saved_to,
             "saveError": save_error,
+            "metrics": metrics,
         })).unwrap_or_else(|_| "{}".into()))
     })();
 

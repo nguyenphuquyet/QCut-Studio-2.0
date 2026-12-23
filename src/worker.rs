@@ -1200,7 +1200,7 @@ fn execute(db: &Arc<Db>, job: &Job) -> Result<(), String> {
                     .map_err(|_| "Tùy chọn xuất không hợp lệ".to_string())?,
                 None => ExportOptions::default(),
             };
-            let result = render::render(db, &frozen, &options, &job.id)?;
+            let result = crate::export::ExportEngine::run(db, &frozen, &options, &job.id)?;
             cancelled(db, &job.id)?;
             db.job_update(
                 &job.id,

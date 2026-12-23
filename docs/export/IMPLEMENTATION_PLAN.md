@@ -1,0 +1,39 @@
+# IMPLEMENTATION PLAN & TRẠNG THÁI — Export Engine
+
+## 1. Trạng thái theo phase
+
+| Phase | Hạng mục | Trạng thái | Ghi chú |
+| --- | --- | --- | --- |
+| 0 | Audit mã nguồn, tài liệu `docs/export/*` | **Hoàn thành** | 5 tài liệu; nêu rõ sai lệch version 1.0.7 vs 1.0.3 |
+| 1 | Export Foundation | **Hoàn thành (một phần)** | `src/export/mod.rs` (`ExportEngine`), `config.rs` (preset, thread plan), `progress.rs`, tách khỏi UI; worker gọi `ExportEngine::run`. Chưa có scheduler đa job song song (worker vẫn tuần tự 1 job — giữ nguyên để tránh tranh chấp GPU/CPU và thay đổi hành vi). |
+| 2 | Hardware Detection | **Hoàn thành** | Probe thật encoder bằng encode thử; parse `-hwaccels`/`-encoders`; cache; `select_encoder` + fallback; UI hiển thị kết quả probe chạy nền. |
+| 3 | Hardware Decoding & Encoding | **Hoàn thành về mã nguồn, chưa test phần cứng vật lý** | `-hwaccel` theo media; encoder NVENC/QSV/AMF/VideoToolbox/VAAPI; VAAPI `hwupload`; fallback CPU có ghi lý do; software libx264/libx265 + preset/profile/GOP/B-frame/threads. Kiểm chứng phần mềm qua CI self-test; hardware chỉ chạy khi probe tìm thấy và có check optional. |
+| 4 | GPU Compositing (wgpu/WGSL) | **Chưa triển khai** | Cần thêm `wgpu` + shader + đồng bộ parity với pipeline SVG/overlay hiện có; không thêm dependency khi không thể cập nhật `Cargo.lock`/build kiểm chứng. Pipeline hiện tại vẫn là FFmpeg filter graph CPU. |
+| 5 | Memory Optimization / Zero-copy | **Chưa triển khai** | Không có native surface sharing (CUDA/D3D11/VAAPI/VideoToolbox ↔ encoder) và GPU memory pool; xem mức zero-copy trong `EXPORT_ARCHITECTURE.md`. |
+| 6 | Advanced Rendering | **Một phần** | Smart Render giai đoạn 1: stream-copy toàn bộ video khi an toàn (`smart_render.rs`, có test + self-test). Hybrid/keyframe segment rendering: **chưa**. Audio: giữ pipeline trộn hiện có (đã có batch 48, delay mẫu, ducking); chưa tối ưu thêm. |
+| 7 | Production Integration | **Hoàn thành (một phần)** | UI modal Xuất: thẻ Engine & phần cứng, preset nhanh, fields mới, metrics trong lịch sử job. Self-test mở rộng: `export_hardware_probe`, `smart_render_copy`, `hardware_export_optional`, kiểm tra metrics trong `render_export`. Benchmark thực tế & test vật lý đa GPU: **chưa** (không có môi trường). |
+
+## 2. Thay đổi mã nguồn chính
+
+- Thêm: `src/export/mod.rs`, `src/export/config.rs`, `src/export/hardware.rs`, `src/export/progress.rs`, `src/export/smart_render.rs`.
+- Sửa:
+  - `src/main.rs`: khai báo `mod export`.
+  - `src/model.rs`: `ExportOptions` thêm `preset`, `profile`, `gop`, `bframes`, `threads`, `hardware_encoder` (serde default, tương thích ngược).
+  - `src/render.rs`: dùng smart_render quyết định copy; dò hardware + chọn encoder thật; probe decoder; `thread_plan`; preset/profile/GOP/B-frame/threads; progress tracker fps/ETA; fallback ghi lý do; metrics JSON.
+  - `src/worker.rs`: gọi `ExportEngine::run`.
+  - `src/app.rs`: `hw_caps`/`hw_probe_target` + `ensure_hw_probe()` thread nền.
+  - `src/app/studio_extra.rs`: UI engine/phần cứng, preset nhanh, tuỳ chọn encoder, metrics lịch sử xuất.
+  - `src/selftest.rs`: check mới + metrics assertions.
+  - `README.md`: mô tả engine/giới hạn.
+- Không thêm dependency mới; không đổi `Cargo.lock` (trừ phiên bản 1.0.7 đã bump trước đó); không đổi schema DB/project.
+
+## 3. Việc còn lại (remaining work)
+
+1. Chạy CI self-test trên Windows/Linux/macOS để xác nhận biên dịch + pipeline phần mềm + Smart Render + trim; kiểm tra job `release`.
+2. Test vật lý hardware trên các GPU trong ma trận (NVENC/QSV/AMF/VideoToolbox/VAAPI), ghi kết quả thật vào `HARDWARE_COMPATIBILITY.md`.
+3. Benchmark old vs new (thời gian, FPS, RAM/VRAM/CPU/GPU) với media cố định; bổ sung script benchmark tái lập.
+4. Cân nhắc GPU compositor wgpu + parity tests nếu được phép thêm dependency/cập nhật lockfile và có môi trường test đa nền tảng.
+5. Hybrid Smart Rendering theo đoạn/keyframe cho timeline có nhiều đoạn không hiệu ứng.
+6. Tối ưu subtitle burn-in (tránh PNG full-frame lặp lại) và audio mix (giảm WAV trung gian).
+7. Hardware rate control chất lượng cao (CQ/CQP) theo từng encoder thay vì bitrate heuristic.
+8. AV1 output path & 10-bit pipeline.

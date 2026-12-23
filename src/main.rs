@@ -6,6 +6,7 @@ mod asr;
 mod audio_play;
 mod db;
 mod diag;
+mod export;
 mod icons;
 mod library;
 mod model;

@@ -1468,6 +1468,18 @@ pub struct ExportOptions {
     pub hardware: bool,
     pub subtitle_mode: String,
     pub components: ExportComponents,
+    /// Preset encoder phần mềm: ultrafast..veryslow.
+    pub preset: String,
+    /// Profile codec phần mềm: "auto" | "baseline" | "main" | "high".
+    pub profile: String,
+    /// GOP / keyframe interval (frames). 0 = để encoder tự chọn.
+    pub gop: f64,
+    /// Số B-frame (encoder phần mềm). 0 = để encoder tự chọn.
+    pub bframes: f64,
+    /// Số luồng encoder/filter; 0 = tự động theo số nhân CPU.
+    pub threads: f64,
+    /// "auto" hoặc tên encoder phần cứng cụ thể (vd h264_nvenc).
+    pub hardware_encoder: String,
 }
 impl Default for ExportOptions {
     fn default() -> Self {
@@ -1483,6 +1495,12 @@ impl Default for ExportOptions {
             hardware: true,
             subtitle_mode: "hard".into(),
             components: ExportComponents::default(),
+            preset: "medium".into(),
+            profile: "auto".into(),
+            gop: 0.0,
+            bframes: 0.0,
+            threads: 0.0,
+            hardware_encoder: "auto".into(),
         }
     }
 }

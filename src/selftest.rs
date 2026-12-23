@@ -560,8 +560,24 @@ fn run_checks(root: &Path, checks: &mut Vec<Value>) -> bool {
             options.components.image = false;
             options.components.overlay = false;
 
-            let result = render::render(&db, &saved, &options, "selftest-export")?;
+            let result =
+                crate::export::ExportEngine::run(&db, &saved, &options, "selftest-export")?;
             let value: Value = serde_json::from_str(&result).map_err(|e| e.to_string())?;
+            let metrics = value
+                .get("metrics")
+                .ok_or_else(|| "Kết quả export thiếu metrics".to_string())?;
+            if metrics.get("smartRender").and_then(Value::as_bool) != Some(false) {
+                return Err("Export có phụ đề không được phép Smart Render stream-copy".into());
+            }
+            if metrics.get("encoder").and_then(Value::as_str) != Some("libx264") {
+                return Err(format!(
+                    "hardware=false nhưng encoder thực tế không phải libx264: {:?}",
+                    metrics.get("encoder")
+                ));
+            }
+            if metrics.get("encoderHardware").and_then(Value::as_bool) != Some(false) {
+                return Err("hardware=false nhưng metrics báo encoder phần cứng".into());
+            }
             let saved_to = value
                 .get("savedTo")
                 .and_then(Value::as_str)
@@ -588,9 +604,209 @@ fn run_checks(root: &Path, checks: &mut Vec<Value>) -> bool {
             if stream_count(&info, "video") == 0 || stream_count(&info, "audio") == 0 {
                 return Err("Video xuất thiếu stream video/audio".into());
             }
+            let elapsed = metrics
+                .get("elapsedMs")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
             Ok(format!(
-                "Xuất MP4 {size} byte · {:.2}s",
-                probe_duration(&info)
+                "Xuất MP4 {size} byte · {:.2}s · cpu libx264 · {} ms",
+                probe_duration(&info),
+                elapsed
+            ))
+        })(),
+    );
+
+    // ---- 8b. Hardware capability probe (real FFmpeg probes, never fake) ----
+    let t = Instant::now();
+    ok &= record(
+        checks,
+        "export_hardware_probe",
+        t,
+        (|| -> Result<String, String> {
+            if settings.ffmpeg.is_empty() {
+                return Err("Thiếu FFmpeg".into());
+            }
+            let caps = crate::export::hardware::detect_cached(&settings.ffmpeg);
+            if !caps.probed {
+                return Err(format!("Không probe được năng lực phần cứng: {}", caps.note));
+            }
+            if !caps.software_encoders.iter().any(|n| n == "libx264") {
+                return Err("Bản FFmpeg thiếu libx264".into());
+            }
+            let cpu = crate::export::hardware::select_encoder(&caps, "h264", false, "auto");
+            if cpu.hardware || cpu.encoder != "libx264" {
+                return Err("Chọn encoder khi tắt phần cứng không trả về libx264".into());
+            }
+            let listed = caps
+                .hwaccels
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "không có".into());
+            let hw: Vec<String> = caps
+                .encoders
+                .iter()
+                .filter(|e| e.available)
+                .map(|e| e.name.clone())
+                .collect();
+            Ok(format!(
+                "hwaccels=[{}] · encoder khả dụng=[{}] · {}",
+                listed,
+                hw.join(", "),
+                caps.note
+            ))
+        })(),
+    );
+
+    // ---- 8c. Smart Render stream-copy (no re-encode) ----
+    let t = Instant::now();
+    ok &= record(
+        checks,
+        "smart_render_copy",
+        t,
+        (|| -> Result<String, String> {
+            let base = db.get_project(&project_id)?;
+            let mut p = base.clone();
+            p.name = "Self-test smart render".into();
+            p.layers = vec![Layer {
+                kind: "video".into(),
+                name: "Video nguồn".into(),
+                x: 0.0,
+                y: 0.0,
+                width: 640.0,
+                height: 360.0,
+                start: 0.0,
+                end: media_duration.max(0.5),
+                ..Default::default()
+            }];
+            let mut options = ExportOptions::default();
+            options.width = 640.0;
+            options.height = 360.0;
+            options.fps = "original".into();
+            options.codec = "h264".into();
+            options.quality = 30.0;
+            options.hardware = false;
+            options.components.video = true;
+            options.components.original = true;
+            options.components.subtitle = false;
+            options.components.glass = false;
+            options.components.dubbing = false;
+            options.components.text = false;
+            options.components.image = false;
+            options.components.music = false;
+            options.components.overlay = false;
+            let saved = db.save_project(p, None)?;
+            let result =
+                crate::export::ExportEngine::run(&db, &saved, &options, "selftest-smart")?;
+            let value: Value = serde_json::from_str(&result).map_err(|e| e.to_string())?;
+            let metrics = value
+                .get("metrics")
+                .ok_or_else(|| "Smart Render result thiếu metrics".to_string())?;
+            if metrics.get("smartRender").and_then(Value::as_bool) != Some(true) {
+                return Err(format!(
+                    "Không kích hoạt được Smart Render stream-copy: {}",
+                    metrics
+                        .get("smartRenderReason")
+                        .and_then(Value::as_str)
+                        .unwrap_or("?")
+                ));
+            }
+            if metrics.get("encoder").and_then(Value::as_str) != Some("copy") {
+                return Err("Smart Render không dùng encoder copy".into());
+            }
+            let path = value
+                .get("savedTo")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| {
+                    value
+                        .get("file")
+                        .and_then(Value::as_str)
+                        .and_then(|f| db.asset(f).ok())
+                })
+                .ok_or_else(|| "Không xác định được file Smart Render".to_string())?;
+            if !path.is_file() {
+                return Err(format!("Không thấy file Smart Render: {}", path.display()));
+            }
+            let info = probe(&db, &settings.ffprobe, &path)?;
+            if stream_count(&info, "video") == 0 || stream_count(&info, "audio") == 0 {
+                return Err("File Smart Render thiếu stream video/audio".into());
+            }
+            Ok(format!(
+                "stream-copy OK · {:.2}s · {}",
+                probe_duration(&info),
+                metrics
+                    .get("smartRenderReason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+            ))
+        })(),
+    );
+
+    // ---- 8d. Hardware encode if an actual probed encoder exists (skip otherwise) ----
+    let t = Instant::now();
+    ok &= record(
+        checks,
+        "hardware_export_optional",
+        t,
+        (|| -> Result<String, String> {
+            let caps = crate::export::hardware::detect_cached(&settings.ffmpeg);
+            let Some(hw) = crate::export::hardware::available_hardware_encoders(&caps, "h264")
+                .into_iter()
+                .next()
+                .cloned()
+            else {
+                return Ok(
+                    "Không có encoder phần cứng khả dụng trên máy này — bỏ qua (không tính fail)"
+                        .into(),
+                );
+            };
+            let saved = db.get_project(&project_id)?;
+            let mut options = ExportOptions::default();
+            options.width = 640.0;
+            options.height = 360.0;
+            options.fps = "25".into();
+            options.codec = "h264".into();
+            options.quality = 30.0;
+            options.hardware = true;
+            options.hardware_encoder = hw.name.clone();
+            options.components.dubbing = false;
+            options.components.music = false;
+            options.components.glass = false;
+            options.components.text = false;
+            options.components.image = false;
+            options.components.overlay = false;
+            let result = crate::export::ExportEngine::run(
+                &db,
+                &saved,
+                &options,
+                "selftest-hardware",
+            )?;
+            let value: Value = serde_json::from_str(&result).map_err(|e| e.to_string())?;
+            let metrics = value
+                .get("metrics")
+                .ok_or_else(|| "Hardware export result thiếu metrics".to_string())?;
+            let used = metrics
+                .get("encoder")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let is_hw = metrics
+                .get("encoderHardware")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !is_hw || used != hw.name {
+                return Err(format!(
+                    "Đã probe {} khả dụng nhưng export dùng {} (hardware={})",
+                    hw.name, used, is_hw
+                ));
+            }
+            Ok(format!(
+                "Hardware encode OK: {} · {} ms",
+                used,
+                metrics
+                    .get("elapsedMs")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0)
             ))
         })(),
     );

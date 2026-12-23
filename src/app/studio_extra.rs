@@ -1817,7 +1817,9 @@ impl App {
 
     // ---------- tab: Export ----------
 
-    pub(super) fn tab_export(&mut self, ui: &mut Ui, _ctx: &Context, p: &mut Project) {
+    pub(super) fn tab_export(&mut self, ui: &mut Ui, ctx: &Context, p: &mut Project) {
+        self.ensure_hw_probe(ctx);
+        let hw_caps = self.hw_caps.lock().ok().and_then(|g| g.as_ref().cloned());
         let aspect = if p.canvas.height > 0.0 {
             p.canvas.width / p.canvas.height
         } else {
@@ -1859,10 +1861,122 @@ impl App {
         });
         ui.add_space(10.0);
 
+        card(ui, "Engine xuất & phần cứng", |ui| {
+            note(
+                ui,
+                "Engine: FFmpeg CLI + control plane trong ứng dụng. Năng lực phần cứng được probe thật (encode thử vài frame / decode thử trên media nguồn) và luôn fallback CPU nếu lỗi. Bản này không dùng GPU compositing/wgpu và không có zero-copy native decoder→encoder.",
+                theme::muted(),
+                12.0,
+            );
+            ui.add_space(4.0);
+            match &hw_caps {
+                Some(caps) => {
+                    note(ui, &format!("FFmpeg: {}", caps.note), theme::text(), 12.0);
+                    let hwaccels = if caps.hwaccels.is_empty() {
+                        "(không có)".to_string()
+                    } else {
+                        caps.hwaccels.join(", ")
+                    };
+                    note(
+                        ui,
+                        &format!("Phương thức tăng tốc bản FFmpeg báo: {}", hwaccels),
+                        theme::muted(),
+                        12.0,
+                    );
+                    if caps.encoders.is_empty() {
+                        note(
+                            ui,
+                            "Không có encoder phần cứng trong bản FFmpeg này → luôn encode CPU (libx264/libx265).",
+                            theme::muted(),
+                            12.0,
+                        );
+                    } else {
+                        for e in &caps.encoders {
+                            let line = if e.available {
+                                format!("{} [{}] — khả dụng (probe OK)", e.name, e.vendor)
+                            } else {
+                                format!(
+                                    "{} [{}] — không khả dụng: {}",
+                                    e.name, e.vendor, e.detail
+                                )
+                            };
+                            note(
+                                ui,
+                                &line,
+                                if e.available { theme::ok() } else { theme::muted() },
+                                12.0,
+                            );
+                        }
+                    }
+                    let choice = crate::export::hardware::select_encoder(
+                        caps,
+                        &self.export.codec,
+                        self.export.hardware,
+                        &self.export.hardware_encoder,
+                    );
+                    let preview = if !self.export.hardware {
+                        format!(
+                            "Tăng tốc phần cứng đang tắt → lần xuất tới dùng CPU: {}",
+                            choice.encoder
+                        )
+                    } else if choice.hardware {
+                        format!(
+                            "Lần xuất tới sẽ thử encoder phần cứng: {} (fallback CPU nếu lỗi)",
+                            choice.encoder
+                        )
+                    } else {
+                        format!(
+                            "Lần xuất tới dùng CPU: {} ({})",
+                            choice.encoder, choice.fallback_reason
+                        )
+                    };
+                    note(
+                        ui,
+                        &preview,
+                        if choice.hardware { theme::ok() } else { theme::warn() },
+                        12.0,
+                    );
+                }
+                None => {
+                    note(
+                        ui,
+                        "Đang dò năng lực phần cứng bằng FFmpeg ở nền... (chỉ hiển thị kết quả đã probe thật)",
+                        theme::muted(),
+                        12.0,
+                    );
+                }
+            }
+            note(
+                ui,
+                "Decoder phần cứng được probe trên chính media nguồn mỗi lần xuất. fps/encoder/thời gian thực tế và lý do fallback (nếu có) nằm trong kết quả job bên dưới.",
+                theme::muted(),
+                12.0,
+            );
+        });
+        ui.add_space(10.0);
+
         let mut new_res: Option<String> = None;
         let mut enqueue_clicked = false;
         let mut open_tools = false;
         card(ui, "Thiết lập xuất video", |ui| {
+            field(ui, "Preset nhanh", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for preset in crate::export::config::PRESETS {
+                        if ui
+                            .button(preset.label)
+                            .on_hover_text(preset.description)
+                            .clicked()
+                        {
+                            crate::export::config::apply_preset(
+                                &mut self.export,
+                                preset.id,
+                                p.canvas.width,
+                                p.canvas.height,
+                            );
+                        }
+                    }
+                });
+            });
             field(ui, "Độ phân giải", |ui| {
                 let mut res = self.export.resolution.clone();
                 combo_pairs(
@@ -1942,6 +2056,95 @@ impl App {
                     &[("h264", "H.264"), ("h265", "H.265 / HEVC")],
                 );
             });
+            field(ui, "Preset encoder (CPU)", |ui| {
+                let mut preset = crate::export::config::normalize_preset(&self.export.preset);
+                combo_pairs(
+                    ui,
+                    "export_preset",
+                    &mut preset,
+                    &[
+                        ("ultrafast", "ultrafast (nhanh nhất)"),
+                        ("superfast", "superfast"),
+                        ("veryfast", "veryfast"),
+                        ("faster", "faster"),
+                        ("fast", "fast"),
+                        ("medium", "medium (mặc định)"),
+                        ("slow", "slow"),
+                        ("slower", "slower"),
+                        ("veryslow", "veryslow (chậm, nét nhất)"),
+                    ],
+                );
+                self.export.preset = preset;
+            });
+            field(ui, "Profile (CPU)", |ui| {
+                combo_pairs(
+                    ui,
+                    "export_profile",
+                    &mut self.export.profile,
+                    &[
+                        ("auto", "Tự động"),
+                        ("baseline", "baseline (H.264)"),
+                        ("main", "main (H.264/H.265)"),
+                        ("high", "high (H.264)"),
+                    ],
+                );
+            });
+            field(ui, "GOP / keyframe (frames, 0 = tự động)", |ui| {
+                ui.add(
+                    DragValue::new(&mut self.export.gop)
+                        .range(0.0..=600.0)
+                        .speed(1.0)
+                        .fixed_decimals(0),
+                );
+            });
+            field(ui, "B-frames (CPU, 0 = tự động)", |ui| {
+                ui.add(
+                    DragValue::new(&mut self.export.bframes)
+                        .range(0.0..=16.0)
+                        .speed(1.0)
+                        .fixed_decimals(0),
+                );
+            });
+            field(ui, "Luồng CPU (0 = tự động theo máy)", |ui| {
+                ui.add(
+                    DragValue::new(&mut self.export.threads)
+                        .range(0.0..=64.0)
+                        .speed(1.0)
+                        .fixed_decimals(0),
+                );
+                let cores = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(0);
+                ui.label(
+                    RichText::new(format!("Máy có {} luồng logic", cores))
+                        .size(12.0)
+                        .color(theme::muted()),
+                );
+            });
+            field(ui, "Encoder phần cứng", |ui| {
+                let mut opts: Vec<(String, String)> = vec![(
+                    "auto".to_string(),
+                    "Tự động (tốt nhất khả dụng)".to_string(),
+                )];
+                if let Some(caps) = hw_caps.as_ref() {
+                    for e in crate::export::hardware::available_hardware_encoders(
+                        caps,
+                        &self.export.codec,
+                    ) {
+                        opts.push((e.name.clone(), format!("{} ({})", e.name, e.vendor)));
+                    }
+                }
+                let cur = self.export.hardware_encoder.clone();
+                if !opts.iter().any(|(v, _)| v == &cur) {
+                    opts.push((cur.clone(), format!("{} (không khả dụng)", cur)));
+                }
+                combo_owned(ui, "export_hw_encoder", &mut self.export.hardware_encoder, &opts);
+                ui.label(
+                    RichText::new("Chỉ liệt kê encoder đã probe thành công; chọn lỗi sẽ tự fallback CPU.")
+                        .size(12.0)
+                        .color(theme::muted()),
+                );
+            });
             field(ui, "Chất lượng (CRF)", |ui| {
                 ui.add(
                     DragValue::new(&mut self.export.quality)
@@ -1990,7 +2193,7 @@ impl App {
             });
             ui.checkbox(
                 &mut self.export.hardware,
-                "Dùng tăng tốc phần cứng khi có (NVENC / QSV / AMF), fallback CPU nếu lỗi",
+                "Dùng tăng tốc phần cứng khi có (NVENC / QSV / AMF / VAAPI / VideoToolbox — probe thật, fallback CPU nếu lỗi)",
             );
             ui.add_space(4.0);
             let dir_text = if self.settings.export_dir.is_empty() {
@@ -2105,6 +2308,60 @@ impl App {
                                             RichText::new(format!("File: {}", p))
                                                 .size(12.0)
                                                 .color(theme::muted()),
+                                        );
+                                    }
+                                }
+                                if let Ok(v) = serde_json::from_str::<Value>(&job.result) {
+                                    if let Some(m) = v.get("metrics") {
+                                        let enc = m
+                                            .get("encoder")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("?");
+                                        let hw = m
+                                            .get("encoderHardware")
+                                            .and_then(Value::as_bool)
+                                            .unwrap_or(false);
+                                        let dec = m
+                                            .get("decoder")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("?");
+                                        let smart = m
+                                            .get("smartRender")
+                                            .and_then(Value::as_bool)
+                                            .unwrap_or(false);
+                                        let avg = m
+                                            .get("avgFps")
+                                            .and_then(Value::as_f64)
+                                            .unwrap_or(0.0);
+                                        let ms = m
+                                            .get("elapsedMs")
+                                            .and_then(Value::as_i64)
+                                            .unwrap_or(0);
+                                        let mut line = format!(
+                                            "Engine: {} ({}) · decode {} · {:.1} fps · {:.2}s",
+                                            enc,
+                                            if hw { "phần cứng" } else { "CPU" },
+                                            dec,
+                                            avg,
+                                            ms as f64 / 1000.0
+                                        );
+                                        if smart {
+                                            line.push_str(" · Smart Render stream-copy");
+                                        }
+                                        if let Some(fb) =
+                                            m.get("fallbackReason").and_then(Value::as_str)
+                                        {
+                                            if !fb.is_empty() {
+                                                line.push_str(&format!(" · fallback: {}", fb));
+                                            }
+                                        }
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(line)
+                                                    .size(12.0)
+                                                    .color(theme::muted()),
+                                            )
+                                            .wrap(),
                                         );
                                     }
                                 }

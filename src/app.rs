@@ -328,6 +328,9 @@ pub struct App {
     probe_started: Option<Instant>,
     probe_result: Arc<Mutex<Option<Result<Value, String>>>>,
     probe_info: String,
+    /// Kết quả dò năng lực phần cứng cho hộp thoại Xuất video (chạy nền).
+    hw_caps: Arc<Mutex<Option<crate::export::hardware::HardwareCapabilities>>>,
+    hw_probe_target: Arc<Mutex<Option<String>>>,
 }
 
 // ---------- shared UI helpers ----------
@@ -1033,6 +1036,8 @@ impl App {
             probe_started: None,
             probe_result: Arc::new(Mutex::new(None)),
             probe_info: String::new(),
+            hw_caps: Arc::new(Mutex::new(None)),
+            hw_probe_target: Arc::new(Mutex::new(None)),
         };
         app.refresh_projects();
         let account_base = crate::account::api_base(&app.settings.update_url);
@@ -1071,6 +1076,49 @@ impl App {
 
     fn toast_err(&mut self, msg: impl Into<String>) {
         self.toast = Some((msg.into(), true, Instant::now()));
+    }
+
+    /// Bắt đầu dò năng lực phần cứng ở nền (một lần cho mỗi đường dẫn FFmpeg).
+    fn ensure_hw_probe(&mut self, ctx: &Context) {
+        let ffmpeg = resolve_tools(self.settings.clone(), &self.db.root).ffmpeg;
+        if ffmpeg.trim().is_empty() {
+            return;
+        }
+        {
+            let done = self
+                .hw_caps
+                .lock()
+                .map(|g| g.as_ref().map(|c| c.ffmpeg == ffmpeg).unwrap_or(false))
+                .unwrap_or(false);
+            if done {
+                return;
+            }
+            let mut busy = match self.hw_probe_target.lock() {
+                Ok(g) => g,
+                Err(_) => return,
+            };
+            if busy.as_deref() == Some(ffmpeg.as_str()) {
+                ctx.request_repaint_after(Duration::from_millis(250));
+                return;
+            }
+            *busy = Some(ffmpeg.clone());
+        }
+        let store = self.hw_caps.clone();
+        let target = self.hw_probe_target.clone();
+        let ff = ffmpeg.clone();
+        let repaint_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let caps = crate::export::hardware::detect_cached(&ff);
+            if let Ok(mut g) = store.lock() {
+                *g = Some(caps);
+            }
+            if let Ok(mut g) = target.lock() {
+                if g.as_deref() == Some(ff.as_str()) {
+                    *g = None;
+                }
+            }
+            repaint_ctx.request_repaint();
+        });
     }
 
     fn refresh_projects(&mut self) {
