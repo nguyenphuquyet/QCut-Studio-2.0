@@ -1064,7 +1064,6 @@ impl App {
         }
 
         self.export_modal(ctx, p);
-        self.trim_modal(ctx, p);
         self.video_ctx_menu(ctx, p);
         self.jobs_modal(ctx, p);
         self.feature_menu_shell(ctx, p);
@@ -1079,7 +1078,6 @@ impl App {
             || self.show_presets
             || self.show_jobs
             || self.show_export
-            || self.show_trim
             || self.video_ctx.is_some()
             || self.show_auto_modal
             || self.show_login_modal
@@ -1159,23 +1157,6 @@ impl App {
         });
         if !open {
             self.show_export = false;
-        }
-    }
-
-    fn trim_modal(&mut self, ctx: &Context, p: &mut Project) {
-        // Tạm ẩn khi cửa sổ Cài đặt đang mở để không che nhau.
-        if !self.show_trim || self.show_settings {
-            return;
-        }
-        let max_h = (ctx.content_rect().height() - 140.0).max(240.0);
-        let (open, _) = sh::modal_shell(ctx, "trim_modal", "Cắt video", Ic::Scissors, 600.0, |ui| {
-            ScrollArea::vertical()
-                .id_salt("trim_modal_scroll")
-                .max_height(max_h)
-                .show(ui, |ui| self.tab_trim(ui, p));
-        });
-        if !open {
-            self.show_trim = false;
         }
     }
 

@@ -11,13 +11,13 @@
 | Thành phần | Vị trí | Vai trò |
 | --- | --- | --- |
 | Entry point | `src/main.rs` | Khởi tạo theme, SQLite `Db`, `worker::start_worker`, chạy eframe/egui; hỗ trợ `--self-test` headless |
-| UI | `src/app.rs`, `src/app/ui_shell.rs`, `src/app/ui_studio.rs`, `src/app/studio_extra.rs` | egui; dashboard, studio, timeline, modal Xuất video (`tab_export`), modal Cắt video (`tab_trim`) |
+| UI | `src/app.rs`, `src/app/ui_shell.rs`, `src/app/ui_studio.rs`, `src/app/studio_extra.rs` | egui; dashboard, studio, timeline (cắt/xoá clip video trực tiếp), modal Xuất video (`tab_export`) |
 | Dữ liệu | `src/db.rs` | SQLite `studio.sqlite`: projects, versions, jobs, settings (API key mã hóa AES-GCM), presets, links |
 | Hàng đợi tác vụ | `src/worker.rs` | Một worker thread (`qcut-worker`, stack 128MB) lấy job `queued` → `execute()` → cập nhật progress/result/error |
 | Xuất video (control plane mới) | `src/export/` | `ExportEngine`, `config`, `hardware`, `progress`, `smart_render` (không phụ thuộc egui) |
 | Xuất video (FFmpeg graph) | `src/render.rs::render` | Dựng `filter_complex`, gọi FFmpeg/FFprobe, kiểm tra đầu ra, lưu file |
 | Chỉnh âm thanh xuất | `src/render.rs::mix_dubbing`, `audio_timeline` (`src/model.rs`) | Trộn lồng tiếng nhiều batch, ducking, nhạc nền, fade |
-| Cắt video | `src/render.rs::trim_video` + job `trim` | FFmpeg `-ss/-t` (encode chính xác hoặc stream-copy) |
+| Cắt/xoá clip video trên timeline | `Project.video_clips` + `split_video_clip_at`, `ripple_delete_timeline_range`, render multi-input concat | Ripple toàn timeline, export theo EDL |
 | Preview | `src/video_frames.rs`, `src/audio_play.rs`, `src/preview.rs` | FFmpeg rawvideo/rawaudio → texture/rodio; SVG raster bằng resvg |
 | Nhận dạng / OCR / Dịch / TTS | `src/asr.rs`, `src/ocr.rs`, `src/translation.rs`, `src/tts.rs`, `tools/whisper/whisper_worker.py` | faster-whisper qua Python, RapidOCR + ONNX Runtime động, AI providers, Piper |
 | Cập nhật | `src/update.rs` | Kiểm tra `/api/latest`, tải bộ cài, SHA-256 |

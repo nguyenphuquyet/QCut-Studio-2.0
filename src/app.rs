@@ -289,9 +289,6 @@ pub struct App {
     show_jobs: bool,
     /// Hộp thoại "Xuất video" (mở từ nút Xuất trên header).
     show_export: bool,
-    /// Hộp thoại "Cắt video" (mở từ nút Cắt video trên header / tab Nhận dạng).
-    show_trim: bool,
-    trim: TrimOptions,
     tl_sel: TlSel,
     /// Menu chuột phải trên clip video: (vị trí màn hình, id clip, thời điểm timeline).
     video_ctx: Option<(Pos2, String, f64)>,
@@ -619,7 +616,6 @@ fn kind_label(kind: &str) -> &'static str {
         "translation" => "Dịch",
         "dubbing" => "Lồng tiếng",
         "export" => "Xuất video",
-        "trim" => "Cắt video",
         _ => "Tác vụ",
     }
 }
@@ -1011,8 +1007,6 @@ impl App {
             feature_menu: false,
             show_jobs: false,
             show_export: false,
-            show_trim: false,
-            trim: TrimOptions::default(),
             tl_sel: TlSel::None,
             video_ctx: None,
             video_clip_index: None,
@@ -1184,8 +1178,6 @@ impl App {
                 self.feature_menu = false;
                 self.show_jobs = false;
                 self.show_export = false;
-                self.show_trim = false;
-                self.trim = TrimOptions::default();
                 self.preview_zoom = 1.0;
                 self.timeline_zoom = 1.0;
                 self.playing = false;
@@ -1207,7 +1199,6 @@ impl App {
         self.auto_pipeline = None;
         self.header_rename = false;
         self.show_export = false;
-        self.show_trim = false;
         self.video_ctx = None;
         self.video_clip_index = None;
         self.layer_drag = None;
@@ -2781,9 +2772,7 @@ impl App {
                                         .wrap(),
                                     );
                                 }
-                                if (job.kind == "export" || job.kind == "trim")
-                                    && job.status == "completed"
-                                {
+                                if job.kind == "export" && job.status == "completed" {
                                     if let Some(path) = job_result_path(job) {
                                         ui.add(
                                             egui::Label::new(
@@ -2931,17 +2920,6 @@ impl App {
                         Err(e) => self.toast_err(e),
                     }
                 }
-            }
-            if media.is_some()
-                && crate::icons::btn_full(
-                    ui,
-                    Some(Ic::Scissors),
-                    "Cắt video...",
-                    crate::icons::Btn::Secondary,
-                    32.0,
-                )
-            {
-                self.show_trim = true;
             }
         });
         ui.add_space(10.0);
