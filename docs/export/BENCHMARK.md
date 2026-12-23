@@ -15,6 +15,7 @@
 cargo run --release -- --benchmark bench-report.json
 ```
 
+- Có thể chạy trên GitHub Actions không cần máy local: workflow **Export Benchmark** (`.github/workflows/benchmark.yml`, `workflow_dispatch`, mặc định 1280×720 · 30fps · 1.5s) tự build bản Linux, cài FFmpeg, chạy `--benchmark`, in JSON vào log + Job Summary và upload artifact `export-benchmark-report`. Lệnh: `gh workflow run benchmark.yml` (hoặc bấm Run workflow trên tab Actions).
 - Harness tự tạo video nguồn tổng hợp bằng chính FFmpeg đang cấu hình (`testsrc2` + `sine`), chạy các scenario export thật trong thư mục tạm của hệ điều hành, in JSON ra stdout, ghi file report nếu có tham số, rồi **tự xoá thư mục tạm**.
 - Không tải gì từ mạng, không cần GPU; scenario phần cứng chỉ chạy nếu probe encoder thật (encode thử 5 frame vào `null`) thành công, nếu không ghi `skipped` kèm lý do.
 - Tham số qua biến môi trường (tuỳ chọn):
@@ -29,12 +30,12 @@ Ví dụ nhanh: `QCUT_BENCH_WIDTH=1280 QCUT_BENCH_HEIGHT=720 QCUT_BENCH_SECONDS=
 
 | Scenario | Nội dung | Ghi chú trung thực |
 | --- | --- | --- |
-| `smart_render_copy` | Video gốc identity, không phụ đề/overlay → stream-copy (`-c:v copy`) | Phải có `metrics.smartRender = true` |
+| `smart_render_copy` | Video gốc identity, không phụ đề/overlay, audio gốc volume 1.0, không mix → **direct remux stream-copy cả video lẫn audio AAC** (`-c:v copy -c:a copy`) | Phải có `smartRender = true`, `directRemux = true`, `videoMode = copy`, `audioMode = copy` |
 | `h264_software_auto` | H.264 + burn-in phụ đề + audio gốc, `threads = 0` (tự động theo CPU), preset `medium`, CRF 23 | Đường render đầy đủ |
 | `h264_threads2_limited` | Cùng cấu hình nhưng `threads = 2` | **Mô phỏng baseline hardcode 2 luồng cũ trên cùng engine hiện tại**, không phải binary phiên bản cũ |
 | `h264_veryfast` | H.264 preset `veryfast`, CRF 23, threads tự động | So sánh ảnh hưởng preset |
 | `h265_software_auto` | H.265 (HEVC) preset `medium`, CRF 26, threads tự động | `skipped` nếu FFmpeg thiếu `libx265` |
-| `smart_copy_with_audio_mix` | Stream-copy video gốc + trộn audio gốc + nhạc nền | Hybrid: video không re-encode, audio mix thật |
+| `smart_copy_with_audio_mix` | Stream-copy video gốc + trộn audio gốc + nhạc nền | Hybrid video copy + audio encode (`audioMode = encode`) |
 | `h264_hardware_optional` | H.264 encoder phần cứng đầu tiên đã probe thành công | `skipped` nếu máy/FFmpeg không có encoder phần cứng khả dụng |
 
 Chế độ smoke (dùng trong self-test CI `export_benchmark_smoke`): chỉ chạy `smart_render_copy` + `h264_software_auto` với 640×360, 0.8s, 25fps để xác nhận harness hoạt động thật mà không làm CI chậm.
@@ -44,7 +45,7 @@ Chế độ smoke (dùng trong self-test CI `export_benchmark_smoke`): chỉ ch�
 - `ok`, `platform`, `version`, `generatedAt`
 - `config`: width/height/fps/seconds/sourceDuration
 - `hardware`: `note` (kết quả probe), `hwaccels`, `availableHardwareEncoders`, `softwareEncoders`
-- `scenarios[]`: `name`, `description`, `status` (`ok`/`error`/`skipped`), `wallMs`, `outputBytes`, `config` (ExportOptions rút gọn), `metrics` (từ kết quả export: `elapsedMs`, `frames`, `avgFps`, `lastFps`, `encoder`, `encoderHardware`, `encoderRequested`, `decoder`, `smartRender`, `filterThreads`, `encoderThreads`, `fallbackReason`, `hardwareAcceleration`), `error`/`reason` nếu có.
+- `scenarios[]`: `name`, `description`, `status` (`ok`/`error`/`skipped`), `wallMs`, `outputBytes`, `config` (ExportOptions rút gọn), `metrics` (từ kết quả export: `elapsedMs`, `frames`, `avgFps`, `lastFps`, `encoder`, `encoderHardware`, `encoderRequested`, `decoder`, `smartRender`, `smartRenderReason`, `videoMode`, `audioMode`, `directRemux`, `filterThreads`, `encoderThreads`, `fallbackReason`, `hardwareAcceleration`), `error`/`reason` nếu có.
 
 ## 4. Kết quả đo thực tế
 

@@ -902,6 +902,41 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
     let mut encoder_is_hw = choice.hardware;
     let mut fallback_reason = choice.fallback_reason.clone();
     let src_path = db.asset(&media.file)?;
+    // Direct remux: khi video đã stream-copy và audio gốc giữ nguyên (không mix/volume/nhạc/lồng tiếng),
+    // copy luôn luồng AAC của nguồn vào MP4 thay vì giải mã + encode lại AAC.
+    let music_would_play = o.components.music
+        && p.features.music
+        && p.music.iter().any(|m| {
+            !m.muted
+                && !m.asset.is_empty()
+                && m.volume > 0.0
+                && (duration.min(m.end) - m.start.max(0.0)) > 0.05
+        });
+    let mut audio_copy = false;
+    if copy_video
+        && media.has_audio
+        && o.components.original
+        && p.features.original
+        && p.mix.mode != "dub"
+        && timeline.is_empty()
+        && !music_would_play
+        && (p.mix.original - 1.0).abs() < 1e-6
+    {
+        if let Ok(info) = process::probe(db, &ffprobe, &src_path) {
+            let codec = info
+                .get("streams")
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter().find(|s| {
+                        s.get("codec_type").and_then(Value::as_str) == Some("audio")
+                    })
+                })
+                .and_then(|s| s.get("codec_name"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            audio_copy = codec.eq_ignore_ascii_case("aac");
+        }
+    }
     let hw_decoder = if o.hardware && !copy_video && media.width > 1.0 {
         crate::export::hardware::probe_decode(&caps, &src_path)
     } else {
@@ -1132,7 +1167,7 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
             && p.features.original
             && media.has_audio
             && p.mix.mode != "dub";
-        if original {
+        if original && !audio_copy {
             if !full_source {
                 let n = clips.len();
                 if n <= 1 {
@@ -1357,7 +1392,10 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
         } else {
             "[outvideo]".into()
         });
-        if !ctx.audio_path.is_empty() {
+        if audio_copy {
+            common.push("-map".into());
+            common.push("0:a:0".into());
+        } else if !ctx.audio_path.is_empty() {
             common.push("-map".into());
             common.push(format!("[{}]", ctx.audio_path));
         }
@@ -1373,20 +1411,19 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
             common.push("-r".into());
             common.push(fps.to_string());
         }
+        if audio_copy {
+            common.extend(["-c:a", "copy"].iter().map(|s| s.to_string()));
+        } else {
+            common.extend(
+                ["-c:a", "aac", "-b:a", &format!("{}k", o.audio_bitrate)]
+                    .iter()
+                    .map(|s| s.to_string()),
+            );
+        }
         common.extend(
-            [
-                "-c:a",
-                "aac",
-                "-b:a",
-                &format!("{}k", o.audio_bitrate),
-                "-movflags",
-                "+faststart",
-                "-progress",
-                "pipe:1",
-                "-nostats",
-            ]
-            .iter()
-            .map(|s| s.to_string()),
+            ["-movflags", "+faststart", "-progress", "pipe:1", "-nostats"]
+                .iter()
+                .map(|s| s.to_string()),
         );
 
         let cpu = if copy_video {
@@ -1547,7 +1584,8 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
             })
             .unwrap_or(0);
         let actual_duration = num(info.get("format").and_then(|f| f.get("duration")));
-        if audio_streams != usize::from(!ctx.audio_path.is_empty())
+        let has_audio_output = audio_copy || !ctx.audio_path.is_empty();
+        if audio_streams != usize::from(has_audio_output)
             || !actual_duration.is_finite()
             || (actual_duration - duration).abs() > 1.0 / fps + 1024.0 / 48000.0
         {
@@ -1574,6 +1612,18 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
         } else {
             metrics_fps
         };
+        let smart_reason = if audio_copy {
+            format!("{}; audio AAC stream-copy (direct remux)", copy_decision.reason)
+        } else {
+            copy_decision.reason.clone()
+        };
+        let audio_mode = if audio_copy {
+            "copy"
+        } else if ctx.audio_path.is_empty() {
+            "none"
+        } else {
+            "encode"
+        };
         let metrics = json!({
             "engine": "ffmpeg-cli-control-plane-v1",
             "elapsedMs": (elapsed * 1000.0).round() as i64,
@@ -1585,7 +1635,10 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
             "encoderRequested": if copy_video { "copy" } else { choice.encoder.as_str() },
             "decoder": if copy_video { "copy" } else { hw_decoder.as_deref().unwrap_or("software") },
             "smartRender": copy_video,
-            "smartRenderReason": copy_decision.reason,
+            "smartRenderReason": smart_reason,
+            "videoMode": if copy_video { "copy" } else { "encode" },
+            "audioMode": audio_mode,
+            "directRemux": copy_video && audio_copy,
             "filterThreads": thread_plan.filter_threads,
             "encoderThreads": thread_plan.encoder_threads,
             "threadsAuto": thread_plan.auto,

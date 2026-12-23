@@ -80,6 +80,7 @@ src/selftest.rs      kiểm thử headless mở rộng (probe, smart copy, hardw
 - **Preview/playback:** `Project::source_at_timeline(t)` map thời gian timeline → (clip, thời gian nguồn); `video_frames` nhận thời gian nguồn và reset stream khi đổi clip. `audio_play::build_plan` dựng lại audio gốc từ các clip còn lại (mỗi clip một input `-ss/-t` + `atrim` + `concat`).
 - **Export:** nếu video phủ liên tục toàn bộ nguồn (`video_is_full_source`) giữ nguyên đường render cũ; nếu đã cắt/xoá, mỗi clip là một input `-ss/-t` (kèm `-hwaccel` nếu probe được), filter graph concat video (`[k:v]setpts→concat[basevideo]`) và audio gốc (`[k:a]atrim→concat[orig_audio_cat]`) trước khi overlay/subtitle/mix như bình thường; `duration = Project::timeline_duration()`.
 - **Smart Render:** `decide_stream_copy` từ chối stream-copy khi `!video_is_full_source()` (buộc render theo clip); nếu chỉ tách clip liền kề mà chưa xoá gì thì vẫn phủ toàn bộ nguồn nên stream-copy vẫn an toàn.
+- **Direct remux (Smart Render giai đoạn 2):** khi video được stream-copy **và** audio gốc giữ nguyên (bật thành phần âm thanh gốc, volume = 1.0, không nhạc nền, không lồng tiếng, mix mode không phải `dub`, codec audio nguồn là AAC) thì audio cũng được `-c:a copy` thay vì giải mã/encode AAC; metrics báo `videoMode = copy`, `audioMode = copy`, `directRemux = true`. Nếu có bất kỳ mix/volume/nhạc/lồng tiếng nào, quay lại hybrid: video copy + audio encode AAC.
 
 ## 6. Tương thích ngược
 

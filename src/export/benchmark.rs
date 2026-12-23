@@ -296,6 +296,7 @@ pub fn run_with(cfg: BenchConfig, smoke: bool, root: PathBuf) -> Result<Value, S
     p_smart.media = Some(media.clone());
     p_smart.canvas = Canvas { width: w, height: h };
     p_smart.mix.mode = "original".into();
+    p_smart.mix.original = 1.0;
     p_smart.layers = vec![video_layer.clone()];
     let mut o_smart = ExportOptions::default();
     o_smart.width = w;
@@ -323,7 +324,7 @@ pub fn run_with(cfg: BenchConfig, smoke: bool, root: PathBuf) -> Result<Value, S
     scenarios.push(run_scenario(
         &db,
         "smart_render_copy",
-        "Video gốc identity, không phụ đề/overlay → stream-copy video (không re-encode)",
+        "Video gốc identity, không phụ đề/overlay, audio gốc volume 1.0 → direct remux stream-copy cả video lẫn audio AAC",
         &p_smart,
         &o_smart,
         "bench-smart",

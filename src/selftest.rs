@@ -678,6 +678,8 @@ fn run_checks(root: &Path, checks: &mut Vec<Value>) -> bool {
                 end: media_duration.max(0.5),
                 ..Default::default()
             }];
+            p.mix.mode = "original".into();
+            p.mix.original = 1.0;
             let mut options = ExportOptions::default();
             options.width = 640.0;
             options.height = 360.0;
@@ -713,6 +715,15 @@ fn run_checks(root: &Path, checks: &mut Vec<Value>) -> bool {
             if metrics.get("encoder").and_then(Value::as_str) != Some("copy") {
                 return Err("Smart Render không dùng encoder copy".into());
             }
+            if metrics.get("directRemux").and_then(Value::as_bool) != Some(true)
+                || metrics.get("audioMode").and_then(Value::as_str) != Some("copy")
+            {
+                return Err(format!(
+                    "Direct remux audio AAC không bật: audioMode={:?} directRemux={:?}",
+                    metrics.get("audioMode"),
+                    metrics.get("directRemux")
+                ));
+            }
             let path = value
                 .get("savedTo")
                 .and_then(Value::as_str)
@@ -733,7 +744,7 @@ fn run_checks(root: &Path, checks: &mut Vec<Value>) -> bool {
                 return Err("File Smart Render thiếu stream video/audio".into());
             }
             Ok(format!(
-                "stream-copy OK · {:.2}s · {}",
+                "direct remux video+audio copy OK · {:.2}s · {}",
                 probe_duration(&info),
                 metrics
                     .get("smartRenderReason")
