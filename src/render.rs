@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use serde_json::{json, Value};
@@ -168,6 +169,271 @@ pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
         }
         i += 1;
     }
+}
+
+// ---------- Trim / cut video ----------
+
+/// Kiểm tra và chuẩn hóa khoảng cắt `[start, end]` theo thời lượng media.
+/// `end <= 0` được hiểu là cắt tới hết media; trả về `(start, end)` đã clamp.
+pub fn trim_range(start: f64, end: f64, media_duration: f64) -> Result<(f64, f64), String> {
+    if !start.is_finite() || !end.is_finite() || !media_duration.is_finite() {
+        return Err("Thời điểm cắt không hợp lệ.".into());
+    }
+    let limit = media_duration.max(0.0);
+    let start = start.clamp(0.0, limit);
+    let end = if end <= 0.0 { limit } else { end.min(limit) };
+    if end - start < 0.05 {
+        return Err("Thời điểm kết thúc phải lớn hơn thời điểm bắt đầu ít nhất 0,05 giây.".into());
+    }
+    Ok((start, end))
+}
+
+fn strip_file_ext(name: &str, ext: &str) -> String {
+    let suffix = format!(".{}", ext);
+    if !ext.is_empty() && name.to_lowercase().ends_with(&suffix) {
+        name[..name.len() - suffix.len()].to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+fn unique_trim_path(dir: &Path, name: &str, ext: &str) -> PathBuf {
+    let ext = ext.trim_start_matches('.').to_lowercase();
+    let ext = if ext.is_empty() { "mp4".to_string() } else { ext };
+    let base = sanitize_base(&strip_file_ext(name.trim(), &ext));
+    let mut i = 1usize;
+    loop {
+        let file = if i == 1 {
+            format!("{}.{}", base, ext)
+        } else {
+            format!("{} ({}).{}", base, i, ext)
+        };
+        let p = dir.join(file);
+        if !p.exists() {
+            return p;
+        }
+        i += 1;
+    }
+}
+
+/// Cắt một đoạn video/audio từ media nguồn của dự án bằng FFmpeg.
+/// Kết quả trả về chuỗi JSON giống job export (`file`, `savedTo`, `duration`...).
+pub fn trim_video(
+    db: &Db,
+    media: &Media,
+    opts: &TrimOptions,
+    job_id: &str,
+) -> Result<String, String> {
+    let settings = resolve_tools(db.get_settings(false)?, &db.root);
+    let ffmpeg = settings.ffmpeg.clone();
+    let ffprobe = settings.ffprobe.clone();
+    if ffmpeg.trim().is_empty() {
+        return Err("Thiếu FFmpeg".into());
+    }
+    if media.duration <= 0.0 {
+        return Err("Media chưa có thời lượng hợp lệ.".into());
+    }
+    let src = db.asset(&media.file)?;
+    let (start, end) = trim_range(opts.start, opts.end, media.duration)?;
+    let duration = end - start;
+    let copy_mode = opts.mode == "copy";
+    let src_ext = src
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .filter(|e| !e.is_empty())
+        .unwrap_or_else(|| "mp4".to_string());
+    // Chế độ sao chép luồng giữ nguyên container gốc để không lỗi codec;
+    // chế độ render lại luôn xuất MP4 (H.264/AAC).
+    let out_ext = if copy_mode {
+        src_ext.clone()
+    } else {
+        "mp4".to_string()
+    };
+    let mp4_family = matches!(out_ext.as_str(), "mp4" | "m4v" | "mov");
+
+    let wanted = settings.export_dir.trim().to_string();
+    let mut out_dir: Option<PathBuf> = None;
+    let mut save_error = String::new();
+    if !wanted.is_empty() {
+        let dir = PathBuf::from(&wanted);
+        match is_writable_dir(&dir) {
+            Ok(()) => out_dir = Some(dir),
+            Err(e) => save_error = e,
+        }
+    }
+    let default_base = {
+        let stem = Path::new(&media.name)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "video".into());
+        format!("{}-cut", stem)
+    };
+    let base_name = if opts.file_name.trim().is_empty() {
+        default_base
+    } else {
+        opts.file_name.trim().to_string()
+    };
+    let dest_final = match &out_dir {
+        Some(dir) => unique_trim_path(dir, &base_name, &out_ext),
+        None => {
+            let name = format!("{}.{}", new_id(), out_ext);
+            db.asset(&name)?
+        }
+    };
+    let part = match &out_dir {
+        Some(_) => dest_final.with_file_name(format!(".qcut-{}.part.{}", job_id, out_ext)),
+        None => dest_final.clone(),
+    };
+    if let Some(parent) = part.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+
+    let mut args: Vec<String> = vec![
+        "-hide_banner".into(),
+        "-y".into(),
+        "-ss".into(),
+        format!("{:.3}", start),
+        "-i".into(),
+        src.to_string_lossy().to_string(),
+        "-t".into(),
+        format!("{:.3}", duration),
+        "-map".into(),
+        "0:v:0?".into(),
+        "-map".into(),
+        "0:a:0?".into(),
+    ];
+    if copy_mode {
+        args.push("-c".into());
+        args.push("copy".into());
+        args.push("-avoid_negative_ts".into());
+        args.push("make_zero".into());
+    } else {
+        args.extend(
+            [
+                "-c:v",
+                "libx264",
+                "-preset",
+                "medium",
+                "-crf",
+                "20",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-threads",
+                "2",
+            ]
+            .iter()
+            .map(|s| s.to_string()),
+        );
+    }
+    if mp4_family {
+        args.push("-movflags".into());
+        args.push("+faststart".into());
+    }
+    args.extend(["-progress", "pipe:1", "-nostats"].iter().map(|s| s.to_string()));
+    args.push(part.to_string_lossy().to_string());
+
+    let mut pending = String::new();
+    let mut last_emit: Option<Instant> = None;
+    let run_result = {
+        let mut on_progress = |chunk: &str| {
+            pending.push_str(chunk);
+            while let Some(pos) = pending.find('\n') {
+                let line = pending[..pos].trim().to_string();
+                pending.drain(..pos + 1);
+                let raw = line
+                    .strip_prefix("out_time_us=")
+                    .or_else(|| line.strip_prefix("out_time_ms="));
+                let Some(raw) = raw else { continue };
+                let Ok(us) = raw.trim().parse::<f64>() else {
+                    continue;
+                };
+                let now = Instant::now();
+                let due = last_emit
+                    .map(|t| now.duration_since(t) >= Duration::from_millis(200))
+                    .unwrap_or(true);
+                if due {
+                    last_emit = Some(now);
+                    let frac = (us / 1_000_000.0 / duration).clamp(0.0, 0.99);
+                    let _ = db.job_update(
+                        job_id,
+                        crate::db::JobPatch {
+                            progress: Some(frac * 100.0),
+                            step: Some(if copy_mode {
+                                "Đang cắt nhanh (sao chép luồng)".into()
+                            } else {
+                                "Đang cắt và render lại".into()
+                            }),
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+        };
+        process::run(
+            db,
+            &ffmpeg,
+            &args,
+            RunOptions {
+                job_id: Some(job_id),
+                on_data: Some(&mut on_progress),
+                ..Default::default()
+            },
+        )
+    };
+    if let Err(e) = run_result {
+        let _ = fs::remove_file(&part);
+        return Err(e);
+    }
+
+    let info = match process::probe(db, &ffprobe, &part) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = fs::remove_file(&part);
+            return Err(format!("Không đọc được video sau khi cắt: {}", e));
+        }
+    };
+    let streams = info
+        .get("streams")
+        .and_then(Value::as_array)
+        .map(|a| a.len())
+        .unwrap_or(0);
+    if streams == 0 {
+        let _ = fs::remove_file(&part);
+        return Err("FFmpeg không tạo được luồng video/audio hợp lệ.".into());
+    }
+    let actual_duration = num(info.get("format").and_then(|f| f.get("duration")));
+    let size = num(info.get("format").and_then(|f| f.get("size")));
+    let mut saved_to = String::new();
+    let file_name_out;
+    if out_dir.is_some() {
+        if let Err(e) = fs::rename(&part, &dest_final) {
+            let _ = fs::remove_file(&part);
+            return Err(format!("Không lưu được file đã cắt: {}", e));
+        }
+        saved_to = dest_final.to_string_lossy().to_string();
+        file_name_out = String::new();
+    } else {
+        file_name_out = dest_final
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+    }
+    Ok(serde_json::to_string(&json!({
+        "file": file_name_out,
+        "savedTo": saved_to,
+        "start": start,
+        "end": end,
+        "duration": actual_duration,
+        "size": size,
+        "mode": if copy_mode { "copy" } else { "encode" },
+        "saveError": save_error,
+    }))
+    .unwrap_or_else(|_| "{}".into()))
 }
 
 pub(crate) fn duck_expr(start: f64, end: f64, fade_in: f64, fade_out: f64) -> String {
@@ -1193,6 +1459,31 @@ mod tests {
         assert_eq!(
             second.file_name().unwrap().to_string_lossy(),
             "Video_ demo (2).mp4"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trim_range_validates_and_clamps() {
+        assert_eq!(trim_range(1.0, 4.0, 10.0).unwrap(), (1.0, 4.0));
+        assert_eq!(trim_range(-1.0, 0.0, 10.0).unwrap(), (0.0, 10.0));
+        assert_eq!(trim_range(8.0, 99.0, 10.0).unwrap(), (8.0, 10.0));
+        assert!(trim_range(5.0, 5.0, 10.0).is_err());
+        assert!(trim_range(9.0, 9.01, 10.0).is_err());
+        assert!(trim_range(0.0, 5.0, 0.0).is_err());
+    }
+
+    #[test]
+    fn trim_output_path_keeps_extension_and_avoids_overwrite() {
+        let dir = std::env::temp_dir().join(format!("qcut-trim-{}", new_id()));
+        fs::create_dir_all(&dir).unwrap();
+        let first = unique_trim_path(&dir, "Đoạn: cắt.mp4", "mp4");
+        assert_eq!(first.file_name().unwrap().to_string_lossy(), "Đoạn_ cắt.mp4");
+        fs::write(&first, b"x").unwrap();
+        let second = unique_trim_path(&dir, "Đoạn: cắt", "mp4");
+        assert_eq!(
+            second.file_name().unwrap().to_string_lossy(),
+            "Đoạn_ cắt (2).mp4"
         );
         let _ = fs::remove_dir_all(&dir);
     }

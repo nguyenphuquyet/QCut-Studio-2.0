@@ -3609,7 +3609,7 @@ checksum = "9d5207175643fe365c695fd1305b42d6092df342c55a9e9468fed7f65b6ad54f"
 
 [[package]]
 name = "qcut-studio"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "aes-gcm",
  "anyhow",

@@ -2466,7 +2466,9 @@ impl super::App {
                                                 .wrap(),
                                             );
                                         }
-                                        if job.kind == "export" && job.status == "completed" {
+                                        if (job.kind == "export" || job.kind == "trim")
+                                            && job.status == "completed"
+                                        {
                                             if let Some(path) = job_result_path(job) {
                                                 ui.add_space(4.0);
                                                 ui.add(

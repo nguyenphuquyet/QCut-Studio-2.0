@@ -2116,6 +2116,331 @@ impl App {
         );
     }
 
+    // ---------- modal: Cắt video ----------
+
+    pub(super) fn tab_trim(&mut self, ui: &mut Ui, p: &mut Project) {
+        let Some(media) = p.media.clone() else {
+            card(ui, "Cắt video", |ui| {
+                note(
+                    ui,
+                    "Chưa có media. Hãy nhập video ở tab Nhận dạng trước khi cắt.",
+                    theme::warn(),
+                    12.5,
+                );
+            });
+            return;
+        };
+        let dur = media.duration.max(0.0);
+        // Giữ khoảng cắt luôn nằm trong thời lượng media.
+        if !self.trim.start.is_finite() {
+            self.trim.start = 0.0;
+        }
+        if !self.trim.end.is_finite() || self.trim.end <= 0.0 || self.trim.end > dur + 0.005 {
+            self.trim.end = dur;
+        }
+        self.trim.start = self.trim.start.clamp(0.0, dur);
+        self.trim.end = self.trim.end.clamp(0.0, dur);
+        if self.trim.mode != "copy" && self.trim.mode != "encode" {
+            self.trim.mode = "encode".into();
+        }
+
+        let mut queued = false;
+        card(ui, "Đoạn cần cắt", |ui| {
+            ui.label(RichText::new(&media.name).strong().size(15.0));
+            note(
+                ui,
+                &format!(
+                    "{} · {}×{} · {:.2} fps",
+                    format_time(dur),
+                    media.width as i64,
+                    media.height as i64,
+                    media.fps
+                ),
+                theme::muted(),
+                12.0,
+            );
+            ui.add_space(4.0);
+            field(ui, "Bắt đầu (giây)", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        DragValue::new(&mut self.trim.start)
+                            .range(0.0..=dur)
+                            .speed(0.1)
+                            .fixed_decimals(2)
+                            .suffix(" s"),
+                    );
+                    ui.label(
+                        RichText::new(format_time(self.trim.start))
+                            .size(12.0)
+                            .color(theme::muted()),
+                    );
+                    if ui.small_button("Lấy đầu phát").clicked() {
+                        self.trim.start = self.playhead.clamp(0.0, dur);
+                    }
+                });
+            });
+            field(ui, "Kết thúc (giây)", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        DragValue::new(&mut self.trim.end)
+                            .range(0.0..=dur)
+                            .speed(0.1)
+                            .fixed_decimals(2)
+                            .suffix(" s"),
+                    );
+                    ui.label(
+                        RichText::new(format_time(self.trim.end))
+                            .size(12.0)
+                            .color(theme::muted()),
+                    );
+                    if ui.small_button("Lấy cuối phát").clicked() {
+                        self.trim.end = self.playhead.clamp(0.0, dur);
+                    }
+                });
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button("Toàn bộ video").clicked() {
+                    self.trim.start = 0.0;
+                    self.trim.end = dur;
+                }
+                if ui.small_button("10 giây quanh đầu phát").clicked() {
+                    let start = (self.playhead - 5.0).clamp(0.0, (dur - 10.0).max(0.0));
+                    self.trim.start = start;
+                    self.trim.end = (start + 10.0).min(dur);
+                }
+                if self.playhead > 0.0 && ui.small_button("Từ đầu phát → hết").clicked() {
+                    self.trim.start = self.playhead.clamp(0.0, dur);
+                    self.trim.end = dur;
+                }
+            });
+            ui.add_space(4.0);
+            // Thanh xem trước vùng cắt trong toàn bộ thời lượng media.
+            let bar_w = ui.available_width().max(100.0);
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 30.0), Sense::hover());
+            let painter = ui.painter();
+            painter.rect_filled(rect, CornerRadius::same(6), theme::panel2());
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(6),
+                Stroke::new(1.0, theme::line()),
+                StrokeKind::Inside,
+            );
+            let t_to_x = |t: f64| -> f32 {
+                let f = if dur > 0.0 { (t / dur).clamp(0.0, 1.0) } else { 0.0 };
+                rect.left() + f as f32 * rect.width()
+            };
+            if dur > 0.0 {
+                let x0 = t_to_x(self.trim.start);
+                let x1 = t_to_x(self.trim.end);
+                if x1 > x0 + 0.5 {
+                    let fill = Rect::from_min_max(
+                        Pos2::new(x0, rect.top() + 1.0),
+                        Pos2::new(x1, rect.bottom() - 1.0),
+                    );
+                    painter.rect_filled(fill, CornerRadius::same(5), theme::accent_soft());
+                    painter.rect_stroke(
+                        fill,
+                        CornerRadius::same(5),
+                        Stroke::new(1.0, theme::accent()),
+                        StrokeKind::Inside,
+                    );
+                }
+                for x in [x0, x1] {
+                    painter.rect_filled(
+                        Rect::from_min_max(
+                            Pos2::new(x - 1.0, rect.top()),
+                            Pos2::new(x + 1.0, rect.bottom()),
+                        ),
+                        0,
+                        theme::accent(),
+                    );
+                }
+                let px = t_to_x(self.playhead);
+                if px >= rect.left() && px <= rect.right() {
+                    painter.rect_filled(
+                        Rect::from_min_max(
+                            Pos2::new(px - 0.75, rect.top()),
+                            Pos2::new(px + 0.75, rect.bottom()),
+                        ),
+                        0,
+                        Color32::from_rgb(248, 113, 121),
+                    );
+                }
+            }
+            let len = (self.trim.end - self.trim.start).max(0.0);
+            let ok = self.trim.end - self.trim.start >= 0.05;
+            note(
+                ui,
+                &format!(
+                    "Đoạn cắt: {} → {} · dài {:.2} giây",
+                    format_time(self.trim.start),
+                    format_time(self.trim.end),
+                    len
+                ),
+                if ok { theme::text() } else { theme::warn() },
+                12.5,
+            );
+            if !ok {
+                note(
+                    ui,
+                    "Thời điểm kết thúc phải lớn hơn thời điểm bắt đầu ít nhất 0,05 giây.",
+                    theme::warn(),
+                    12.0,
+                );
+            }
+        });
+        ui.add_space(10.0);
+
+        card(ui, "Cách cắt & đầu ra", |ui| {
+            ui.radio_value(
+                &mut self.trim.mode,
+                "encode".to_string(),
+                "Chính xác — render lại H.264/AAC (khớp từng khung hình)",
+            );
+            ui.radio_value(
+                &mut self.trim.mode,
+                "copy".to_string(),
+                "Nhanh — sao chép luồng, không render lại (có thể lệch tới keyframe gần nhất)",
+            );
+            note(
+                ui,
+                "Chế độ Nhanh giữ nguyên chất lượng gốc và chạy gần như tức thì; chế độ Chính xác cắt đúng thời điểm nhưng cần render lại.",
+                theme::muted(),
+                12.0,
+            );
+            ui.add_space(4.0);
+            field(ui, "Tên file đầu ra (không bắt buộc)", |ui| {
+                TextEdit::singleline(&mut self.trim.file_name)
+                    .hint_text("Để trống để tự đặt tên")
+                    .desired_width(ui.available_width().max(120.0))
+                    .show_ctx(ui);
+            });
+            let dir_text = if self.settings.export_dir.is_empty() {
+                "(mặc định trong Cài đặt)".to_string()
+            } else {
+                self.settings.export_dir.clone()
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Thư mục lưu").color(theme::muted()));
+                ui.add(
+                    egui::Label::new(RichText::new(&dir_text).size(12.0).color(theme::text()))
+                        .wrap(),
+                );
+            });
+            ui.add_space(6.0);
+            let valid = self.trim.end - self.trim.start >= 0.05;
+            if ui
+                .add_enabled(
+                    valid,
+                    egui::Button::new(RichText::new("Cắt video").color(Color32::WHITE))
+                        .fill(theme::accent())
+                        .corner_radius(6),
+                )
+                .clicked()
+            {
+                queued = true;
+            }
+            note(
+                ui,
+                "Tác vụ cắt video chạy nền; file kết quả hiện trong Lịch sử cắt video bên dưới và trong Hàng đợi tác vụ.",
+                theme::muted(),
+                12.0,
+            );
+        });
+        if queued {
+            let payload = json!({ "trim": self.trim.clone() });
+            self.enqueue_for(p, "trim", payload);
+        }
+        ui.add_space(10.0);
+
+        let trim_jobs: Vec<Job> = self
+            .jobs
+            .iter()
+            .filter(|j| j.kind == "trim")
+            .cloned()
+            .collect();
+        card(
+            ui,
+            &format!("Lịch sử cắt video ({})", trim_jobs.len()),
+            |ui| {
+                if trim_jobs.is_empty() {
+                    ui.label(
+                        RichText::new("Chưa có lần cắt video nào.")
+                            .size(12.0)
+                            .color(theme::muted()),
+                    );
+                }
+                for job in &trim_jobs {
+                    Frame::new()
+                        .fill(theme::panel2())
+                        .stroke(Stroke::new(1.0, theme::line()))
+                        .corner_radius(6)
+                        .inner_margin(8)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(status_label(&job.status))
+                                        .color(status_color(&job.status))
+                                        .size(12.0),
+                                );
+                                ui.label(
+                                    RichText::new(format!("{:.0}%", job.progress))
+                                        .size(12.0)
+                                        .color(theme::muted()),
+                                );
+                                if !job.step.is_empty() {
+                                    ui.label(
+                                        RichText::new(&job.step)
+                                            .size(12.0)
+                                            .color(theme::muted()),
+                                    );
+                                }
+                                if (job.status == "queued" || job.status == "processing")
+                                    && ui.small_button("Hủy").clicked()
+                                {
+                                    if let Err(e) = self.db.cancel_job(&job.id) {
+                                        self.toast_err(e);
+                                    } else {
+                                        self.refresh_jobs_for(&p.id);
+                                    }
+                                }
+                            });
+                            if !job.error.is_empty() {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&job.error)
+                                            .size(12.0)
+                                            .color(theme::err()),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                            if job.status == "completed" {
+                                if let Some(path) = job_result_path(job) {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&path).size(12.0).color(theme::ok()),
+                                        )
+                                        .wrap(),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        if ui.small_button("Sao chép đường dẫn").clicked() {
+                                            ui.ctx().copy_text(path.clone());
+                                        }
+                                        if ui.small_button("Mở thư mục").clicked() {
+                                            Self::reveal_in_explorer(&path);
+                                        }
+                                    });
+                                }
+                            }
+                        });
+                    ui.add_space(4.0);
+                }
+            },
+        );
+    }
+
     // ---------- settings window ----------
 
     pub(super) fn settings_window(&mut self, ctx: &Context) {

@@ -284,6 +284,97 @@ fn run_checks(root: &Path, checks: &mut Vec<Value>) -> bool {
         })(),
     );
 
+    // ---- 4b. Video trim / cut (encode + stream copy) ----
+    let t = Instant::now();
+    ok &= record(
+        checks,
+        "video_trim",
+        t,
+        (|| -> Result<String, String> {
+            if media_file.is_empty() {
+                return Err("Chưa có video test cho cắt video".into());
+            }
+            let media = Media {
+                file: media_file.clone(),
+                name: "selftest-src.mp4".into(),
+                duration: media_duration,
+                width: 640.0,
+                height: 360.0,
+                fps: 25.0,
+                codec: "h264".into(),
+                has_audio: true,
+                thumbnail: String::new(),
+                waveform: Vec::new(),
+            };
+            let mut opts = TrimOptions {
+                start: 0.15,
+                end: (media_duration - 0.15).max(0.3),
+                mode: "encode".into(),
+                file_name: "selftest-cut".into(),
+            };
+            let result = render::trim_video(&db, &media, &opts, "selftest-trim-encode")?;
+            let value: Value = serde_json::from_str(&result).map_err(|e| e.to_string())?;
+            let saved_to = value
+                .get("savedTo")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let file = value
+                .get("file")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let output = if !saved_to.is_empty() {
+                PathBuf::from(&saved_to)
+            } else {
+                db.asset(&file)?
+            };
+            if !output.is_file() {
+                return Err(format!("Không thấy video đã cắt: {}", output.display()));
+            }
+            let info = probe(&db, &settings.ffprobe, &output)?;
+            if stream_count(&info, "video") == 0 {
+                return Err("Video đã cắt thiếu stream video".into());
+            }
+            let cut_dur = probe_duration(&info);
+            let expected = opts.end - opts.start;
+            if (cut_dur - expected).abs() > 0.2 {
+                return Err(format!(
+                    "Thời lượng video đã cắt không đúng: {cut_dur:.2}s (mong đợi {expected:.2}s)"
+                ));
+            }
+            // Chế độ sao chép luồng cũng phải tạo được file.
+            opts.mode = "copy".into();
+            opts.file_name = "selftest-cut-copy".into();
+            opts.start = 0.0;
+            opts.end = media_duration;
+            let result = render::trim_video(&db, &media, &opts, "selftest-trim-copy")?;
+            let value: Value = serde_json::from_str(&result).map_err(|e| e.to_string())?;
+            let saved_to = value
+                .get("savedTo")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let file = value
+                .get("file")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let copy_out = if !saved_to.is_empty() {
+                PathBuf::from(&saved_to)
+            } else {
+                db.asset(&file)?
+            };
+            if !copy_out.is_file() {
+                return Err("Chế độ sao chép luồng không tạo được file".into());
+            }
+            Ok(format!(
+                "Cắt chính xác {:.2}s · sao chép luồng OK",
+                cut_dur
+            ))
+        })(),
+    );
+
     // ---- 5. Piper TTS (real synthesis with bundled voice) ----
     let t = Instant::now();
     ok &= record(

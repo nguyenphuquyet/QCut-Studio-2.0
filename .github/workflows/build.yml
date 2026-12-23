@@ -37,6 +37,9 @@ env:
   # Standalone Python bundled into tools/python/ with faster-whisper.
   PYTHON_STANDALONE_RELEASE: "20261215"
   PYTHON_STANDALONE_VERSION: "3.12.16"
+  # Cờ release: "true" = push lên nhánh main cũng tạo/cập nhật GitHub Release
+  # theo tag v<version> trong Cargo.toml. Đặt "false" để tắt lại.
+  RELEASE_ON_PUSH: "true"
 
 jobs:
   windows:
@@ -691,10 +694,20 @@ jobs:
             echo "- Ứng dụng mở dạng .app, không kèm cửa sổ Terminal; Piper trên macOS dùng piper-tts trong tools/python/ qua wrapper tools/piper/piper (đã test tổng hợp giọng tiếng Việt trong CI)."
           } >> "$GITHUB_STEP_SUMMARY"
 
+  release_flag:
+    name: Release flag
+    runs-on: ubuntu-latest
+    outputs:
+      on_push: ${{ steps.flag.outputs.on_push }}
+    steps:
+      - name: Read RELEASE_ON_PUSH
+        id: flag
+        run: echo "on_push=${RELEASE_ON_PUSH}" >> "$GITHUB_OUTPUT"
+
   release:
     name: GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.release == true
-    needs: [windows, linux, macos]
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release_flag.outputs.on_push == 'true')
+    needs: [release_flag, windows, linux, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -1156,6 +1156,30 @@ fn dubbing_job(db: &Db, job: &Job, p: &Project) -> Result<(), String> {
     Ok(())
 }
 
+// ---------- Trim / cut video ----------
+fn trim_job(db: &Arc<Db>, job: &Job, p: &Project) -> Result<(), String> {
+    let media = p
+        .media
+        .clone()
+        .ok_or_else(|| "Chưa có media để cắt video.".to_string())?;
+    let opts: TrimOptions = match job.payload.get("trim") {
+        Some(v) => serde_json::from_value(v.clone())
+            .map_err(|_| "Tùy chọn cắt video không hợp lệ.".to_string())?,
+        None => TrimOptions::default(),
+    };
+    update(db, &job.id, Some(0.0), "Bắt đầu cắt video");
+    let result = render::trim_video(db, &media, &opts, &job.id)?;
+    cancelled(db, &job.id)?;
+    db.job_update(
+        &job.id,
+        JobPatch {
+            result: Some(result),
+            ..Default::default()
+        },
+    )?;
+    Ok(())
+}
+
 // ---------- Execute ----------
 fn execute(db: &Arc<Db>, job: &Job) -> Result<(), String> {
     let p = db.get_project(&job.project_id)?;
@@ -1164,6 +1188,7 @@ fn execute(db: &Arc<Db>, job: &Job) -> Result<(), String> {
         "recognition" => recognize(db, job, &p),
         "translation" => translation_job(db, job, &p),
         "dubbing" => dubbing_job(db, job, &p),
+        "trim" => trim_job(db, job, &p),
         "export" => {
             let frozen: Project = job
                 .payload

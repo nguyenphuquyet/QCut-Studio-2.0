@@ -1487,6 +1487,31 @@ impl Default for ExportOptions {
     }
 }
 
+/// Tùy chọn cho tính năng "Cắt video": cắt một đoạn [start, end] của media nguồn.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TrimOptions {
+    /// Thời điểm bắt đầu (giây).
+    pub start: f64,
+    /// Thời điểm kết thúc (giây). Giá trị <= 0 nghĩa là lấy tới hết media.
+    pub end: f64,
+    /// "encode" = render lại H.264/AAC (chính xác từng khung hình);
+    /// "copy" = sao chép luồng, không render lại (nhanh, có thể lệch tới keyframe).
+    pub mode: String,
+    /// Tên file đầu ra (không bắt buộc, không cần phần mở rộng).
+    pub file_name: String,
+}
+impl Default for TrimOptions {
+    fn default() -> Self {
+        Self {
+            start: 0.0,
+            end: 0.0,
+            mode: "encode".into(),
+            file_name: String::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Job {

@@ -1064,6 +1064,7 @@ impl App {
         }
 
         self.export_modal(ctx, p);
+        self.trim_modal(ctx, p);
         self.jobs_modal(ctx, p);
         self.feature_menu_shell(ctx, p);
     }
@@ -1077,6 +1078,7 @@ impl App {
             || self.show_presets
             || self.show_jobs
             || self.show_export
+            || self.show_trim
             || self.show_auto_modal
             || self.show_login_modal
             || self.show_plans_modal
@@ -1153,6 +1155,23 @@ impl App {
         });
         if !open {
             self.show_export = false;
+        }
+    }
+
+    fn trim_modal(&mut self, ctx: &Context, p: &mut Project) {
+        // Tạm ẩn khi cửa sổ Cài đặt đang mở để không che nhau.
+        if !self.show_trim || self.show_settings {
+            return;
+        }
+        let max_h = (ctx.content_rect().height() - 140.0).max(240.0);
+        let (open, _) = sh::modal_shell(ctx, "trim_modal", "Cắt video", Ic::Scissors, 600.0, |ui| {
+            ScrollArea::vertical()
+                .id_salt("trim_modal_scroll")
+                .max_height(max_h)
+                .show(ui, |ui| self.tab_trim(ui, p));
+        });
+        if !open {
+            self.show_trim = false;
         }
     }
 
@@ -1262,7 +1281,7 @@ impl App {
 
         // Phải: công cụ và nút Xuất.
         let right = Rect::from_min_max(
-            Pos2::new(rect.right() - win_w - 300.0, rect.top()),
+            Pos2::new(rect.right() - win_w - 345.0, rect.top()),
             Pos2::new(rect.right() - win_w - 8.0, rect.bottom()),
         );
         {
@@ -1270,6 +1289,9 @@ impl App {
             u.spacing_mut().item_spacing.x = 4.0;
             if icons::btn_small_w(&mut u, Some(Ic::Download), "Xuất", Btn::Primary, 84.0) {
                 self.show_export = true;
+            }
+            if icons::btn_small_w(&mut u, Some(Ic::Scissors), "Cắt video", Btn::Secondary, 96.0) {
+                self.show_trim = true;
             }
             sh::v_divider(&mut u);
             if icons::icon_btn(&mut u, Ic::Settings2, 16.0, false, true, "Cài đặt") {

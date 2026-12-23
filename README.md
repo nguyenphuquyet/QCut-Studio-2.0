@@ -1,4 +1,4 @@
-# QCut Studio 1.0.1 (Rust)
+# QCut Studio 1.0.7 (Rust)
 
 Ứng dụng dựng video, phụ đề, dịch, lồng tiếng và xuất bản viết hoàn toàn bằng **Rust + egui/eframe**, hỗ trợ Windows, Linux và macOS (Apple Silicon & Intel x86_64). Quét phụ đề cứng dùng **RapidOCR + ONNX Runtime** native. Nhận dạng giọng nói dùng **Python + faster-whisper (CTranslate2)**: bộ cài đóng gói sẵn `python-build-standalone` và `faster-whisper` trong `tools/python/`, không còn `whisper-rs` / `whisper.cpp` / `ggml` / LLVM.
 
@@ -15,6 +15,7 @@
 - **Kiểm tra cập nhật:** tự động kiểm tra máy chủ cập nhật khi khởi động, hiện hộp thoại căn giữa màn hình với nút Tải xuống / Cập nhật (tải, kiểm tra SHA-256 và mở bộ cài đặt)
 - Quản lý phân đoạn, phụ đề, lồng tiếng (Piper), nhạc nền, overlay
 - Thiết kế layer trên preview, timeline nhiều track
+- **Cắt video:** nút **Cắt video** trên thanh tiêu đề (và trong tab Nhận dạng) mở hộp thoại chọn đoạn cần cắt `[bắt đầu, kết thúc]` với các nút lấy nhanh theo đầu phát, thanh xem trước vùng cắt và 2 chế độ: **Chính xác** (render lại H.264/AAC, khớp từng khung hình) hoặc **Nhanh** (sao chép luồng, không render lại). Tác vụ chạy nền qua FFmpeg, lưu vào thư mục xuất (hoặc đặt tên file tùy ý) và hiển thị trong Lịch sử cắt video / Hàng đợi tác vụ
 - Xuất video hoàn chỉnh bằng FFmpeg
 - Giao diện sáng/tối; trên Windows/Linux dùng cửa sổ tùy biến không viền với nút điều khiển riêng, còn trên macOS dùng thanh tiêu đề trong suốt kiểu macOS bản địa gộp với header ứng dụng (traffic lights native, góc bo tròn, bóng đổ, không có thanh xám thứ hai hay khung vuông bao ngoài), cửa sổ mặc định 1280×800 vừa màn hình MacBook và đóng gói thành `QCut Studio.app` (mở từ Finder/Launchpad, không mở kèm Terminal)
 
@@ -115,11 +116,11 @@ Build thủ công trên Windows (sau khi đã chuẩn bị `dist\QCut-Studio` nh
 choco install wixtoolset -y --no-progress
 
 pwsh -NoProfile -File installer\build_msi.ps1 `
-  -Version 1.0.1 `
+  -Version 1.0.7 `
   -StageDir "dist\QCut-Studio" `
   -IconFile "public\logo.ico" `
   -LicenseFile "LICENSE" `
-  -Output "dist\QCut-Studio-1.0.1-win-x64.msi"
+  -Output "dist\QCut-Studio-1.0.7-win-x64.msi"
 ```
 
 Script tự sinh `AppFiles.wxs` từ cây `dist\QCut-Studio` (mỗi thư mục một component với GUID ổn định theo đường dẫn), tạo file RTF cho trang giấy phép từ `LICENSE`, rồi gọi `candle` + `light` (extension `WixUIExtension`). Bộ cài dùng `WixUI_InstallDir` với `WIXUI_INSTALLDIR=INSTALLDIR` để người dùng có thể đổi thư mục cài đặt.
@@ -147,10 +148,11 @@ Workflow `.github/workflows/build.yml` tự động build đa nền tảng:
 | macOS x86_64 (Intel) | `macos-15-intel` | Cùng 4 định dạng như bản macOS arm64 (`QCut-Studio-<version>-macos-x86_64.dmg/.pkg/-uninstall.pkg/.zip`), dùng `libonnxruntime.dylib`, FFmpeg/FFprobe `darwin-x64`, Python `x86_64-apple-darwin`, `onnxruntime==1.23.2` và `piper-tts==1.9.2` cho macOS x86_64; ONNX Runtime 1.23.2 là bản chính thức cuối cùng còn hỗ trợ macOS x86_64 |
 
 - CI build ngay khi push (không còn job test chặn build). Có thể chạy `cargo test --locked` thủ công khi phát triển.
-- **Self-test chức năng trên gói thật:** sau khi stage `tools/` (FFmpeg, Piper + `piper-tts`, Python + faster-whisper, ONNX Runtime + RapidOCR, model giọng), CI chạy `qcut-studio --self-test` trên chính gói staged của từng nền tảng (macOS chạy trên `QCut Studio.app` đã ký, trước khi tạo DMG/PKG/ZIP). Self-test không mở cửa sổ, kiểm tra: database/project (lưu, nhân bản, xóa, version, settings + mã hóa API key), xuất SRT (gốc/dịch fallback/song ngữ), FFmpeg encode + FFprobe, Piper TTS tổng hợp giọng tiếng Việt thật, Python + faster-whisper + protocol worker Whisper, ONNX Runtime + model RapidOCR + chạy OCR thật, raster SVG font, và **render xuất MP4 đầy đủ** (burn-in phụ đề + audio). Chỉ khi tất cả check pass thì artifact mới được tạo/upload.
+- **Self-test chức năng trên gói thật:** sau khi stage `tools/` (FFmpeg, Piper + `piper-tts`, Python + faster-whisper, ONNX Runtime + RapidOCR, model giọng), CI chạy `qcut-studio --self-test` trên chính gói staged của từng nền tảng (macOS chạy trên `QCut Studio.app` đã ký, trước khi tạo DMG/PKG/ZIP). Self-test không mở cửa sổ, kiểm tra: database/project (lưu, nhân bản, xóa, version, settings + mã hóa API key), xuất SRT (gốc/dịch fallback/song ngữ), FFmpeg encode + FFprobe, cắt video (trim encode chính xác + sao chép luồng), Piper TTS tổng hợp giọng tiếng Việt thật, Python + faster-whisper + protocol worker Whisper, ONNX Runtime + model RapidOCR + chạy OCR thật, raster SVG font, và **render xuất MP4 đầy đủ** (burn-in phụ đề + audio). Chỉ khi tất cả check pass thì artifact mới được tạo/upload.
 - Có thể chạy lại self-test thủ công trên bản đã cài: `qcut-studio --self-test report.json` (Windows: `Start-Process .\qcut-studio.exe -ArgumentList '--self-test','report.json' -Wait -PassThru`; macOS: `"/Applications/QCut Studio.app/Contents/MacOS/qcut-studio" --self-test report.json`).
 - Mọi lần push/PR hoặc chạy tay đều upload artifact build.
-- Khi push tag dạng `v*`, job `release` tạo GitHub Release và đính kèm toàn bộ gói của các nền tảng.
+- Khi push tag dạng `v*`, chạy tay với `release=true`, hoặc push lên `main` khi cờ `RELEASE_ON_PUSH` trong `env` của workflow là `"true"` (hiện đang bật), job `release` tạo/cập nhật GitHub Release theo tag `v<version>` trong `Cargo.toml` và đính kèm toàn bộ gói của các nền tảng.
+- Phiên bản hiện tại: **1.0.7** (bật cờ release cho bản push này).
 - Không còn bước cài LLVM/CMake/clang-cl hay đóng gói `whisper.dll`/`ggml*.dll`/model VAD Silero. Model Whisper (faster-whisper) được tải trong ứng dụng vào `<data_dir>/models/faster-whisper/`.
 - Piper trên Linux/macOS được cài bằng `pip install piper-tts==1.9.2` vào `tools/python/` (wheel chính thức cho Linux x64 / macOS arm64 / macOS x86_64) và gọi qua wrapper `tools/piper/piper`; CI kiểm tra tổng hợp giọng tiếng Việt thật bằng chính wrapper này trên cả Linux và macOS. Bản Windows vẫn dùng `tools/piper/piper.exe` trong repo.
 
