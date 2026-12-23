@@ -851,6 +851,11 @@ fn run_checks(root: &Path, checks: &mut Vec<Value>) -> bool {
             options.components.text = false;
             options.components.image = false;
             options.components.overlay = false;
+            let caps = crate::export::hardware::detect_cached(&settings.ffmpeg);
+            let h264_hw = crate::export::hardware::available_hardware_encoders(&caps, "h264")
+                .into_iter()
+                .next()
+                .cloned();
             let result = crate::export::ExportEngine::run(
                 &db,
                 &saved,
@@ -873,13 +878,25 @@ fn run_checks(root: &Path, checks: &mut Vec<Value>) -> bool {
                 .get("fallbackReason")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if enc != "libx264" || is_hw || reason.is_empty() {
+            // Encoder ưu tiên không tồn tại → phải fallback sang encoder phần cứng
+            // khả dụng kế tiếp (nếu có, vd VideoToolbox trên macOS arm64) hoặc CPU libx264.
+            let valid = match &h264_hw {
+                Some(hw) => (is_hw && enc == hw.name) || (!is_hw && enc == "libx264"),
+                None => !is_hw && enc == "libx264",
+            };
+            if !valid || reason.is_empty() {
                 return Err(format!(
-                    "Fallback không đúng: encoder={} hardware={} reason={:?}",
-                    enc, is_hw, reason
+                    "Fallback không đúng: encoder={} hardware={} reason={:?} hw_kha_dung={:?}",
+                    enc,
+                    is_hw,
+                    reason,
+                    h264_hw.as_ref().map(|h| h.name.as_str())
                 ));
             }
-            Ok(format!("CPU fallback OK · lý do: {}", reason))
+            Ok(format!(
+                "Fallback OK (encoder={} hardware={}) · lý do: {}",
+                enc, is_hw, reason
+            ))
         })(),
     );
 
