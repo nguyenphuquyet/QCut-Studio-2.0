@@ -49,21 +49,38 @@ Chế độ smoke (dùng trong self-test CI `export_benchmark_smoke`): chỉ ch�
 
 ## 4. Kết quả đo thực tế
 
-### 4.1 CI / máy phát triển hiện tại
+### 4.1 Đã đo thật trên GitHub Actions (`ubuntu-latest`, CPU phần mềm)
 
-Chưa thu thập số benchmark đầy đủ (CI chỉ chạy smoke để tiết kiệm thời gian runner; môi trường phát triển không có Rust/FFmpeg cục bộ). **Không điền số ước đoán.**
+- Workflow run: **Export Benchmark #51356693353** (commit `ead9c82`, 2026-12-23), `workflow_dispatch`: `width=1280`, `height=720`, `fps=30`, `seconds=1.5`.
+- Máy: GitHub-hosted `ubuntu-latest` (CPU ảo hoá, software-only — không có GPU/encoder phần cứng), FFmpeg cài từ apt; auto thread plan báo `encoderThreads=4`, `filterThreads=2` (4 luồng logic).
+- Media nguồn: `testsrc2` 1280×720 @30fps + `sine` 1.5s (45 frame). Đây là **một lần chạy mẫu ngắn** trên runner chia sẻ, không đại diện cho mọi máy; không so với binary phiên bản cũ.
 
-### 4.2 Mẫu bảng cần điền khi chạy trên máy thật
+| Scenario | Status | Wall (ms) | FFmpeg elapsed (ms) | Avg FPS | Encoder | Audio mode | Output (bytes) |
+| --- | --- | ---: | ---: | ---: | --- | --- | ---: |
+| `smart_render_copy` | ok | 121 | 80 | 559.99 | `copy` | `copy` (directRemux=true) | 1,046,807 |
+| `h264_software_auto` | ok | 947 | 811 | 55.47 | `libx264` | `encode` (AAC) | 516,440 |
+| `h264_threads2_limited` | ok | 1072 | 1032 | 43.62 | `libx264` | `encode` (AAC) | 516,439 |
+| `h264_veryfast` | ok | 611 | 566 | 79.47 | `libx264` | `encode` (AAC) | 459,610 |
+| `h265_software_auto` | ok | 1237 | 1197 | 37.58 | `libx265` | `encode` (AAC) | 455,416 |
+| `smart_copy_with_audio_mix` | ok | 129 | 128 | 350.50 | `copy` | `encode` (mix audio gốc + nhạc) | 1,059,711 |
+| `h264_hardware_optional` | skipped | — | — | — | — | — | — | Lý do: "Không có encoder phần cứng H.264 khả dụng trên máy này (probe thất bại hoặc FFmpeg không hỗ trợ)"; FFmpeg báo 7 hwaccel, probe 8 encoder phần cứng, 0 khả dụng |
+
+Nhận xét có kiểm chứng trong lần chạy này (quy mô nhỏ, không phóng đại):
+- **Direct remux** (`smart_render_copy`): 121ms wall cho 1.5s video, không re-encode cả video lẫn audio AAC (`videoMode=copy`, `audioMode=copy`, `directRemux=true`).
+- Video stream-copy + trộn audio (`smart_copy_with_audio_mix`) nhanh hơn render đầy đủ ~7× ở clip ngắn này (129ms vs 947ms) vì chỉ encode lại audio.
+- `h264_software_auto` nhanh hơn cấu hình giới hạn 2 luồng `h264_threads2_limited` ~12% wall (947ms vs 1072ms; FFmpeg elapsed 811ms vs 1032ms ≈ 21%) trên 45 frame. Cần chạy lại với clip dài hơn/máy đích trước khi kết luận tổng quát.
+
+### 4.2 Mẫu bảng cần điền khi chạy trên máy thật (GPU/CPU khác)
 
 | Scenario | Platform/CPU/GPU | Thời gian (ms) | Avg FPS | Encoder | Decoder | Ghi chú |
 | --- | --- | --- | --- | --- | --- | --- |
-| smart_render_copy | (chưa chạy) | | | copy | copy | |
-| h264_software_auto | (chưa chạy) | | | libx264 | software/hw | |
-| h264_threads2_limited | (chưa chạy) | | | libx264 | software/hw | |
-| h264_veryfast | (chưa chạy) | | | libx264 | | |
-| h265_software_auto | (chưa chạy) | | | libx265 | | |
-| smart_copy_with_audio_mix | (chưa chạy) | | | copy | copy | |
-| h264_hardware_optional | (chưa chạy) | | | tùy máy | | |
+| smart_render_copy | (chưa chạy ngoài CI) | | | copy | copy | |
+| h264_software_auto | (chưa chạy ngoài CI) | | | libx264 | software/hw | |
+| h264_threads2_limited | (chưa chạy ngoài CI) | | | libx264 | software/hw | |
+| h264_veryfast | (chưa chạy ngoài CI) | | | libx264 | | |
+| h265_software_auto | (chưa chạy ngoài CI) | | | libx265 | | |
+| smart_copy_with_audio_mix | (chưa chạy ngoài CI) | | | copy | copy | |
+| h264_hardware_optional | (chưa chạy ngoài CI — bỏ qua test vật lý theo yêu cầu) | | | tùy máy | | |
 
 ## 5. Giới hạn
 
