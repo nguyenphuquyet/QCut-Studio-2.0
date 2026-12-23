@@ -706,7 +706,14 @@ jobs:
 
   release:
     name: GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.release == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release_flag.outputs.on_push == 'true')
+    # Chỉ cần Windows + Linux build/self-test thành công; macOS arm64 có thể bị
+    # huỷ do hết runner giờ cao điểm ("not acquired by Runner") và không chặn release.
+    # Artifact của các nền tảng build thành công (gồm macOS x86_64 nếu xong) vẫn được đính kèm.
+    if: >-
+      always() && !cancelled() &&
+      needs.windows.result == 'success' &&
+      needs.linux.result == 'success' &&
+      (startsWith(github.ref, 'refs/tags/v') || inputs.release == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release_flag.outputs.on_push == 'true'))
     needs: [release_flag, windows, linux, macos]
     runs-on: ubuntu-latest
     permissions:
