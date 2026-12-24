@@ -43,6 +43,7 @@ Chế độ smoke (dùng trong self-test CI `export_benchmark_smoke`): chỉ ch�
 ## 3. Trường dữ liệu trong report JSON
 
 - `ok`, `platform`, `version`, `generatedAt`
+- `gpuCompositor`: kết quả probe + parity test wgpu (`available`, `info.adapter/backend/deviceType/hardware`, `message`, `elapsedMs`; `skipped=true` kèm `reason` nếu máy không có adapter)
 - `config`: width/height/fps/seconds/sourceDuration
 - `hardware`: `note` (kết quả probe), `hwaccels`, `availableHardwareEncoders`, `softwareEncoders`
 - `scenarios[]`: `name`, `description`, `status` (`ok`/`error`/`skipped`), `wallMs`, `outputBytes`, `config` (ExportOptions rút gọn), `metrics` (từ kết quả export: `elapsedMs`, `frames`, `avgFps`, `lastFps`, `encoder`, `encoderHardware`, `encoderRequested`, `decoder`, `smartRender`, `smartRenderReason`, `videoMode`, `audioMode`, `directRemux`, `filterThreads`, `encoderThreads`, `fallbackReason`, `hardwareAcceleration`, `resources` — mẫu CPU%/RAM/RSS thật trên Linux, RSS trên macOS, GPU/VRAM khi có `nvidia-smi`), `error`/`reason` nếu có. Bảng 4.1 ở trên được đo trước khi bổ sung `resources` nên không có cột tài nguyên.

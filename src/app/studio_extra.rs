@@ -1974,7 +1974,7 @@ impl App {
             );
             note(
                 ui,
-                "Tài nguyên: đo thật khi khả dụng (Linux: CPU%/RAM/RSS từ /proc; macOS: RSS tiến trình; GPU/VRAM khi có nvidia-smi; Windows chưa hỗ trợ). Không hiển thị số ước đoán.",
+                "Tài nguyên: đo thật khi khả dụng (Linux /proc; Windows Win32 API; macOS RSS qua ps; GPU/VRAM khi có nvidia-smi). Không hiển thị số ước đoán.",
                 theme::muted(),
                 12.0,
             );

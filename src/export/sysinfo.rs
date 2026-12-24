@@ -47,7 +47,100 @@ fn read_cpu_times() -> Option<(u64, u64)> {
     Some((total, idle))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
+mod win {
+    use std::mem::size_of;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub struct FileTime {
+        pub low: u32,
+        pub high: u32,
+    }
+    impl FileTime {
+        pub fn to_u64(self) -> u64 {
+            ((self.high as u64) << 32) | self.low as u64
+        }
+    }
+
+    #[repr(C)]
+    pub struct MemoryStatusEx {
+        pub length: u32,
+        pub memory_load: u32,
+        pub total_phys: u64,
+        pub avail_phys: u64,
+        pub total_page_file: u64,
+        pub avail_page_file: u64,
+        pub total_virtual: u64,
+        pub avail_virtual: u64,
+        pub avail_extended_virtual: u64,
+    }
+    impl Default for MemoryStatusEx {
+        fn default() -> Self {
+            Self {
+                length: size_of::<Self>() as u32,
+                memory_load: 0,
+                total_phys: 0,
+                avail_phys: 0,
+                total_page_file: 0,
+                avail_page_file: 0,
+                total_virtual: 0,
+                avail_virtual: 0,
+                avail_extended_virtual: 0,
+            }
+        }
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub struct ProcessMemoryCounters {
+        pub cb: u32,
+        pub page_fault_count: u32,
+        pub peak_working_set_size: usize,
+        pub working_set_size: usize,
+        pub quota_peak_paged_pool_usage: usize,
+        pub quota_paged_pool_usage: usize,
+        pub quota_peak_non_paged_pool_usage: usize,
+        pub quota_non_paged_pool_usage: usize,
+        pub pagefile_usage: usize,
+        pub peak_pagefile_usage: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        pub fn GetSystemTimes(
+            idle: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+        pub fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
+        pub fn GetCurrentProcess() -> *mut core::ffi::c_void;
+        pub fn K32GetProcessMemoryInfo(
+            process: *mut core::ffi::c_void,
+            counters: *mut ProcessMemoryCounters,
+            cb: u32,
+        ) -> i32;
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_cpu_times() -> Option<(u64, u64)> {
+    let mut idle = win::FileTime::default();
+    let mut kernel = win::FileTime::default();
+    let mut user = win::FileTime::default();
+    let ok = unsafe { win::GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+    if ok == 0 {
+        return None;
+    }
+    let idle = idle.to_u64();
+    let kernel = kernel.to_u64();
+    let user = user.to_u64();
+    // Kernel time bao gồm cả idle time.
+    let total = kernel.saturating_add(user);
+    Some((total, idle))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 fn read_cpu_times() -> Option<(u64, u64)> {
     None
 }
@@ -79,7 +172,19 @@ fn read_system_ram() -> Option<(f64, f64)> {
     Some((used_kb / 1024.0, total_kb / 1024.0))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
+fn read_system_ram() -> Option<(f64, f64)> {
+    let mut status = win::MemoryStatusEx::default();
+    let ok = unsafe { win::GlobalMemoryStatusEx(&mut status) };
+    if ok == 0 || status.total_phys == 0 {
+        return None;
+    }
+    let used = status.total_phys.saturating_sub(status.avail_phys) as f64 / 1024.0 / 1024.0;
+    let total = status.total_phys as f64 / 1024.0 / 1024.0;
+    Some((used, total))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 fn read_system_ram() -> Option<(f64, f64)> {
     None
 }
@@ -116,28 +221,61 @@ fn read_process_rss_mb() -> Option<f64> {
     Some(kb / 1024.0)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(target_os = "windows")]
+fn read_process_rss_mb() -> Option<f64> {
+    let mut counters = win::ProcessMemoryCounters::default();
+    counters.cb = std::mem::size_of::<win::ProcessMemoryCounters>() as u32;
+    let ok = unsafe {
+        win::K32GetProcessMemoryInfo(
+            win::GetCurrentProcess(),
+            &mut counters,
+            counters.cb,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    Some(counters.working_set_size as f64 / 1024.0 / 1024.0)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 fn read_process_rss_mb() -> Option<f64> {
     None
 }
 
 fn read_nvidia_gpu() -> Option<(f64, f64)> {
-    let out = crate::process::hidden_command("nvidia-smi")
-        .args([
-            "--query-gpu=utilization.gpu,memory.used",
-            "--format=csv,noheader,nounits",
-        ])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
+    let mut candidates: Vec<&str> = vec!["nvidia-smi"];
+    if cfg!(target_os = "windows") {
+        candidates.insert(0, r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe");
+        candidates.insert(1, r"C:\Windows\System32\nvidia-smi.exe");
     }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let line = text.lines().find(|l| !l.trim().is_empty())?;
-    let mut parts = line.split(',');
-    let util = parts.next()?.trim().parse::<f64>().ok()?;
-    let mem = parts.next()?.trim().parse::<f64>().ok()?;
-    Some((util, mem))
+    for cmd in candidates {
+        let Ok(out) = crate::process::hidden_command(cmd)
+            .args([
+                "--query-gpu=utilization.gpu,memory.used",
+                "--format=csv,noheader,nounits",
+            ])
+            .output()
+        else {
+            continue;
+        };
+        if !out.status.success() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let Some(line) = text.lines().find(|l| !l.trim().is_empty()) else {
+            continue;
+        };
+        let mut parts = line.split(',');
+        let Some(util) = parts.next().and_then(|v| v.trim().parse::<f64>().ok()) else {
+            continue;
+        };
+        let Some(mem) = parts.next().and_then(|v| v.trim().parse::<f64>().ok()) else {
+            continue;
+        };
+        return Some((util, mem));
+    }
+    None
 }
 
 fn round1(v: f64) -> f64 {
@@ -204,7 +342,7 @@ impl ResourceMonitor {
                             samples.vram_used_mb.push(m);
                         }
                     }
-                    match rx.recv_timeout(Duration::from_millis(250)) {
+                    match rx.recv_timeout(Duration::from_millis(150)) {
                         Ok(_) | Err(RecvTimeoutError::Disconnected) => break,
                         Err(RecvTimeoutError::Timeout) => continue,
                     }

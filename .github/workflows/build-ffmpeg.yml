@@ -1,0 +1,126 @@
+name: Build FFmpeg Legacy GPU (NVENC SDK 11.1)
+
+# Build FFmpeg 6.1.1 static cho Windows x64 với nv-codec-headers nhánh sdk/11.1
+# để hỗ trợ NVENC trên driver cũ (R470+, Quadro K600 / Kepler / Maxwell / Pascal).
+# Kết quả được cache theo hash của .github/ffmpeg-legacy-version.txt
+# (phiên bản FFmpeg + nhánh nv-codec-headers + revision recipe) và upload làm
+# artifact `ffmpeg-legacy-win64` cho job Windows trong build.yml.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FFMPEG_VERSION: "6.1.1"
+  NVCODEC_REF: "sdk/11.1"
+
+jobs:
+  build_ffmpeg_legacy:
+    name: FFmpeg 6.1.1 static + nv-codec-headers sdk/11.1 (win64)
+    runs-on: windows-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Restore cached legacy FFmpeg binaries
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ffmpeg-legacy-out
+          key: ffmpeg-legacy-win64-${{ hashFiles('.github/ffmpeg-legacy-version.txt') }}
+
+      - name: Setup MSYS2 (MINGW64)
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            git
+            make
+            diffutils
+            tar
+            xz
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-nasm
+            mingw-w64-x86_64-libx264
+            mingw-w64-x86_64-x265
+            mingw-w64-x86_64-aom
+
+      - name: Build FFmpeg static with NVENC SDK 11.1 headers
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          OUT_DIR="$PWD/ffmpeg-legacy-out"
+          mkdir -p "$OUT_DIR"
+          rm -rf /tmp/ffbuild
+          mkdir -p /tmp/ffbuild
+          cd /tmp/ffbuild
+
+          # nv-codec-headers nhánh sdk/11.1 (NVENC API 11.1 cho driver cũ R470+).
+          git clone --depth 1 --branch "$NVCODEC_REF" https://github.com/FFmpeg/nv-codec-headers.git nv-codec-headers
+          make -C nv-codec-headers install PREFIX=/mingw64
+          export PKG_CONFIG_PATH="/mingw64/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          echo "ffnvcodec version: $(pkg-config --modversion ffnvcodec)"
+
+          curl -L --fail --retry 5 --retry-all-errors -o "ffmpeg-$FFMPEG_VERSION.tar.gz" \
+            "https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n$FFMPEG_VERSION.tar.gz"
+          tar -xzf "ffmpeg-$FFMPEG_VERSION.tar.gz"
+          cd "FFmpeg-n$FFMPEG_VERSION"
+
+          # Static build: NVENC/NVDEC/CUVID tự bật khi tìm thấy ffnvcodec;
+          # kèm libx264/libx265/libaom-av1 cho encode phần mềm.
+          ./configure \
+            --prefix=/tmp/ffbuild/install \
+            --pkg-config-flags="--static" \
+            --extra-cflags="-I/mingw64/include" \
+            --extra-ldflags="-L/mingw64/lib -static" \
+            --enable-gpl \
+            --enable-static \
+            --disable-shared \
+            --disable-debug \
+            --disable-doc \
+            --disable-ffplay \
+            --enable-libx264 \
+            --enable-libx265 \
+            --enable-libaom
+          make -j"$(nproc)"
+          strip ffmpeg.exe ffprobe.exe || true
+          cp ffmpeg.exe ffprobe.exe "$OUT_DIR/"
+          cp COPYING.GPLv2 COPYING.GPLv3 "$OUT_DIR/" 2>/dev/null || true
+
+      - name: Verify legacy FFmpeg binaries
+        shell: pwsh
+        run: |
+          $ff = "ffmpeg-legacy-out\ffmpeg.exe"
+          $fp = "ffmpeg-legacy-out\ffprobe.exe"
+          if (-not (Test-Path $ff) -or -not (Test-Path $fp)) {
+            throw "Thiếu ffmpeg.exe/ffprobe.exe legacy (cache hoặc build lỗi)"
+          }
+          & $ff -hide_banner -version | Select-Object -First 1
+          & $fp -hide_banner -version | Select-Object -First 1
+          $enc = (& $ff -hide_banner -encoders 2>$null | Out-String)
+          foreach ($need in @("h264_nvenc", "hevc_nvenc", "libx264", "libx265", "libaom-av1")) {
+            if ($enc -notmatch [regex]::Escape($need)) {
+              throw "FFmpeg legacy thiếu encoder $need"
+            }
+          }
+          $hw = (& $ff -hide_banner -hwaccels 2>$null | Out-String)
+          if ($hw -notmatch "cuda" -or $hw -notmatch "d3d11va") {
+            throw "FFmpeg legacy thiếu hwaccel cuda/d3d11va"
+          }
+          Write-Host "Legacy FFmpeg OK: h264_nvenc/hevc_nvenc (NVENC SDK 11.1) + libx264/libx265/libaom-av1"
+
+      - name: Upload legacy FFmpeg binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-legacy-win64
+          path: ffmpeg-legacy-out/*
+          if-no-files-found: error
+          retention-days: 14

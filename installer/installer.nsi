@@ -19,7 +19,7 @@
   !define LICENSE_FILE "LICENSE"
 !endif
 !ifndef OUT_FILE
-  !define OUT_FILE "dist\QCut-Studio-win-x64-setup.exe"
+  !define OUT_FILE "dist\QCut-Studio-win64-setup.exe"
 !endif
 
 Name "QCut Studio ${VERSION}"

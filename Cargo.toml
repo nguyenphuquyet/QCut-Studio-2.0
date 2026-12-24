@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "qcut-studio"
 version = "1.0.7"
 edition = "2021"
@@ -35,6 +35,8 @@ ureq = { version = "2.12", features = ["json"] }
 rodio = { version = "0.20", features = ["symphonia-all"] }
 dirs = "6"
 anyhow = "1"
+wgpu = "0.19"
+pollster = "0.3"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

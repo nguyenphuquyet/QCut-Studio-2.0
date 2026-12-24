@@ -417,6 +417,20 @@ pub fn run_with(cfg: BenchConfig, smoke: bool, root: PathBuf) -> Result<Value, S
             ));
         }
 
+        // Hardware decode (ưu tiên phần cứng nếu probe thành công; encoder phần cứng nếu có).
+        let mut o_hwdec = o_sub.clone();
+        o_hwdec.hardware = true;
+        o_hwdec.hardware_encoder = "auto".into();
+        scenarios.push(run_scenario(
+            &db,
+            "h264_hw_decode_optional",
+            "Bật ưu tiên phần cứng: probe -hwaccel trên media nguồn; dùng encoder phần cứng đã probe nếu có, nếu không tự fallback CPU",
+            &p_sub,
+            &o_hwdec,
+            "bench-h264-hwdec",
+            Some(false),
+        ));
+
         // Hardware encode chỉ chạy khi probe thật tìm thấy encoder khả dụng.
         let hw = crate::export::hardware::available_hardware_encoders(&caps, "h264")
             .into_iter()
@@ -454,8 +468,14 @@ pub fn run_with(cfg: BenchConfig, smoke: bool, root: PathBuf) -> Result<Value, S
         .filter(|e| e.available)
         .map(|e| json!({"name": e.name, "codec": e.codec, "vendor": e.vendor}))
         .collect();
+    let gpu_compositor = crate::export::gpu_compositor::smoke_json();
+    let gpu_ok = gpu_compositor
+        .get("ok")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     Ok(json!({
-        "ok": !failed,
+        "ok": !failed && gpu_ok,
+        "gpuCompositor": gpu_compositor,
         "platform": crate::update::current_platform(),
         "version": crate::update::APP_VERSION,
         "generatedAt": now_iso(),

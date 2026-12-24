@@ -698,7 +698,7 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
         }
     }
     let hw_decoder = if o.hardware && !copy_video && media.width > 1.0 {
-        crate::export::hardware::probe_decode(&caps, &src_path)
+        crate::export::hardware::probe_decode_for_encoder(&caps, &src_path, &encoder_name)
     } else {
         None
     };

@@ -1024,6 +1024,15 @@ fn run_checks(root: &Path, checks: &mut Vec<Value>) -> bool {
         })(),
     );
 
+    // ---- 8g. GPU compositor (wgpu + WGSL) parity vs CPU if adapter exists ----
+    let t = Instant::now();
+    ok &= record(
+        checks,
+        "gpu_compositor_parity",
+        t,
+        (|| -> Result<String, String> { crate::export::gpu_compositor::selftest_smoke() })(),
+    );
+
     // ---- 9. SVG overlay/subtitle rasterization ----
     let t = Instant::now();
     ok &= record(

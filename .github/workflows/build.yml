@@ -42,14 +42,25 @@ env:
   RELEASE_ON_PUSH: "true"
 
 jobs:
+  ffmpeg_legacy:
+    name: FFmpeg 6.1.1 Legacy GPU (NVENC SDK 11.1)
+    uses: ./.github/workflows/build-ffmpeg.yml
+
   windows:
-    name: Windows x64 (MSI + NSIS + portable)
+    name: "Windows x64 (Standard + Legacy GPU: MSI/NSIS/portable)"
     runs-on: windows-latest
     timeout-minutes: 90
+    needs: [ffmpeg_legacy]
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Download legacy FFmpeg (NVENC SDK 11.1)
+        uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-legacy-win64
+          path: .tmp\ffmpeg-legacy
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -87,7 +98,7 @@ jobs:
         shell: pwsh
         run: |
           $version = "${{ steps.version.outputs.value }}"
-          $name = "QCut-Studio-$version-win-x64"
+          $name = "QCut-Studio-$version-win64"
           $folder = "dist\QCut-Studio"
           if (Test-Path $folder) { Remove-Item $folder -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $folder | Out-Null
@@ -253,7 +264,38 @@ jobs:
           if (-not (Test-Path $zip)) { throw "Không tạo được $zip" }
           "zip=dist/$name-portable.zip" >> $env:GITHUB_OUTPUT
 
-      - name: Functional self-test (bundled tools)
+          # Legacy GPU variant: cùng binary Rust + assets/tools, chỉ thay tools\ffmpeg
+          # bằng FFmpeg 6.1.1 static biên dịch với nv-codec-headers sdk/11.1.
+          $legacyName = "QCut-Studio-$version-win64-legacy-gpu"
+          $legacyFolder = "dist\QCut-Studio-Legacy"
+          if (Test-Path $legacyFolder) { Remove-Item $legacyFolder -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $legacyFolder | Out-Null
+          Copy-Item "$folder\*" $legacyFolder -Recurse -Force
+          $legacyFf = ".tmp\ffmpeg-legacy\ffmpeg.exe"
+          $legacyFp = ".tmp\ffmpeg-legacy\ffprobe.exe"
+          if (-not (Test-Path $legacyFf) -or -not (Test-Path $legacyFp)) {
+            throw "Thiếu FFmpeg Legacy GPU trong artifact ffmpeg-legacy-win64 (.tmp\ffmpeg-legacy)"
+          }
+          Copy-Item $legacyFf "$legacyFolder\tools\ffmpeg\ffmpeg.exe" -Force
+          Copy-Item $legacyFp "$legacyFolder\tools\ffmpeg\ffprobe.exe" -Force
+          foreach ($doc in @("COPYING.GPLv2", "COPYING.GPLv3")) {
+            $src = Join-Path ".tmp\ffmpeg-legacy" $doc
+            if (Test-Path $src) { Copy-Item $src "$legacyFolder\tools\ffmpeg\$doc" -Force }
+          }
+          "edition=Legacy GPU (NVENC SDK 11.1)" | Set-Content "$legacyFolder\tools\ffmpeg\FFMPEG_EDITION.txt" -Encoding ASCII
+          "edition=Standard (NVENC SDK 12.1+)" | Set-Content "$folder\tools\ffmpeg\FFMPEG_EDITION.txt" -Encoding ASCII
+          $legacyZip = "dist\$legacyName-portable.zip"
+          if (Test-Path $legacyZip) { Remove-Item $legacyZip -Force }
+          Push-Location "dist"
+          try {
+            7z a -tzip -mx=5 "..\$legacyZip" "QCut-Studio-Legacy" | Out-Null
+          } finally {
+            Pop-Location
+          }
+          if (-not (Test-Path $legacyZip)) { throw "Không tạo được $legacyZip" }
+          "legacyZip=dist/$legacyName-portable.zip" >> $env:GITHUB_OUTPUT
+
+      - name: Functional self-test (bundled tools, Standard FFmpeg)
         shell: pwsh
         run: |
           $exe = "dist\QCut-Studio\qcut-studio.exe"
@@ -265,7 +307,23 @@ jobs:
           $proc = Start-Process -FilePath $exe -ArgumentList "--self-test", $report -Wait -PassThru
           if (Test-Path $report) { Get-Content $report -Raw | Write-Host }
           if ($proc.ExitCode -ne 0) { throw "Self-test trên Windows thất bại (mã $($proc.ExitCode))" }
-          Write-Host "Self-test Windows: PASS"
+          Write-Host "Self-test Windows (Standard FFmpeg): PASS"
+
+      - name: Functional self-test (Legacy GPU FFmpeg)
+        shell: pwsh
+        run: |
+          $exe = "dist\QCut-Studio-Legacy\qcut-studio.exe"
+          if (-not (Test-Path $exe)) { throw "Không thấy $exe" }
+          $ff = "dist\QCut-Studio-Legacy\tools\ffmpeg\ffmpeg.exe"
+          $enc = (& $ff -hide_banner -encoders 2>$null | Out-String)
+          if ($enc -notmatch "h264_nvenc") { throw "Legacy FFmpeg thiếu h264_nvenc" }
+          $report = ".tmp\selftest-win-legacy.json"
+          $env:STUDIO_DATA_DIR = (Join-Path (Get-Location) ".tmp\selftest-data-legacy")
+          $env:PYTHONDONTWRITEBYTECODE = "1"
+          $proc = Start-Process -FilePath $exe -ArgumentList "--self-test", $report -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report -Raw | Write-Host }
+          if ($proc.ExitCode -ne 0) { throw "Self-test Legacy GPU trên Windows thất bại (mã $($proc.ExitCode))" }
+          Write-Host "Self-test Windows (Legacy GPU FFmpeg): PASS"
 
       - name: Build Windows MSI installer
         shell: pwsh
@@ -274,7 +332,7 @@ jobs:
             choco install wixtoolset -y --no-progress
           }
           $version = "${{ steps.version.outputs.value }}"
-          $msi = "dist\QCut-Studio-$version-win-x64.msi"
+          $msi = "dist\QCut-Studio-$version-win64.msi"
           & pwsh -NoProfile -File "installer\build_msi.ps1" `
             -Version $version `
             -StageDir "dist\QCut-Studio" `
@@ -296,25 +354,40 @@ jobs:
             choco install nsis -y --no-progress
           }
           $version = "${{ steps.version.outputs.value }}"
-          $setup = "dist\QCut-Studio-$version-win-x64-setup.exe"
+          $setup = "dist\QCut-Studio-$version-win64-setup.exe"
           & pwsh -NoProfile -File "installer\build_nsis.ps1" `
             -Version $version `
             -StageDir "dist\QCut-Studio" `
             -IconFile "public\logo.ico" `
             -LicenseFile "LICENSE" `
-            -Output $setup
-          if ($LASTEXITCODE -ne 0) { throw "Tạo NSIS thất bại (mã $LASTEXITCODE)" }
-          if (-not (Test-Path $setup)) { throw "Không tạo được NSIS: $setup" }
+            -Output $setup `
+            -WorkDir ".tmp\nsis-build-standard"
+          if ($LASTEXITCODE -ne 0) { throw "Tạo NSIS Standard thất bại (mã $LASTEXITCODE)" }
+          if (-not (Test-Path $setup)) { throw "Không tạo được NSIS Standard: $setup" }
           Get-Item $setup | Select-Object Name, Length
+
+          $legacySetup = "dist\QCut-Studio-$version-win64-legacy-gpu-setup.exe"
+          & pwsh -NoProfile -File "installer\build_nsis.ps1" `
+            -Version $version `
+            -StageDir "dist\QCut-Studio-Legacy" `
+            -IconFile "public\logo.ico" `
+            -LicenseFile "LICENSE" `
+            -Output $legacySetup `
+            -WorkDir ".tmp\nsis-build-legacy"
+          if ($LASTEXITCODE -ne 0) { throw "Tạo NSIS Legacy GPU thất bại (mã $LASTEXITCODE)" }
+          if (-not (Test-Path $legacySetup)) { throw "Không tạo được NSIS Legacy GPU: $legacySetup" }
+          Get-Item $legacySetup | Select-Object Name, Length
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
-          name: QCut-Studio-${{ steps.version.outputs.value }}-win-x64
+          name: QCut-Studio-${{ steps.version.outputs.value }}-win64
           path: |
-            dist/QCut-Studio-${{ steps.version.outputs.value }}-win-x64.msi
-            dist/QCut-Studio-${{ steps.version.outputs.value }}-win-x64-setup.exe
+            dist/QCut-Studio-${{ steps.version.outputs.value }}-win64.msi
+            dist/QCut-Studio-${{ steps.version.outputs.value }}-win64-setup.exe
             ${{ steps.package.outputs.zip }}
+            dist/QCut-Studio-${{ steps.version.outputs.value }}-win64-legacy-gpu-setup.exe
+            ${{ steps.package.outputs.legacyZip }}
           if-no-files-found: error
           retention-days: 14
 
@@ -323,21 +396,31 @@ jobs:
         shell: pwsh
         run: |
           $version = "${{ steps.version.outputs.value }}"
-          $msi = "dist/QCut-Studio-$version-win-x64.msi"
-          $setup = "dist/QCut-Studio-$version-win-x64-setup.exe"
-          $zip = "dist/QCut-Studio-$version-win-x64-portable.zip"
-          "### Windows x64" >> $env:GITHUB_STEP_SUMMARY
+          $msi = "dist/QCut-Studio-$version-win64.msi"
+          $setup = "dist/QCut-Studio-$version-win64-setup.exe"
+          $zip = "dist/QCut-Studio-$version-win64-portable.zip"
+          $legacySetup = "dist/QCut-Studio-$version-win64-legacy-gpu-setup.exe"
+          $legacyZip = "dist/QCut-Studio-$version-win64-legacy-gpu-portable.zip"
+          "### Windows x64 — 2 nhánh FFmpeg (Standard & Legacy GPU)" >> $env:GITHUB_STEP_SUMMARY
           if ($msi -and (Test-Path $msi)) {
             $mb = [math]::Round((Get-Item $msi).Length / 1MB, 1)
-            "- Bộ cài MSI (per-user, không cần quyền admin): ``$msi`` ($mb MB)" >> $env:GITHUB_STEP_SUMMARY
+            "- Bộ cài MSI Standard (per-user, không cần quyền admin): ``$msi`` ($mb MB)" >> $env:GITHUB_STEP_SUMMARY
           }
           if ($setup -and (Test-Path $setup)) {
             $mb = [math]::Round((Get-Item $setup).Length / 1MB, 1)
-            "- Bộ cài NSIS (giao diện tiếng Việt, per-user, không cần quyền admin): ``$setup`` ($mb MB)" >> $env:GITHUB_STEP_SUMMARY
+            "- Bộ cài NSIS **Standard** (FFmpeg 6.1.1 NVENC SDK 12.1+, GPU đời mới): ``$setup`` ($mb MB)" >> $env:GITHUB_STEP_SUMMARY
           }
           if (Test-Path $zip) {
             $mb = [math]::Round((Get-Item $zip).Length / 1MB, 1)
-            "- Bản portable: ``$zip`` ($mb MB)" >> $env:GITHUB_STEP_SUMMARY
+            "- Portable **Standard**: ``$zip`` ($mb MB)" >> $env:GITHUB_STEP_SUMMARY
+          }
+          if ($legacySetup -and (Test-Path $legacySetup)) {
+            $mb = [math]::Round((Get-Item $legacySetup).Length / 1MB, 1)
+            "- Bộ cài NSIS **Legacy GPU** (FFmpeg 6.1.1 NVENC SDK 11.1, driver R470+/Kepler/Maxwell/Pascal): ``$legacySetup`` ($mb MB)" >> $env:GITHUB_STEP_SUMMARY
+          }
+          if (Test-Path $legacyZip) {
+            $mb = [math]::Round((Get-Item $legacyZip).Length / 1MB, 1)
+            "- Portable **Legacy GPU**: ``$legacyZip`` ($mb MB)" >> $env:GITHUB_STEP_SUMMARY
           }
           "- MSI cài vào ``%LOCALAPPDATA%\Programs\QCut Studio``, tạo lối tắt Desktop/Start Menu và giữ lại dữ liệu trong ``data\`` khi gỡ cài đặt." >> $env:GITHUB_STEP_SUMMARY
           "- Thư viện (``assets/``, ``public/``), công cụ (``tools/``: Piper + giọng, RapidOCR + từ điển, FFmpeg/FFprobe, ``whisper/whisper_worker.py``) và môi trường ``tools/python/`` (python-build-standalone + faster-whisper/CTranslate2, không có torch) được đặt cùng cấp với ``qcut-studio.exe``. ONNX Runtime động chính thức (bản CPU-only mặc định: ``onnxruntime.dll`` + ``onnxruntime_providers_shared.dll``) và VC++ runtime app-local đặt cạnh exe; có thể thêm thư mục ``onnxruntime-gpu/`` để bật GPU." >> $env:GITHUB_STEP_SUMMARY

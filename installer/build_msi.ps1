@@ -27,7 +27,7 @@ $stageFull = Resolve-FullPath $StageDir
 $iconFull = Resolve-FullPath $IconFile
 $licenseFull = Resolve-FullPath $LicenseFile
 if ([string]::IsNullOrWhiteSpace($Output)) {
-  $Output = "dist\QCut-Studio-$Version-win-x64.msi"
+  $Output = "dist\QCut-Studio-$Version-win64.msi"
 }
 $outputFull = Resolve-FullPath $Output
 $workFull = Resolve-FullPath $WorkDir

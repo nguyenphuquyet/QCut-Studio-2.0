@@ -13,6 +13,7 @@
 
 pub mod benchmark;
 pub mod config;
+pub mod gpu_compositor;
 pub mod hardware;
 pub mod progress;
 pub mod smart_render;

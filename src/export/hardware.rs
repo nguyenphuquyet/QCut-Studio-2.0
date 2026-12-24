@@ -569,17 +569,44 @@ fn decode_cache() -> &'static Mutex<HashMap<String, Option<String>>> {
 /// Probe decoder phần cứng trên chính file nguồn (chỉ decode 1 frame).
 /// Trả về tên hwaccel khả dụng đầu tiên hoặc `None` để dùng decode CPU.
 pub fn probe_decode(caps: &HardwareCapabilities, src: &Path) -> Option<String> {
+    probe_decode_with(caps, src, false)
+}
+
+/// Như `probe_decode` nhưng ưu tiên `cuda` khi encoder là NVENC (tránh lỗi
+/// tương tác D3D11VA-decode + NVENC-encode trên driver/NVENC cũ như Quadro K600).
+pub fn probe_decode_for_encoder(
+    caps: &HardwareCapabilities,
+    src: &Path,
+    encoder: &str,
+) -> Option<String> {
+    probe_decode_with(caps, src, encoder.to_ascii_lowercase().contains("nvenc"))
+}
+
+fn probe_decode_with(
+    caps: &HardwareCapabilities,
+    src: &Path,
+    prefer_cuda: bool,
+) -> Option<String> {
     if caps.ffmpeg.trim().is_empty() || caps.hwaccels.is_empty() {
         return None;
     }
-    let key = format!("{}|{}", caps.ffmpeg, src.to_string_lossy());
+    let key = format!(
+        "{}|{}|{}",
+        caps.ffmpeg,
+        src.to_string_lossy(),
+        if prefer_cuda { "cuda" } else { "auto" }
+    );
     if let Ok(cache) = decode_cache().lock() {
         if let Some(found) = cache.get(&key) {
             return found.clone();
         }
     }
     let order: &[&str] = if cfg!(target_os = "windows") {
-        &["d3d11va", "cuda", "qsv", "dxva2"]
+        if prefer_cuda {
+            &["cuda", "d3d11va", "qsv", "dxva2"]
+        } else {
+            &["d3d11va", "cuda", "qsv", "dxva2"]
+        }
     } else if cfg!(target_os = "macos") {
         &["videotoolbox"]
     } else {

@@ -2,6 +2,23 @@
 
 > **Trạng thái xác minh:** Môi trường phát triển hiện tại không có GPU/NVENC/QSV/AMF/VideoToolbox/VAAPI để test vật lý và không có Rust/FFmpeg cục bộ. Vì vậy **mọi thiết bị trong bảng dưới đây đều được đánh dấu "Chưa test vật lý"**. Những gì đã được triển khai là **cơ chế dò runtime thật** và fallback; không có tuyên bố "đã chạy được" cho bất kỳ GPU cụ thể nào.
 
+## 0. Chọn bản cài đặt Windows: Standard vs Legacy GPU
+
+| Dòng GPU / tình huống | Bản cài đặt nên dùng | FFmpeg bundled / NVENC SDK | Encoder phần cứng khả dụng | File tải về |
+| --- | --- | --- | --- | --- |
+| NVIDIA RTX 20/30/40/50, GTX 16 series, GTX 10 series dùng driver mới | **Standard** | FFmpeg 6.1.1 static chuẩn, NVENC SDK 12.1+ | `h264_nvenc`, `hevc_nvenc`, `av1_nvenc` (tùy GPU) | `QCut-Studio-<version>-win64-setup.exe` / `-win64-portable.zip` |
+| NVIDIA GTX 10/16, RTX, Intel Gen 11+/Arc, AMD RX | **Standard** | FFmpeg 6.1.1 static chuẩn | `h264_nvenc`/`hevc_nvenc`/`av1_nvenc` hoặc QSV/AMF tùy máy | như trên |
+| NVIDIA Kepler (Quadro K600/K2000, GTX 750 Ti), Maxwell, Pascal với driver cũ R470+ | **Legacy GPU** | FFmpeg 6.1.1 static tự build + `nv-codec-headers` `sdk/11.1` (NVENC API 11.1) | `h264_nvenc` (Kepler/Maxwell/Pascal); `hevc_nvenc` chỉ trên Maxwell 2nd gen/Pascal (Kepler không có HEVC encode) | `QCut-Studio-<version>-win64-legacy-gpu-setup.exe` / `-win64-legacy-gpu-portable.zip` |
+| Không có GPU NVIDIA / GPU không hỗ trợ NVENC / driver quá cũ | Bản nào cũng được | — | Không có encoder phần cứng → tự fallback CPU `libx264`/`libx265` | — |
+| macOS / Linux | Bản macOS/Linux tương ứng | FFmpeg static theo nền tảng (VideoToolbox/VAAPI/software tùy bản build) | Xem probe thực tế trong app | artifact theo nền tảng |
+
+Kiểm chứng vật lý trên máy phát triển (NVIDIA Quadro K600, driver 472.12 — NVENC API 11.1, Xeon E3-1220 V2, Windows 11):
+- FFmpeg 6.1.1 chuẩn (Standard): probe `h264_nvenc`/`hevc_nvenc`/`av1_nvenc` **thất bại** (`Required: 12.1 Found: 11.1`) → app tự fallback CPU; decode phần cứng `d3d11va`/`cuda`/`dxva2` **hoạt động** (benchmark `h264_hw_decode_optional`: `decoder=d3d11va`, `encoder=libx264`, xuất MP4 thành công).
+- FFmpeg build với NVENC SDK 11.1 (nhánh Legacy GPU; kiểm chứng bằng FFmpeg 5.1.2 + cùng bộ header sdk/11.1): `h264_nvenc` **encode thật thành công** — benchmark `h264_hardware_optional` và `h264_hw_decode_optional` đều cho `encoder=h264_nvenc`, `encoderHardware=true`, `decoder=cuda`, ~31–34 fps ở 640×360/25fps; `hevc_nvenc` thất bại do Kepler không hỗ trợ HEVC encode (đúng phần cứng). Khi encode NVENC + decode phần cứng, engine ưu tiên `cuda` thay vì `d3d11va` để tránh lỗi tương tác D3D11VA→NVENC trên driver cũ (`CreateInputBuffer failed: invalid param (8)`).
+- Workflow `build-ffmpeg.yml` build FFmpeg 6.1.1 + `nv-codec-headers` `sdk/11.1` (configure của FFmpeg 6.1.1 chấp nhận dải `ffnvcodec >= 11.1.5.3, < 12.0`).
+- **GPU compositor (wgpu 0.19 + WGSL):** chạy thật trên Quadro K600 qua **Vulkan**, `deviceType=discrete-gpu`, `hardware=true`; parity GPU vs CPU `maxDiff=1, avgDiff=0.02` (64×48, xoay 27°, lật, opacity 0.65, brightness/contrast/saturation). Self-test `gpu_compositor_parity` pass; benchmark in `gpuCompositor`.
+- **Tài nguyên Windows:** `resources` trong metrics đo thật CPU% (`GetSystemTimes`), RAM (`GlobalMemoryStatusEx`), RSS tiến trình (`K32GetProcessMemoryInfo`), GPU%/VRAM qua `nvidia-smi` (Quadro K600 ~20–41% GPU, ~427–470 MB VRAM khi encode).
+
 ## 1. Cách dò năng lực (không đoán theo tên GPU/CPU)
 
 1. `ffmpeg -hide_banner -hwaccels` → danh sách phương thức tăng tốc mà **bản build FFmpeg** hỗ trợ (chưa xác nhận thiết bị).
