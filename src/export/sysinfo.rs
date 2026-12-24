@@ -3,7 +3,8 @@
 //! - Linux: CPU% từ `/proc/stat`, RAM hệ thống từ `/proc/meminfo`, RSS tiến
 //!   trình từ `/proc/self/status`.
 //! - macOS: RSS tiến trình qua `ps` (CPU%/RAM hệ thống để trống = không khả dụng).
-//! - Windows: chưa thu thập (báo không khả dụng thay vì đoán).
+//! - Windows: CPU% từ `GetSystemTimes`, RAM hệ thống từ `GlobalMemoryStatusEx`,
+//!   RSS tiến trình từ `K32GetProcessMemoryInfo`.
 //! - GPU/VRAM: chỉ lấy khi `nvidia-smi` tồn tại và trả dữ liệu thật; nếu không
 //!   thì báo không khả dụng.
 

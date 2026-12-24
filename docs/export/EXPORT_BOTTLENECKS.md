@@ -1,6 +1,6 @@
 # EXPORT BOTTLENECKS — phân tích từ mã nguồn
 
-> **Nhãn lịch sử:** Mục 1 và cột "Bằng chứng trong code (baseline)" là **ảnh chụp baseline trước thay đổi** (audit quanh commit `e8242f6`, khi đó `Cargo.toml` = 1.0.7) — không phải mô tả hiện trạng. Cột "Xử lý trong lần này" ghi trạng thái đã thay đổi ở thời điểm cập nhật 1.0.8. Số đo thực tế xem [`BENCHMARK.md`](BENCHMARK.md) mục 4.1/4.3/4.4 và [`HARDWARE_COMPATIBILITY.md`](HARDWARE_COMPATIBILITY.md); máy đo local là Quadro K600 + Xeon E3-1220 V2, FFmpeg 6.1.1 local; encode NVENC đo bằng FFmpeg 5.1.2 NVENC API 11.1 (không phải binary Legacy 6.1.1 đóng gói).
+> **Nhãn lịch sử:** Mục 1 và cột "Bằng chứng trong code (baseline)" là **ảnh chụp baseline trước thay đổi** (audit quanh commit `e8242f6`, khi đó `Cargo.toml` = 1.0.7) — không phải mô tả hiện trạng. Cột "Xử lý trong lần này" ghi trạng thái đã thay đổi ở thời điểm cập nhật 1.0.8. Số đo thực tế xem [`BENCHMARK.md`](BENCHMARK.md) mục 4.1/4.3/4.4 và [`HARDWARE_COMPATIBILITY.md`](HARDWARE_COMPATIBILITY.md); máy đo local là Quadro K600 + Xeon E3-1220 V2, FFmpeg 6.1.1 local; encode NVENC đo bằng FFmpeg 5.1.2 NVENC API 11.1 và xác minh lại với đúng binary Legacy 6.1.1 + `sdk/11.1` đóng gói (artifact CI `51570098038`) — xem BENCHMARK 4.3.
 
 ## 1. Luồng xử lý baseline (trước thay đổi — ảnh chụp lịch sử)
 

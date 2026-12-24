@@ -3,7 +3,7 @@
 //! Luồng dữ liệu:
 //!   FFmpeg decode (rawvideo RGBA, pipe) --thread--> sync_channel(4) -->
 //!   wgpu compositor (WGSL, từng frame) --> sync_channel(4) -->
-//!   FFmpeg encode (rawvideo pipe + audio gốc) --> MP4.
+//!   FFmpeg encode (rawvideo pipe + audio gốc/lồng tiếng/nhạc nền trộn) --> MP4.
 //!
 //! Phạm vi v1 (nếu không thỏa → trả `NotEligible` để `render()` tự dùng
 //! đường FFmpeg filter_complex CPU như cũ):

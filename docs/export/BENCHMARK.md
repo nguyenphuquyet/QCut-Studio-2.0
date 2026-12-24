@@ -113,18 +113,24 @@ Cấu hình benchmark: `QCUT_BENCH_WIDTH=640`, `HEIGHT=360`, `FPS=25`, `SECONDS=
 
 **Ghi chú hiệu năng (trung thực với số đo):** ở bảng 4.3, `h264_threads2_limited` (2 luồng) có wall 580ms / elapsed 555ms, **nhanh hơn** `h264_software_auto` (790ms / 604ms) trên cùng clip 20 frame — ngược với bảng 4.1 (auto nhanh hơn ~12% wall trên 45 frame ở runner Ubuntu). Cả hai đều là một lần đo clip rất ngắn, chịu ảnh hưởng thời gian khởi động tiến trình và jitter; **không đủ cơ sở kết luận** auto luôn nhanh hay chậm hơn 2 luồng. Trên clip dài hơn (30s, trung vị 5 lần ở mục 4.4), `h264_software_auto` lại nhanh hơn `h264_threads2_limited` trên máy phát triển; vẫn chỉ là một cấu hình máy/clip.
 
-**Kiểm chứng nhánh Legacy GPU** (cùng benchmark 640×360/25fps/0.8s, chạy với FFmpeg 5.1.2 có NVENC khả dụng trên driver API 11.1; **không phải binary Legacy GPU 6.1.1 + `nv-codec-headers sdk/11.1` mà CI đóng gói** — binary 6.1.1 đóng gói mới được CI build/verify encoder list và self-test trên runner không GPU, **chưa xác minh encode NVENC thật trên Quadro K600**; sau khi đo đã khôi phục FFmpeg 6.1.1 local):
+**Kiểm chứng nhánh Legacy GPU — bước 1: FFmpeg 5.1.2** (cùng benchmark 640×360/25fps/0.8s, FFmpeg 5.1.2 có NVENC khả dụng trên driver API 11.1; sau khi đo đã khôi phục FFmpeg 6.1.1 local):
 - `h264_hardware_optional`: `ok`, wall 606ms, FFmpeg elapsed 582ms, avg 34.37 fps, `encoder=h264_nvenc`, `encoderHardware=true`, `decoder=cuda`, audio encode AAC, output 100,705 bytes; CPU avg 76.79%, GPU peak 10%, VRAM 470 MB.
 - `h264_hw_decode_optional`: `ok`, wall 902ms, elapsed 637ms, avg 31.39 fps, `encoder=h264_nvenc`, `decoder=cuda`, output 100,705 bytes; CPU avg 86.61%.
 - `hevc_nvenc` thất bại trên Quadro K600 (Kepler không hỗ trợ HEVC encode) — đúng phần cứng, app tự fallback CPU.
-- **GPU compositor + encoder phần cứng** (`gpuCompositor=true`, cùng benchmark 640×360/25fps/0.8s, FFmpeg 5.1.2 NVENC API 11.1 — không phải binary Legacy 6.1.1 đóng gói): `gpu_compositor_hardware_optional` `ok`, wall 1572ms, `compositor=wgpu`, `encoder=h264_nvenc`, `encoderHardware=true`, `decoder=cuda`, avg 25.21 fps; self-test `gpu_compositor_hardware_optional` pass (`compositor=wgpu · encoder=h264_nvenc · decoder=cuda · 1.00s video+audio`). `gpu_compositor_pipeline` (encode phần mềm `libx264`, decode software) `ok`, wall 1239ms, avg 27.71 fps.
-- **GPU compositor + audio mix** (FFmpeg 6.1.1 local, chỉ self-test — chưa có số benchmark trong bảng 4.3; benchmark scenario `gpu_compositor_audio_mix` được bổ sung sau): `gpu_compositor_audio_mix` pass — voiceover ducking + nhạc nền (loop/fade/ducking) + audio gốc → AAC, 1.00s video+audio. Self-test `gpu_compositor_timeline_clips` pass (2 clip → 0.80s video+audio).
+- **GPU compositor + encoder phần cứng** (`gpuCompositor=true`, FFmpeg 5.1.2 NVENC API 11.1): `gpu_compositor_hardware_optional` `ok`, wall 1572ms, `compositor=wgpu`, `encoder=h264_nvenc`, `encoderHardware=true`, `decoder=cuda`, avg 25.21 fps; self-test `gpu_compositor_hardware_optional` pass (`compositor=wgpu · encoder=h264_nvenc · decoder=cuda · 1.00s video+audio`). `gpu_compositor_pipeline` (encode phần mềm `libx264`, decode software) `ok`, wall 1239ms, avg 27.71 fps.
+
+**Kiểm chứng nhánh Legacy GPU — bước 2: đúng binary Legacy GPU 6.1.1 + `nv-codec-headers sdk/11.1` đóng gói** (tải artifact `ffmpeg-legacy-win64` từ CI run `51570098038`, `ffmpeg version 6.1.1` built gcc 16.2.0 MSYS2, thay vào `tools/ffmpeg` local rồi khôi phục FFmpeg 6.1.1 local gyan sau khi đo; cùng benchmark 640×360/25fps/0.8s):
+- Probe trực tiếp 5 frame lavfi: `h264_nvenc` **exit 0**; `hevc_nvenc` lỗi `No capable devices found` (Kepler không hỗ trợ HEVC encode); `av1_nvenc` không có trong build (`Unknown encoder`).
+- Self-test: `export_hardware_probe` báo `hwaccels=[cuda]`, encoder khả dụng `[h264_nvenc]`; `hardware_export_optional` pass (`h264_nvenc`, 598ms); `gpu_compositor_hardware_optional` pass (`compositor=wgpu`, `encoder=h264_nvenc`, `decoder=cuda`, 1.00s video+audio); `gpu_compositor_audio_mix` pass.
+- Benchmark: `h264_hardware_optional` `ok` wall 669ms / elapsed 645ms / avg 31.0 fps (`h264_nvenc`, `decoder=cuda`); `h264_hw_decode_optional` `ok` wall 633ms / elapsed 606ms / avg 32.99 fps; `gpu_compositor_hardware_optional` `ok` wall 1085ms / elapsed 569ms / avg 35.14 fps (`compositor=wgpu`, `h264_nvenc`, `cuda`); `gpu_compositor_audio_mix` `ok` wall 683ms / elapsed 344ms / avg 58.11 fps (`compositor=wgpu`, `libx264`).
+- Lưu ý: chưa có trung vị 30s cho binary Legacy 6.1.1 đóng gói; bảng 4.4 chạy bằng FFmpeg 6.1.1 local gyan nên 2 scenario phần cứng bị `skipped`.
+- **GPU compositor + audio mix** (FFmpeg 6.1.1 local, chỉ self-test ở bước 4.3; benchmark `gpu_compositor_audio_mix` có số ở 4.4): `gpu_compositor_audio_mix` pass — voiceover ducking + nhạc nền (loop/fade/ducking) + audio gốc → AAC, 1.00s video+audio. Self-test `gpu_compositor_timeline_clips` pass (2 clip → 0.80s video+audio).
 
 ### 4.4 Trung vị 5 lần chạy `QCUT_BENCH_SECONDS=30` (máy phát triển)
 
 - Cấu hình chạy: `QCUT_BENCH_WIDTH=640`, `HEIGHT=360`, `FPS=25`, `SECONDS=30` (750 frame), lặp **5 lần**; báo cáo gốc `C:\Users\quyet\AppData\Local\Temp\opencode\bench-30s\run{1..5}.json`, cả 5 lần `exit=0`, `ok=true`, `version=1.0.8` (binary build local từ working tree 1.0.8, chưa có run CI cho 1.0.8).
 - Máy: Windows 11, Xeon E3-1220 V2, NVIDIA Quadro K600 driver 472.12 (Vulkan `hardware=true`), FFmpeg local `ffmpeg version 6.1.1-essentials_build-www.gyan.dev`. Nguồn: `testsrc2` 640×360 @25fps + `sine` 30s.
-- Giá trị trong bảng là **trung vị** của 5 lần (wall, FFmpeg elapsed, avgFps, output bytes). Các scenario phần cứng bị `skipped` vì FFmpeg 6.1.1 local probe `h264_nvenc` thất bại trên K600 (cần NVENC 12.1, máy có 11.1); chưa có trung vị 30s cho FFmpeg 5.1.2 NVENC API 11.1.
+- Giá trị trong bảng là **trung vị** của 5 lần (wall, FFmpeg elapsed, avgFps, output bytes). Các scenario phần cứng bị `skipped` vì FFmpeg 6.1.1 local gyan probe `h264_nvenc` thất bại trên K600 (cần NVENC 12.1, máy có 11.1); chưa có trung vị 30s cho FFmpeg 5.1.2 hoặc binary Legacy 6.1.1 đóng gói (hardware của binary Legacy 6.1.1 mới có mẫu 0.8s ở 4.3).
 
 | Scenario | Status | Wall median (ms) | FFmpeg elapsed median (ms) | Avg FPS median | Encoder / Decoder | Output median (bytes) | Ghi chú |
 | --- | --- | ---: | ---: | ---: | --- | ---: | --- |
@@ -144,11 +150,11 @@ Nhận xét từ trung vị 4.4 (chỉ trên máy/cấu hình này):
 - `h264_software_auto` nhanh hơn `h264_threads2_limited`: wall 6265ms vs 7563ms (auto nhanh hơn ~17% wall; elapsed 6036ms vs 7539ms, ~20% nhanh hơn), tức trên clip 30s kết quả cùng chiều với bảng 4.1 và ngược với mẫu 20 frame ở 4.3.
 - `smart_render_copy` (288ms wall cho 30s) và `smart_copy_with_audio_mix` (1454ms) nhanh hơn các đường re-encode ở cùng clip do không encode lại video.
 - `gpu_compositor_pipeline` (9750ms wall / 81.09 fps) **chậm hơn** `h264_software_auto` (6265ms / 124.25 fps) trên cấu hình này; GPU pipeline hiện vẫn upload/download frame qua pipe CPU và composite bằng wgpu nên chưa chứng minh nhanh hơn filter CPU.
-- Chưa đo trung vị 30s cho nhánh Legacy GPU FFmpeg 5.1.2 (phần cứng NVENC) hoặc binary Legacy 6.1.1 đóng gói; các số hardware hiện chỉ có mẫu 0.8s ở 4.3.
+- Chưa đo trung vị 30s cho nhánh Legacy GPU FFmpeg 5.1.2 (phần cứng NVENC) hoặc binary Legacy 6.1.1 đóng gói; các số hardware hiện có mẫu 0.8s ở 4.3 (cả FFmpeg 5.1.2 và binary Legacy 6.1.1 đóng gói).
 
 ## 5. Giới hạn
 
 - Chỉ đo thời gian export, frame, fps, kích thước file, backend thực tế và tài nguyên hệ thống lấy mẫu trong lúc encode (CPU%/RAM/RSS; GPU%/VRAM khi có `nvidia-smi`). **Không đo** disk I/O và không bịa số khi hệ điều hành/GPU không cung cấp được chỉ số.
-- Bảng 4.1 và 4.3 là các lần đo ngắn (45 frame / 20 frame) một lần; mục 4.4 là trung vị 5 lần chạy 30s (750 frame) nhưng chỉ ở 640×360 @25fps trên một máy phát triển, chưa có trung vị cho nhánh Legacy GPU 5.1.2 hay binary Legacy 6.1.1 đóng gói.
+- Bảng 4.1 và 4.3 là các lần đo ngắn (45 frame / 20 frame) một lần; mục 4.4 là trung vị 5 lần chạy 30s (750 frame) nhưng chỉ ở 640×360 @25fps trên một máy phát triển, chưa có trung vị cho nhánh Legacy GPU 5.1.2 hay binary Legacy 6.1.1 đóng gói (binary Legacy 6.1.1 đã được kiểm chứng hardware encode thật với mẫu 0.8s ở 4.3).
 - Không so sánh với binary phiên bản cũ (không lưu binary cũ trong repo). Cột `h264_threads2_limited` giúp tái lập khác biệt cấu hình luồng trên cùng engine.
 - Thời gian phụ thuộc mạnh vào CPU/GPU/FFmpeg build; luôn ghi rõ cấu hình máy khi đối chiếu.
