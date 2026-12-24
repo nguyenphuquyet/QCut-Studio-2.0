@@ -1,7 +1,7 @@
 name: Export Benchmark
 
-# Chạy thủ công để đo benchmark xuất video thật trên runner ubuntu-latest (CPU, phần mềm).
-# Không tải gì về máy phát triển; kết quả in trong log/summary và artifact JSON của run.
+# Chạy thủ công để đo benchmark xuất video thật trên runner windows-latest.
+# Kết quả in trong log/summary và artifact JSON của run.
 on:
   workflow_dispatch:
     inputs:
@@ -24,31 +24,17 @@ permissions:
 jobs:
   benchmark:
     name: Export benchmark (${{ inputs.width }}x${{ inputs.height }}, ${{ inputs.seconds }}s)
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     timeout-minutes: 45
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Linux dependencies + FFmpeg
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config \
-            libasound2-dev \
-            libgl1-mesa-dev libegl1-mesa-dev \
-            libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev \
-            libwayland-dev \
-            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            libfontconfig1-dev libfreetype6-dev \
-            ffmpeg
-          ffmpeg -hide_banner -version | head -n 1
-          (ffmpeg -hide_banner -encoders 2>/dev/null | grep -E "libx264|libx265" | head -n 5) || true
-
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
@@ -57,31 +43,48 @@ jobs:
           prefix-key: v1-rust-bench
           cache-targets: false
 
+      - name: Prepare FFmpeg/FFprobe
+        shell: pwsh
+        run: |
+          $ffDir = "tools\ffmpeg"
+          New-Item -ItemType Directory -Force -Path $ffDir | Out-Null
+          $base = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1"
+          foreach ($pair in @(@("ffmpeg-win32-x64", "ffmpeg.exe"), @("ffprobe-win32-x64", "ffprobe.exe"))) {
+            $dest = Join-Path $ffDir $pair[1]
+            curl.exe -L --fail --retry 5 --retry-all-errors --silent --show-error -o $dest "$base/$($pair[0])"
+            if ($LASTEXITCODE -ne 0) { throw "Không tải được FFmpeg asset $($pair[0])" }
+          }
+          & "$ffDir\ffmpeg.exe" -hide_banner -version | Select-Object -First 1
+          & "$ffDir\ffprobe.exe" -hide_banner -version | Select-Object -First 1
+
       - name: Build release
         run: cargo build --release --locked
 
       - name: Run export benchmark
+        shell: pwsh
         env:
           QCUT_BENCH_WIDTH: ${{ inputs.width }}
           QCUT_BENCH_HEIGHT: ${{ inputs.height }}
           QCUT_BENCH_FPS: ${{ inputs.fps }}
           QCUT_BENCH_SECONDS: ${{ inputs.seconds }}
         run: |
-          ./target/release/qcut-studio --benchmark bench-report.json | tee bench-stdout.log
+          $proc = Start-Process -FilePath "target\release\qcut-studio.exe" -ArgumentList "--benchmark", "bench-report.json" -Wait -PassThru
+          if (-not (Test-Path bench-report.json)) { throw "Không có bench-report.json (exit $($proc.ExitCode))" }
+          Get-Content bench-report.json -Raw | Write-Host
+          if ($proc.ExitCode -ne 0) { throw "Benchmark thất bại (mã $($proc.ExitCode))" }
 
       - name: Append benchmark report to job summary
         if: always()
+        shell: pwsh
         run: |
-          if [ -f bench-report.json ]; then
-            {
-              echo "### Export benchmark — GitHub Actions ubuntu-latest (CPU software encode)"
-              echo ""
-              echo '```json'
-              cat bench-report.json
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
-          cat bench-report.json 2>/dev/null || true
+          if (Test-Path bench-report.json) {
+            $body = Get-Content bench-report.json -Raw
+            $fence = '```'
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Export benchmark — GitHub Actions windows-latest"
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $fence
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $body
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $fence
+          }
 
       - name: Upload benchmark report
         if: always()
