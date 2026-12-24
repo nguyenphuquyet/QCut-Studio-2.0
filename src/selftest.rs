@@ -1155,6 +1155,126 @@ fn run_checks(root: &Path, checks: &mut Vec<Value>) -> bool {
         })(),
     );
 
+    // ---- 8i. GPU compositor pipeline với timeline đã cắt (EDL nhiều clip) ----
+    let t = Instant::now();
+    ok &= record(
+        checks,
+        "gpu_compositor_timeline_clips",
+        t,
+        (|| -> Result<String, String> {
+            let mut p = db.get_project(&project_id)?;
+            p.name = "Self-test gpu timeline clips".into();
+            let d = p
+                .media
+                .as_ref()
+                .map(|m| m.duration)
+                .unwrap_or(1.0)
+                .max(0.5);
+            let fps = 25.0f64;
+            let a = ((d * 0.35 * fps).round() / fps).clamp(0.05, d - 0.1);
+            let mut b = ((d * 0.55 * fps).round() / fps).clamp(a + 0.05, d - 0.05);
+            if b >= d - 1.0 / fps {
+                b = (d - 2.0 / fps).max(a + 1.0 / fps);
+            }
+            let expected = a + (d - b);
+            p.video_clips = vec![
+                VideoClip {
+                    id: new_id(),
+                    source_start: 0.0,
+                    source_end: a,
+                },
+                VideoClip {
+                    id: new_id(),
+                    source_start: b,
+                    source_end: d,
+                },
+            ];
+            p.layers.retain(|l| l.kind == "subtitle");
+            p.layers.insert(
+                0,
+                Layer {
+                    kind: "video".into(),
+                    name: "Video nguồn".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    width: 640.0,
+                    height: 360.0,
+                    start: 0.0,
+                    end: d,
+                    ..Default::default()
+                },
+            );
+            if let Some(sub) = p.layers.iter_mut().find(|l| l.kind == "subtitle") {
+                sub.start = 0.0;
+                sub.end = d;
+                sub.hidden = false;
+            }
+            let mut options = ExportOptions::default();
+            options.width = 640.0;
+            options.height = 360.0;
+            options.fps = "original".into();
+            options.codec = "h264".into();
+            options.quality = 30.0;
+            options.preset = "ultrafast".into();
+            options.hardware = false;
+            options.subtitle_mode = "hard".into();
+            options.gpu_compositor = true;
+            options.components.subtitle = true;
+            options.components.dubbing = false;
+            options.components.music = false;
+            options.components.glass = false;
+            options.components.text = false;
+            options.components.image = false;
+            options.components.overlay = false;
+            let result = crate::export::ExportEngine::run(
+                &db,
+                &p,
+                &options,
+                "selftest-gpu-clips",
+            )?;
+            let value: Value = serde_json::from_str(&result).map_err(|e| e.to_string())?;
+            let metrics = value
+                .get("metrics")
+                .ok_or_else(|| "GPU pipeline clip result thiếu metrics".to_string())?;
+            let compositor = metrics
+                .get("compositor")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if compositor != "wgpu" {
+                let reason = metrics
+                    .get("gpuCompositorFallback")
+                    .and_then(Value::as_str)
+                    .unwrap_or("không rõ");
+                return Ok(format!("GPU pipeline không khả dụng — fallback CPU: {reason}"));
+            }
+            let path = value
+                .get("savedTo")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| {
+                    value
+                        .get("file")
+                        .and_then(Value::as_str)
+                        .and_then(|f| db.asset(f).ok())
+                })
+                .ok_or_else(|| "Không xác định được file GPU clip export".to_string())?;
+            let info = probe(&db, &settings.ffprobe, &path)?;
+            if stream_count(&info, "video") == 0 || stream_count(&info, "audio") == 0 {
+                return Err("File GPU clip export thiếu stream video/audio".into());
+            }
+            let got = probe_duration(&info);
+            if (got - expected).abs() > 0.3 {
+                return Err(format!(
+                    "Thời lượng GPU clip export không đúng: {got:.2}s (mong đợi {expected:.2}s)"
+                ));
+            }
+            Ok(format!(
+                "GPU pipeline wgpu + timeline cắt OK: {expected:.2}s · video+audio"
+            ))
+        })(),
+    );
+
     // ---- 9. SVG overlay/subtitle rasterization ----
     let t = Instant::now();
     ok &= record(

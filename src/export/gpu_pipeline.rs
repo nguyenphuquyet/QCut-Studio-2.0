@@ -7,7 +7,10 @@
 //!
 //! Phạm vi v1 (nếu không thỏa → trả `NotEligible` để `render()` tự dùng
 //! đường FFmpeg filter_complex CPU như cũ):
-//! - Video chưa cắt EDL, đúng 1 lớp video identity, độ phân giải/canvas/fps = nguồn.
+//! - Đúng 1 lớp video identity, độ phân giải/canvas/fps = nguồn.
+//! - Hỗ trợ timeline đã cắt EDL (nhiều clip): decode từng clip bằng input
+//!   `-ss/-t` + concat filter, audio gốc ghép từng clip tương ứng; nhiều clip
+//!   dùng decode CPU (không bật `-hwaccel`) để tránh lệch timestamp/thiết bị.
 //! - Lớp phụ (chỉ hard subtitle/text/image) được raster bằng resvg (SVG) rồi
 //!   composite trên GPU; không hỗ trợ glass/overlay/blend đặc biệt.
 //! - Audio chỉ tiếng gốc (không lồng tiếng/nhạc nền), encode AAC; phụ đề mềm
@@ -62,9 +65,6 @@ fn subtitle_text_at(p: &Project, l: &Layer, t: f64) -> String {
 }
 
 fn check_eligible(p: &Project, o: &ExportOptions, media: &Media) -> Result<(u32, u32, f64), String> {
-    if !p.video_is_full_source() {
-        return Err("Video đã cắt/xoá đoạn trên timeline".into());
-    }
     if media.width <= 1.0 || media.height <= 1.0 {
         return Err("Media không có luồng hình ảnh".into());
     }
@@ -243,30 +243,83 @@ pub fn try_render(
         let _ = fs::create_dir_all(parent);
     }
 
+    // Danh sách đoạn nguồn cần nối theo timeline (rỗng/cắt EDL).
+    let has_cuts = !p.video_is_full_source();
+    let clip_plan: Vec<(f64, f64)> = if has_cuts {
+        p.effective_video_clips()
+            .into_iter()
+            .map(|c| (c.source_start.max(0.0), c.source_end.max(c.source_start)))
+            .filter(|(s, e)| e - s > 0.001)
+            .collect()
+    } else {
+        vec![(0.0, duration)]
+    };
+    if clip_plan.is_empty() {
+        return Ok(GpuAttempt::NotEligible("Timeline không còn đoạn video nào".into()));
+    }
+    let src_path_s = src_path.to_string_lossy().to_string();
+
     // ---- FFmpeg decode (rawvideo RGBA) ----
     let mut dec_args = str_vec(&["-hide_banner", "-v", "error", "-nostdin"]);
-    let hw_decoder = if o.hardware {
+    // Decode phần cứng chỉ bật cho nguồn liền mạch; nhiều clip dùng filter concat CPU
+    // để tránh khác biệt timestamp/hwaccel giữa các input.
+    let hw_decoder = if o.hardware && !has_cuts {
         hardware::probe_decode_for_encoder(&caps, &src_path, &choice.encoder)
             .filter(|hw| hw != "vaapi")
     } else {
         None
     };
-    if let Some(hw) = &hw_decoder {
-        dec_args.push("-hwaccel".into());
-        dec_args.push(hw.clone());
+    if !has_cuts {
+        if let Some(hw) = &hw_decoder {
+            dec_args.push("-hwaccel".into());
+            dec_args.push(hw.clone());
+        }
+        dec_args.extend(str_vec(&["-i"]));
+        dec_args.push(src_path_s.clone());
+        dec_args.extend(str_vec(&[
+            "-an",
+            "-t",
+            &format!("{:.3}", duration),
+            "-pix_fmt",
+            "rgba",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ]));
+    } else if clip_plan.len() == 1 {
+        let (s, e) = clip_plan[0];
+        dec_args.extend(str_vec(&["-ss", &format!("{:.6}", s), "-t", &format!("{:.6}", e - s), "-i"]));
+        dec_args.push(src_path_s.clone());
+        dec_args.extend(str_vec(&["-an", "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"]));
+    } else {
+        for (s, e) in &clip_plan {
+            dec_args.extend(str_vec(&["-ss", &format!("{:.6}", s), "-t", &format!("{:.6}", e - s), "-i"]));
+            dec_args.push(src_path_s.clone());
+        }
+        let n = clip_plan.len();
+        let mut fg = String::new();
+        for k in 0..n {
+            fg.push_str(&format!("[{k}:v]setpts=PTS-STARTPTS[v{k}];"));
+        }
+        for k in 0..n {
+            fg.push_str(&format!("[v{k}]"));
+        }
+        fg.push_str(&format!("concat=n={n}:v=1:a=0[vout]"));
+        dec_args.extend(str_vec(&["-filter_complex"]));
+        dec_args.push(fg);
+        dec_args.extend(str_vec(&[
+            "-map",
+            "[vout]",
+            "-vsync",
+            "0",
+            "-an",
+            "-pix_fmt",
+            "rgba",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ]));
     }
-    dec_args.extend(str_vec(&["-i"]));
-    dec_args.push(src_path.to_string_lossy().to_string());
-    dec_args.extend(str_vec(&[
-        "-an",
-        "-t",
-        &format!("{:.3}", duration),
-        "-pix_fmt",
-        "rgba",
-        "-f",
-        "rawvideo",
-        "pipe:1",
-    ]));
 
     // ---- FFmpeg encode ----
     let mut enc_args = str_vec(&[
@@ -282,18 +335,60 @@ pub fn try_render(
     enc_args.extend(str_vec(&["-r"]));
     enc_args.push(fps.to_string());
     enc_args.extend(str_vec(&["-i", "pipe:0"]));
+    let mut enc_audio_filter: Option<String> = None;
     if original {
-        enc_args.push("-i".into());
-        enc_args.push(src_path.to_string_lossy().to_string());
+        if !has_cuts {
+            enc_args.push("-i".into());
+            enc_args.push(src_path_s.clone());
+        } else if clip_plan.len() == 1 {
+            let (s, e) = clip_plan[0];
+            enc_args.extend(str_vec(&[
+                "-ss",
+                &format!("{:.6}", s),
+                "-t",
+                &format!("{:.6}", e - s),
+                "-i",
+            ]));
+            enc_args.push(src_path_s.clone());
+        } else {
+            for (s, e) in &clip_plan {
+                enc_args.extend(str_vec(&[
+                    "-ss",
+                    &format!("{:.6}", s),
+                    "-t",
+                    &format!("{:.6}", e - s),
+                    "-i",
+                ]));
+                enc_args.push(src_path_s.clone());
+            }
+            let n = clip_plan.len();
+            let mut fg = String::new();
+            for k in 0..n {
+                fg.push_str(&format!("[{}:a]asetpts=PTS-STARTPTS[a{k}];", k + 1));
+            }
+            for k in 0..n {
+                fg.push_str(&format!("[a{k}]"));
+            }
+            fg.push_str(&format!("concat=n={n}:v=0:a=1[aout]"));
+            fg.push_str(&format!(";[aout]volume={}[aoutv]", p.mix.original));
+            enc_audio_filter = Some(fg);
+        }
     }
     enc_args.extend(str_vec(&["-map", "0:v:0"]));
     if original {
-        enc_args.extend(str_vec(&["-map", "1:a:0", "-c:a", "aac", "-b:a"]));
-        enc_args.push(format!("{}k", o.audio_bitrate));
-        if (p.mix.original - 1.0).abs() > 1e-6 {
-            enc_args.extend(str_vec(&["-af"]));
-            enc_args.push(format!("volume={}", p.mix.original));
+        if let Some(fg) = &enc_audio_filter {
+            enc_args.extend(str_vec(&["-filter_complex"]));
+            enc_args.push(fg.clone());
+            enc_args.extend(str_vec(&["-map", "[aoutv]"]));
+        } else {
+            enc_args.extend(str_vec(&["-map", "1:a:0"]));
+            if (p.mix.original - 1.0).abs() > 1e-6 {
+                enc_args.extend(str_vec(&["-af"]));
+                enc_args.push(format!("volume={}", p.mix.original));
+            }
         }
+        enc_args.extend(str_vec(&["-c:a", "aac", "-b:a"]));
+        enc_args.push(format!("{}k", o.audio_bitrate));
     } else {
         enc_args.push("-an".into());
     }
@@ -488,6 +583,9 @@ pub fn try_render(
                     }
                 }
                 "text" => {
+                    if t < l.start || t >= l.end {
+                        continue;
+                    }
                     let key = format!("text:{}", l.id);
                     if !cache.contains_key(&key) {
                         match raster_layer(db, p, l, &l.content, w, h) {
@@ -503,6 +601,9 @@ pub fn try_render(
                     order.push(Some(key));
                 }
                 "image" => {
+                    if t < l.start || t >= l.end {
+                        continue;
+                    }
                     let key = format!("image:{}", l.id);
                     if !cache.contains_key(&key) {
                         match raster_layer(db, p, l, "", w, h) {
