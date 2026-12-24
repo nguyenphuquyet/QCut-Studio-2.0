@@ -69,8 +69,10 @@ src/selftest.rs      kiểm thử headless mở rộng (probe, smart copy, hardw
 ## 5. Mức độ zero-copy (theo thang Level 1–4 trong prompt)
 
 - **Level 1 (native zero-copy decoder→compositor→encoder): KHÔNG có.**
-- **Level 2 (GPU-to-GPU không đọc về CPU): KHÔNG có** (không có GPU compositor; FFmpeg CLI graph chạy frame trên bộ nhớ hệ thống).
-- **Level 3/4:** decode (CPU, hoặc hw decode tải frame về hệ thống khi dùng `-hwaccel` không có `-hwaccel_output_format`) → filter graph CPU → upload frame sang encoder phần cứng (VAAPI `hwupload`; NVENC/QSV/AMF/VideoToolbox nhận frame hệ thống). Không tuyên bố zero-copy.
+- **Level 2 (GPU-to-GPU không đọc về CPU): KHÔNG có** (GPU compositor wgpu upload texture RGBA từ CPU và đọc kết quả về CPU; chưa có surface sharing với encoder).
+- **Level 3/4:**
+  - Mặc định: decode (CPU, hoặc hw decode tải frame về hệ thống khi dùng `-hwaccel` không có `-hwaccel_output_format`) → filter graph CPU → upload frame sang encoder phần cứng (VAAPI `hwupload`; NVENC/QSV/AMF/VideoToolbox nhận frame hệ thống), hoặc encode CPU.
+  - Tuỳ chọn `gpuCompositor=true` (`src/export/gpu_pipeline.rs`): FFmpeg decode rawvideo RGBA → pipe/`sync_channel(4)` → wgpu compositor (WGSL) → pipe/`sync_channel(4)` → FFmpeg encode; frame vẫn qua bộ nhớ hệ thống nên là Level 3/4, không tuyên bố zero-copy. Không đủ điều kiện (timeline đã cắt, nhiều lớp video, glass/overlay, nhạc/lồng tiếng, AV1/10-bit, FPS đổi, không có adapter…) thì tự fallback về đường filter graph CPU và ghi `gpuCompositorFallback` trong metrics.
 - Tối ưu bộ nhớ trong phạm vi: giảm số tiến trình/ảnh phụ đề không đổi (giữ nguyên hành vi), không thêm copy thừa trong pipeline Rust; metrics phản ánh đúng backend thực tế.
 
 ## 5b. Timeline video clips (EDL) — cắt/xoá đoạn ngay trên timeline

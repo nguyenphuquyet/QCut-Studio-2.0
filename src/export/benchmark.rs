@@ -341,6 +341,18 @@ pub fn run_with(cfg: BenchConfig, smoke: bool, root: PathBuf) -> Result<Value, S
     ));
 
     if !smoke {
+        let mut o_gpu = o_sub.clone();
+        o_gpu.gpu_compositor = true;
+        scenarios.push(run_scenario(
+            &db,
+            "gpu_compositor_pipeline",
+            "GPU compositor wgpu/WGSL trong đường export thật (decode → bounded queue → wgpu → encode), tự fallback filter CPU nếu không đủ điều kiện",
+            &p_sub,
+            &o_gpu,
+            "bench-gpu-pipeline",
+            Some(false),
+        ));
+
         let mut o_limited = o_sub.clone();
         o_limited.threads = 2.0;
         scenarios.push(run_scenario(

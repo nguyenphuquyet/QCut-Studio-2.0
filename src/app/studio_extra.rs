@@ -2270,6 +2270,10 @@ impl App {
                 &mut self.export.hardware,
                 "Dùng tăng tốc phần cứng khi có (NVENC / QSV / AMF / VAAPI / VideoToolbox — probe thật, fallback CPU nếu lỗi)",
             );
+            ui.checkbox(
+                &mut self.export.gpu_compositor,
+                "Dùng GPU compositor wgpu/WGSL khi cấu hình hỗ trợ (tự fallback filter CPU nếu chưa hỗ trợ)",
+            );
             ui.add_space(4.0);
             let dir_text = if self.settings.export_dir.is_empty() {
                 "(mặc định trong Cài đặt)".to_string()

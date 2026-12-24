@@ -185,7 +185,7 @@ pub(crate) fn duck_expr(start: f64, end: f64, fade_in: f64, fade_out: f64) -> St
     )
 }
 
-fn is_writable_dir(dir: &Path) -> Result<(), String> {
+pub(crate) fn is_writable_dir(dir: &Path) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let probe = dir.join(format!(".qcut-probe-{}", new_id()));
     match fs::OpenOptions::new().write(true).create(true).open(&probe) {
@@ -580,6 +580,30 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
     let duration = p.timeline_duration().max(0.0);
     if !duration.is_finite() || duration <= 0.0 {
         return Err("Media chưa có thời lượng hợp lệ để xuất".into());
+    }
+    let mut gpu_compositor_fallback: Option<String> = None;
+    if o.gpu_compositor {
+        match crate::export::gpu_pipeline::try_render(
+            db,
+            p,
+            o,
+            job_id,
+            &ffmpeg,
+            &ffprobe,
+            &settings.export_dir,
+        ) {
+            Ok(crate::export::gpu_pipeline::GpuAttempt::Done(result)) => {
+                let _ = fs::remove_dir_all(&temp);
+                return Ok(result);
+            }
+            Ok(crate::export::gpu_pipeline::GpuAttempt::NotEligible(reason)) => {
+                gpu_compositor_fallback = Some(reason);
+            }
+            Err(e) => {
+                let _ = fs::remove_dir_all(&temp);
+                return Err(e);
+            }
+        }
     }
     let clips = p.effective_video_clips();
     let full_source = p.video_is_full_source();
@@ -1451,6 +1475,8 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
                 "software"
             },
             "resources": resource_metrics,
+            "gpuCompositorRequested": o.gpu_compositor,
+            "gpuCompositorFallback": gpu_compositor_fallback,
         });
         Ok(serde_json::to_string(&json!({
             "file": if saved_to.is_empty() { output.clone() } else { String::new() },

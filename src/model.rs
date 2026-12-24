@@ -1949,6 +1949,8 @@ pub struct ExportOptions {
     pub hardware_encoder: String,
     /// Độ sâu màu đầu ra: 8 (mặc định) hoặc 10 (H.265 main10, libx265 phần mềm).
     pub bit_depth: f64,
+    /// Thử dùng GPU compositor (wgpu/WGSL) khi cấu hình được hỗ trợ; tự fallback CPU.
+    pub gpu_compositor: bool,
 }
 impl Default for ExportOptions {
     fn default() -> Self {
@@ -1971,6 +1973,7 @@ impl Default for ExportOptions {
             threads: 0.0,
             hardware_encoder: "auto".into(),
             bit_depth: 8.0,
+            gpu_compositor: false,
         }
     }
 }
