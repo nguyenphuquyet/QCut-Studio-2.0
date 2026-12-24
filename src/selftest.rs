@@ -1275,6 +1275,268 @@ fn run_checks(root: &Path, checks: &mut Vec<Value>) -> bool {
         })(),
     );
 
+    // ---- 8j. GPU compositor pipeline + encoder phần cứng (optional) ----
+    let t = Instant::now();
+    ok &= record(
+        checks,
+        "gpu_compositor_hardware_optional",
+        t,
+        (|| -> Result<String, String> {
+            let caps = crate::export::hardware::detect_cached(&settings.ffmpeg);
+            let hw = crate::export::hardware::available_hardware_encoders(&caps, "h264")
+                .into_iter()
+                .next()
+                .cloned();
+            let Some(hw) = hw else {
+                return Ok(
+                    "Không có encoder phần cứng H.264 khả dụng trên máy này — bỏ qua".into(),
+                );
+            };
+            match crate::export::gpu_compositor::GpuCompositor::new() {
+                Ok(_) => {}
+                Err(e) if e.starts_with("NO_ADAPTER:") => {
+                    return Ok(format!("Không có adapter GPU cho wgpu — bỏ qua ({e})"));
+                }
+                Err(e) => return Err(e),
+            }
+            let mut p = db.get_project(&project_id)?;
+            p.name = "Self-test gpu hardware".into();
+            p.video_clips.clear();
+            let d = p
+                .media
+                .as_ref()
+                .map(|m| m.duration)
+                .unwrap_or(1.0)
+                .max(0.5);
+            p.layers.retain(|l| l.kind == "subtitle");
+            p.layers.insert(
+                0,
+                Layer {
+                    kind: "video".into(),
+                    name: "Video nguồn".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    width: 640.0,
+                    height: 360.0,
+                    start: 0.0,
+                    end: d,
+                    ..Default::default()
+                },
+            );
+            if let Some(sub) = p.layers.iter_mut().find(|l| l.kind == "subtitle") {
+                sub.start = 0.0;
+                sub.end = d;
+                sub.hidden = false;
+            }
+            let mut options = ExportOptions::default();
+            options.width = 640.0;
+            options.height = 360.0;
+            options.fps = "original".into();
+            options.codec = "h264".into();
+            options.quality = 30.0;
+            options.preset = "ultrafast".into();
+            options.hardware = true;
+            options.hardware_encoder = hw.name.clone();
+            options.subtitle_mode = "hard".into();
+            options.gpu_compositor = true;
+            options.components.subtitle = true;
+            options.components.dubbing = false;
+            options.components.music = false;
+            options.components.glass = false;
+            options.components.text = false;
+            options.components.image = false;
+            options.components.overlay = false;
+            let result = crate::export::ExportEngine::run(
+                &db,
+                &p,
+                &options,
+                "selftest-gpu-hw",
+            )?;
+            let value: Value = serde_json::from_str(&result).map_err(|e| e.to_string())?;
+            let metrics = value
+                .get("metrics")
+                .ok_or_else(|| "GPU hardware result thiếu metrics".to_string())?;
+            let compositor = metrics
+                .get("compositor")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if compositor != "wgpu" {
+                let reason = metrics
+                    .get("gpuCompositorFallback")
+                    .and_then(Value::as_str)
+                    .unwrap_or("không rõ");
+                return Err(format!(
+                    "GPU compositor + hw encoder ({}) đã probe được nhưng bị fallback: {reason}",
+                    hw.name
+                ));
+            }
+            let used = metrics
+                .get("encoder")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let is_hw = metrics
+                .get("encoderHardware")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !is_hw || used != hw.name {
+                return Err(format!(
+                    "GPU pipeline dùng encoder {used} (hardware={is_hw}), mong đợi {}",
+                    hw.name
+                ));
+            }
+            let path = value
+                .get("savedTo")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| {
+                    value
+                        .get("file")
+                        .and_then(Value::as_str)
+                        .and_then(|f| db.asset(f).ok())
+                })
+                .ok_or_else(|| "Không xác định được file GPU hardware export".to_string())?;
+            let info = probe(&db, &settings.ffprobe, &path)?;
+            if stream_count(&info, "video") == 0 || stream_count(&info, "audio") == 0 {
+                return Err("File GPU hardware export thiếu stream video/audio".into());
+            }
+            let got = probe_duration(&info);
+            let expected = d.max(0.5);
+            if (got - expected).abs() > 0.3 {
+                return Err(format!(
+                    "Thời lượng GPU hardware export không đúng: {got:.2}s (mong đợi {expected:.2}s)"
+                ));
+            }
+            let dec = metrics
+                .get("decoder")
+                .and_then(Value::as_str)
+                .unwrap_or("software");
+            Ok(format!(
+                "GPU pipeline + hw encode OK: compositor=wgpu · encoder={used} · decoder={dec} · {got:.2}s video+audio"
+            ))
+        })(),
+    );
+
+    // ---- 8k. GPU compositor pipeline + audio mix (lồng tiếng voiceover + nhạc nền) ----
+    let t = Instant::now();
+    ok &= record(
+        checks,
+        "gpu_compositor_audio_mix",
+        t,
+        (|| -> Result<String, String> {
+            let mut p = db.get_project(&project_id)?;
+            p.name = "Self-test gpu audio mix".into();
+            p.video_clips.clear();
+            let d = p
+                .media
+                .as_ref()
+                .map(|m| m.duration)
+                .unwrap_or(1.0)
+                .max(0.5);
+            p.layers = vec![Layer {
+                kind: "video".into(),
+                name: "Video nguồn".into(),
+                x: 0.0,
+                y: 0.0,
+                width: 640.0,
+                height: 360.0,
+                start: 0.0,
+                end: d,
+                ..Default::default()
+            }];
+            let mut seg = Segment::new(0.0, d, "GPU audio".into(), "vi".into());
+            seg.translation = "Hi".into();
+            let (file, dur) =
+                crate::tts::synthesize_piper(&db, &seg, "selftest-gpu-audio-tts")?;
+            seg.audio = file;
+            seg.audio_duration = dur;
+            seg.audio_fingerprint = crate::model::tts_fingerprint(&seg);
+            p.segments = vec![seg];
+            p.mix.mode = "voiceover".into();
+            p.features.dubbing = true;
+            p.features.music = true;
+            p.music = vec![Music {
+                asset: media_file.clone(),
+                start: 0.0,
+                end: d,
+                volume: 0.2,
+                fade_in: 0.05,
+                fade_out: 0.05,
+                r#loop: true,
+                duck: true,
+                duck_to: 0.4,
+                muted: false,
+                ..Default::default()
+            }];
+            let mut options = ExportOptions::default();
+            options.width = 640.0;
+            options.height = 360.0;
+            options.fps = "original".into();
+            options.codec = "h264".into();
+            options.quality = 30.0;
+            options.preset = "ultrafast".into();
+            options.hardware = false;
+            options.gpu_compositor = true;
+            options.components.subtitle = false;
+            options.components.dubbing = true;
+            options.components.music = true;
+            options.components.glass = false;
+            options.components.text = false;
+            options.components.image = false;
+            options.components.overlay = false;
+            let result = crate::export::ExportEngine::run(
+                &db,
+                &p,
+                &options,
+                "selftest-gpu-audio",
+            )?;
+            let value: Value = serde_json::from_str(&result).map_err(|e| e.to_string())?;
+            let metrics = value
+                .get("metrics")
+                .ok_or_else(|| "GPU audio mix result thiếu metrics".to_string())?;
+            let compositor = metrics
+                .get("compositor")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if compositor != "wgpu" {
+                let reason = metrics
+                    .get("gpuCompositorFallback")
+                    .and_then(Value::as_str)
+                    .unwrap_or("không rõ");
+                return Ok(format!("GPU pipeline không khả dụng — fallback CPU: {reason}"));
+            }
+            if metrics.get("audioMode").and_then(Value::as_str) != Some("encode") {
+                return Err("GPU audio mix thiếu audioMode=encode".into());
+            }
+            let path = value
+                .get("savedTo")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| {
+                    value
+                        .get("file")
+                        .and_then(Value::as_str)
+                        .and_then(|f| db.asset(f).ok())
+                })
+                .ok_or_else(|| "Không xác định được file GPU audio mix".to_string())?;
+            let info = probe(&db, &settings.ffprobe, &path)?;
+            if stream_count(&info, "video") == 0 || stream_count(&info, "audio") == 0 {
+                return Err("File GPU audio mix thiếu stream video/audio".into());
+            }
+            let got = probe_duration(&info);
+            let expected = d.max(0.5);
+            if (got - expected).abs() > 0.3 {
+                return Err(format!(
+                    "Thời lượng GPU audio mix không đúng: {got:.2}s (mong đợi {expected:.2}s)"
+                ));
+            }
+            Ok(format!(
+                "GPU pipeline + voiceover ducking + nhạc nền OK: {got:.2}s video+audio"
+            ))
+        })(),
+    );
+
     // ---- 9. SVG overlay/subtitle rasterization ----
     let t = Instant::now();
     ok &= record(

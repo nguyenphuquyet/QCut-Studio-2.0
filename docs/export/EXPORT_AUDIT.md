@@ -1,8 +1,10 @@
 # EXPORT AUDIT — QCut Studio
 
+> **NHÃN ẢNH CHỤP LỊCH SỬ (baseline trước thay đổi):** Nội dung tài liệu này là bản kiểm kê ban đầu tại commit nền `e8242f6` (khi đó `Cargo.toml` = 1.0.7), **không phải mô tả hiện trạng 1.0.8**. Các mục về CI 3 nền tảng, thiếu GPU compositing/zero-copy, thiếu direct remux/10-bit/tài nguyên... được giữ lại làm mốc lịch sử; trạng thái hiện tại xem `IMPLEMENTATION_PLAN.md`, `HARDWARE_COMPATIBILITY.md`, `EXPORT_ARCHITECTURE.md`, `BENCHMARK.md`. Version hiện tại theo `Cargo.toml` là **1.0.8**.
+
 ## 0. Phạm vi & sai lệch phiên bản
 
-- Tài liệu kiểm kê trên working tree hiện tại (`D:\QCut-Studio-2.0`, commit nền `e8242f6`).
+- Tài liệu kiểm kê trên working tree tại thời điểm audit (`D:\QCut-Studio-2.0`, commit nền `e8242f6`).
 - **Sai lệch phiên bản:** prompt yêu cầu baseline `1.0.3`, nhưng `Cargo.toml` thực tế là **`1.0.7`** (đã được bump ở lần push trước cùng cờ release `v1.0.7`). Theo quy tắc "không tự ý đổi version", phiên bản được giữ nguyên `1.0.7`.
 - Không có thay đổi nào của người dùng bị ghi đè; mọi thay đổi nằm trên nhánh `main` và được commit tuần tự.
 

@@ -1,5 +1,5 @@
 use std::fs;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{
     self, Align, Align2, Color32, Context, CornerRadius, CursorIcon, Frame, Id, Layout, Margin,
@@ -12,7 +12,7 @@ use super::ui_shell::TextEditMenuExt;
 use serde_json::json;
 use super::{
     preview_subtitle_text, progress_bar, texture_from_bytes, App, DragHandle, LayerDrag, OcrDrag,
-    OcrDragMode, Tab, TlSel,
+    OcrDragMode, SettingsTab, Tab, TlSel,
 };
 use crate::icons::{self, Btn, Ic};
 use crate::model::*;
@@ -1064,6 +1064,7 @@ impl App {
         }
 
         self.export_modal(ctx, p);
+        self.export_progress_modal(ctx, p);
         self.video_ctx_menu(ctx, p);
         self.jobs_modal(ctx, p);
         self.feature_menu_shell(ctx, p);
@@ -1078,6 +1079,7 @@ impl App {
             || self.show_presets
             || self.show_jobs
             || self.show_export
+            || self.show_export_progress
             || self.video_ctx.is_some()
             || self.show_auto_modal
             || self.show_login_modal
@@ -1148,15 +1150,241 @@ impl App {
         if !self.show_export || self.show_settings {
             return;
         }
-        let max_h = (ctx.content_rect().height() - 140.0).max(240.0);
+        let max_h = (ctx.content_rect().height() - 235.0).max(160.0);
+        let mut open_tools = false;
+        let mut enqueue_clicked = false;
         let (open, _) = sh::modal_shell(ctx, "export_modal", "Xuất video", Ic::Download, 600.0, |ui| {
             ScrollArea::vertical()
                 .id_salt("export_modal_scroll")
                 .max_height(max_h)
+                .auto_shrink([false, false])
                 .show(ui, |ui| self.tab_export(ui, ctx, p));
+            ui.add_space(8.0);
+            let (line_rect, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+            ui.painter().rect_filled(line_rect, 0, theme::line());
+            ui.add_space(8.0);
+            let dir_text = if self.settings.export_dir.is_empty() {
+                "(mặc định trong Cài đặt)".to_string()
+            } else {
+                self.settings.export_dir.clone()
+            };
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("Thư mục lưu: {}", dir_text))
+                        .size(12.0)
+                        .color(theme::muted()),
+                );
+                if ui.small_button("Đổi...").clicked() {
+                    open_tools = true;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if icons::btn_small_w(
+                        ui,
+                        Some(Ic::Download),
+                        "Xuất video",
+                        Btn::Primary,
+                        150.0,
+                    ) {
+                        enqueue_clicked = true;
+                    }
+                });
+            });
         });
         if !open {
             self.show_export = false;
+        }
+        if open_tools {
+            self.open_settings(Some(SettingsTab::Tools));
+        }
+        if enqueue_clicked {
+            if p.media.is_none() {
+                self.toast_err("Hãy nhập media trước khi xuất video.");
+            } else {
+                let payload = json!({ "options": self.export.clone() });
+                if let Some(id) = self.enqueue_for(p, "export", payload) {
+                    self.export_job_id = Some(id);
+                    self.show_export = false;
+                    self.show_export_progress = true;
+                }
+            }
+        }
+    }
+
+    fn export_progress_modal(&mut self, ctx: &Context, p: &mut Project) {
+        if !self.show_export_progress || self.show_settings {
+            return;
+        }
+        let Some(job_id) = self.export_job_id.clone() else {
+            self.show_export_progress = false;
+            return;
+        };
+        let job = self
+            .jobs
+            .iter()
+            .find(|j| j.id == job_id)
+            .cloned()
+            .or_else(|| self.db.get_job(&job_id).ok().flatten());
+        let Some(job) = job else {
+            self.show_export_progress = false;
+            self.export_job_id = None;
+            return;
+        };
+        let active = job.status == "queued" || job.status == "processing";
+        if active {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+        let completed = job.status == "completed";
+        let result_path = if completed {
+            super::job_result_path(&job).map(|raw| {
+                if std::path::Path::new(&raw).is_absolute() {
+                    raw
+                } else {
+                    self.db
+                        .asset(&raw)
+                        .map(|pb| pb.to_string_lossy().to_string())
+                        .unwrap_or(raw)
+                }
+            })
+        } else {
+            None
+        };
+        let title = match job.status.as_str() {
+            "completed" => "Xuất video hoàn tất",
+            "failed" => "Xuất video thất bại",
+            "cancelled" => "Đã hủy xuất video",
+            _ => "Đang xuất video",
+        };
+        let mut reveal_path: Option<String> = None;
+        let mut copy_path = false;
+        let mut cancel_clicked = false;
+        let mut retry_clicked = false;
+        let mut close_clicked = false;
+        let mut open_config = false;
+        let (open, _) = sh::modal_shell(
+            ctx,
+            "export_progress_modal",
+            title,
+            Ic::Download,
+            560.0,
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(super::status_label(&job.status))
+                            .font(theme::font_semibold(15.0))
+                            .color(super::status_color(&job.status)),
+                    );
+                    ui.label(
+                        RichText::new(format!("{:.0}%", job.progress.clamp(0.0, 100.0)))
+                            .size(13.0)
+                            .color(theme::muted()),
+                    );
+                });
+                ui.add_space(8.0);
+                progress_bar(
+                    ui,
+                    (job.progress.clamp(0.0, 100.0) as f32 / 100.0).clamp(0.0, 1.0),
+                    super::status_color(&job.status),
+                );
+                ui.add_space(6.0);
+                if !job.step.is_empty() {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&job.step).size(12.5).color(theme::text()),
+                        )
+                        .wrap(),
+                    );
+                }
+                if !job.error.is_empty() {
+                    ui.add_space(6.0);
+                    ui.add(
+                        egui::Label::new(RichText::new(&job.error).size(12.5).color(theme::err()))
+                            .wrap(),
+                    );
+                }
+                if let Some(path) = &result_path {
+                    ui.add_space(8.0);
+                    ui.add(
+                        egui::Label::new(RichText::new(path).size(12.5).color(theme::ok()))
+                            .wrap(),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if icons::btn_small(
+                            ui,
+                            Some(Ic::FolderOpen),
+                            "Mở trong thư mục",
+                            Btn::Primary,
+                        ) {
+                            reveal_path = Some(path.clone());
+                        }
+                        if icons::btn_small(
+                            ui,
+                            Some(Ic::Copy),
+                            "Sao chép đường dẫn",
+                            Btn::Secondary,
+                        ) {
+                            copy_path = true;
+                        }
+                    });
+                }
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    if active
+                        && icons::btn_small(ui, Some(Ic::X), "Hủy xuất", Btn::Secondary)
+                    {
+                        cancel_clicked = true;
+                    }
+                    if (job.status == "failed" || job.status == "cancelled")
+                        && icons::btn_small(ui, Some(Ic::RotateCcw), "Thử lại", Btn::Primary)
+                    {
+                        retry_clicked = true;
+                    }
+                    if completed
+                        && icons::btn_small(ui, Some(Ic::Download), "Xuất video khác", Btn::Secondary)
+                    {
+                        open_config = true;
+                    }
+                    if icons::btn_small(ui, None, "Đóng", Btn::Secondary) {
+                        close_clicked = true;
+                    }
+                });
+            },
+        );
+        if !open {
+            close_clicked = true;
+        }
+        if let Some(path) = reveal_path {
+            Self::reveal_in_explorer(&path);
+        }
+        if copy_path {
+            if let Some(path) = &result_path {
+                ctx.copy_text(path.clone());
+            }
+        }
+        if cancel_clicked {
+            if let Err(e) = self.db.cancel_job(&job_id) {
+                self.toast_err(e);
+            }
+            self.refresh_jobs_for(&p.id);
+        }
+        if retry_clicked {
+            match self.db.retry_job(&job_id) {
+                Ok(new_id) => {
+                    self.export_job_id = Some(new_id);
+                    self.refresh_jobs_for(&p.id);
+                }
+                Err(e) => self.toast_err(e),
+            }
+        }
+        if open_config {
+            self.show_export_progress = false;
+            self.export_job_id = None;
+            self.show_export = true;
+        }
+        if close_clicked {
+            self.show_export_progress = false;
+            self.export_job_id = None;
         }
     }
 

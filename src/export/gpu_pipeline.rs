@@ -13,8 +13,13 @@
 //!   dùng decode CPU (không bật `-hwaccel`) để tránh lệch timestamp/thiết bị.
 //! - Lớp phụ (chỉ hard subtitle/text/image) được raster bằng resvg (SVG) rồi
 //!   composite trên GPU; không hỗ trợ glass/overlay/blend đặc biệt.
-//! - Audio chỉ tiếng gốc (không lồng tiếng/nhạc nền), encode AAC; phụ đề mềm
-//!   chưa hỗ trợ. Không phải zero-copy: frame đi qua CPU pipe (Level 3/4).
+//! - Encoder chọn qua `hardware::select_encoder` (phần cứng nếu probe được, vd
+//!   `h264_nvenc`, kèm decode phần cứng ưu tiên CUDA; nếu lỗi lúc chạy `render()`
+//!   tự fallback filter graph CPU). Nhiều clip dùng decode CPU.
+//! - Audio: tiếng gốc (kể cả EDL), lồng tiếng (mix/voiceover/dub, ducking) và
+//!   nhạc nền (loop/fade/ducking) dựng bằng FFmpeg filter_complex rồi encode
+//!   AAC như đường CPU; phụ đề mềm chưa hỗ trợ. Không phải zero-copy: frame đi
+//!   qua CPU pipe (Level 3/4).
 
 use std::collections::HashMap;
 use std::fs;
@@ -36,6 +41,13 @@ use crate::process::{self, hidden_command};
 pub enum GpuAttempt {
     Done(String),
     NotEligible(String),
+}
+
+struct TempGuard(PathBuf);
+impl Drop for TempGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 fn is_visible(l: &Layer, p: &Project, o: &ExportOptions) -> bool {
@@ -117,23 +129,6 @@ fn check_eligible(p: &Project, o: &ExportOptions, media: &Media) -> Result<(u32,
     }
     if video_count != 1 {
         return Err("GPU compositor v1 cần đúng 1 lớp video gốc".into());
-    }
-    if o.components.dubbing && p.features.dubbing && p.mix.mode != "original" {
-        return Err("GPU compositor v1 chưa hỗ trợ trộn lồng tiếng".into());
-    }
-    let music_active = o.components.music
-        && p.features.music
-        && p.music.iter().any(|m| {
-            !m.muted
-                && !m.asset.is_empty()
-                && m.volume > 0.0
-                && (media.duration.min(m.end) - m.start.max(0.0)) > 0.05
-        });
-    if music_active {
-        return Err("GPU compositor v1 chưa hỗ trợ nhạc nền".into());
-    }
-    if p.mix.mode == "dub" && o.components.dubbing && p.features.dubbing {
-        return Err("GPU compositor v1 chưa hỗ trợ mix mode dub".into());
     }
     let fps = if media.fps > 0.0 { media.fps } else { 30.0 };
     Ok((w as u32, h as u32, fps))
@@ -222,7 +217,16 @@ pub fn try_render(
         && p.features.original
         && media.has_audio
         && p.mix.mode != "dub";
+    let dub_enabled = o.components.dubbing && p.features.dubbing && p.mix.mode != "original";
+    let timeline = if dub_enabled {
+        audio_timeline(p, false)?
+    } else {
+        Vec::new()
+    };
     let thread_plan = config::thread_plan(o, choice.hardware);
+    let temp = db.root.join(format!("render-gpu-{}-{}", job_id, new_id()));
+    fs::create_dir_all(&temp).map_err(|e| e.to_string())?;
+    let _temp_guard = TempGuard(temp.clone());
 
     // Đường ra giống render(): ưu tiên export_dir, nếu không ghi vào assets.
     let mut out_dir: Option<PathBuf> = None;
@@ -335,58 +339,246 @@ pub fn try_render(
     enc_args.extend(str_vec(&["-r"]));
     enc_args.push(fps.to_string());
     enc_args.extend(str_vec(&["-i", "pipe:0"]));
-    let mut enc_audio_filter: Option<String> = None;
+    let mut enc_inputs = 1usize;
+    let mut enc_filters: Vec<String> = Vec::new();
+    let mut enc_audio = String::new();
+    let audio_desc;
+
+    // ---- Audio: lồng tiếng (trộn WAV trước bằng mix_dubbing) ----
+    let dub_wav: Option<String> = if dub_enabled && !timeline.is_empty() {
+        Some(crate::render::mix_dubbing(
+            db,
+            ffmpeg,
+            ffprobe,
+            &timeline,
+            p.mix.dub,
+            &temp,
+            job_id,
+        )?)
+    } else {
+        None
+    };
+
+    // ---- Audio: tiếng gốc (hỗ trợ EDL nhiều clip) ----
     if original {
         if !has_cuts {
-            enc_args.push("-i".into());
+            enc_args.extend(str_vec(&["-i"]));
             enc_args.push(src_path_s.clone());
+            let idx = enc_inputs;
+            enc_inputs += 1;
+            enc_filters.push(format!(
+                "[{}:a:0]aresample=48000,asetpts=N/SR/TB,volume={}[original]",
+                idx, p.mix.original
+            ));
+            enc_audio = "original".into();
         } else if clip_plan.len() == 1 {
             let (s, e) = clip_plan[0];
+            let len = (e - s).max(0.001);
             enc_args.extend(str_vec(&[
                 "-ss",
                 &format!("{:.6}", s),
                 "-t",
-                &format!("{:.6}", e - s),
+                &format!("{:.6}", len),
                 "-i",
             ]));
             enc_args.push(src_path_s.clone());
+            let idx = enc_inputs;
+            enc_inputs += 1;
+            enc_filters.push(format!(
+                "[{}:a:0]atrim=duration={:.6},asetpts=PTS-STARTPTS,aresample=48000,volume={}[original]",
+                idx, len, p.mix.original
+            ));
+            enc_audio = "original".into();
         } else {
+            let first_idx = enc_inputs;
             for (s, e) in &clip_plan {
+                let len = (e - s).max(0.001);
                 enc_args.extend(str_vec(&[
                     "-ss",
                     &format!("{:.6}", s),
                     "-t",
-                    &format!("{:.6}", e - s),
+                    &format!("{:.6}", len),
                     "-i",
                 ]));
                 enc_args.push(src_path_s.clone());
+                let idx = enc_inputs;
+                enc_inputs += 1;
+                enc_filters.push(format!(
+                    "[{}:a:0]atrim=duration={:.6},asetpts=PTS-STARTPTS[aclip{}]",
+                    idx,
+                    len,
+                    idx - first_idx
+                ));
             }
             let n = clip_plan.len();
-            let mut fg = String::new();
-            for k in 0..n {
-                fg.push_str(&format!("[{}:a]asetpts=PTS-STARTPTS[a{k}];", k + 1));
-            }
-            for k in 0..n {
-                fg.push_str(&format!("[a{k}]"));
-            }
-            fg.push_str(&format!("concat=n={n}:v=0:a=1[aout]"));
-            fg.push_str(&format!(";[aout]volume={}[aoutv]", p.mix.original));
-            enc_audio_filter = Some(fg);
+            let labels: String = (0..n)
+                .map(|k| format!("[aclip{}]", k))
+                .collect();
+            enc_filters.push(format!(
+                "{}concat=n={}:v=0:a=1,aresample=48000,volume={}[original]",
+                labels, n, p.mix.original
+            ));
+            enc_audio = "original".into();
         }
     }
-    enc_args.extend(str_vec(&["-map", "0:v:0"]));
-    if original {
-        if let Some(fg) = &enc_audio_filter {
-            enc_args.extend(str_vec(&["-filter_complex"]));
-            enc_args.push(fg.clone());
-            enc_args.extend(str_vec(&["-map", "[aoutv]"]));
+
+    // ---- Audio: trộn lồng tiếng (voiceover ducking hoặc amix) ----
+    if let Some(wav) = dub_wav {
+        enc_args.extend(str_vec(&["-i"]));
+        enc_args.push(wav);
+        let idx = enc_inputs;
+        enc_inputs += 1;
+        enc_filters.push(format!(
+            "[{}:a:0]aresample=48000,asetpts=N/SR/TB[dubmix]",
+            idx
+        ));
+        if !enc_audio.is_empty() {
+            if p.mix.mode == "voiceover" && !timeline.is_empty() {
+                let active: Vec<String> = timeline
+                    .iter()
+                    .map(|e| crate::render::duck_expr(e.start, e.end, p.mix.fade_in, p.mix.fade_out))
+                    .collect();
+                let amount = crate::render::balanced_max(&active);
+                let cur = enc_audio.clone();
+                enc_filters.push(format!(
+                    "[{}]volume='1-(1-{})*({})':eval=frame[ducked]",
+                    cur, p.mix.duck, amount
+                ));
+                enc_filters.push(
+                    "[ducked][dubmix]amix=inputs=2:normalize=0:duration=longest[aout]".into(),
+                );
+            } else {
+                let cur = enc_audio.clone();
+                enc_filters.push(format!(
+                    "[{}][dubmix]amix=inputs=2:normalize=0:duration=longest[aout]",
+                    cur
+                ));
+            }
+            enc_audio = "aout".into();
         } else {
-            enc_args.extend(str_vec(&["-map", "1:a:0"]));
-            if (p.mix.original - 1.0).abs() > 1e-6 {
-                enc_args.extend(str_vec(&["-af"]));
-                enc_args.push(format!("volume={}", p.mix.original));
+            enc_audio = "dubmix".into();
+        }
+    }
+
+    // ---- Audio: nhạc nền (loop/fade/ducking) ----
+    let music_tracks: Vec<&Music> = if p.features.music && o.components.music {
+        p.music
+            .iter()
+            .filter(|m| {
+                !m.muted
+                    && !m.asset.is_empty()
+                    && m.volume > 0.0
+                    && (duration.min(m.end) - m.start.max(0.0)) > 0.05
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if !music_tracks.is_empty() {
+        let speech = if !timeline.is_empty() {
+            let exprs: Vec<String> = timeline
+                .iter()
+                .map(|e| crate::render::duck_expr(e.start, e.end, p.mix.fade_in, p.mix.fade_out))
+                .collect();
+            crate::render::balanced_max(&exprs)
+        } else {
+            String::new()
+        };
+        let mut bus: Vec<String> = Vec::new();
+        for m in &music_tracks {
+            if is_library_file(&m.asset) {
+                let _ = crate::library::ensure_library_file(db, &m.asset)?;
+            }
+            let at = m.start.max(0.0);
+            let len = duration.min(m.end) - at;
+            let fin = m.fade_in.min(len / 2.0);
+            let fout = m.fade_out.min(len / 2.0);
+            let tag = format!("music{}", bus.len());
+            if m.r#loop {
+                enc_args.extend(str_vec(&["-stream_loop", "-1"]));
+            }
+            enc_args.extend(str_vec(&["-i"]));
+            enc_args.push(db.asset(&m.asset)?.to_string_lossy().to_string());
+            let idx = enc_inputs;
+            enc_inputs += 1;
+            let mut chain: Vec<String> = vec![
+                "aresample=48000".into(),
+                "aformat=channel_layouts=stereo".into(),
+                format!("atrim=duration={}", len),
+                "asetpts=N/SR/TB".into(),
+                format!("volume={}", m.volume),
+            ];
+            if fin > 0.0 {
+                chain.push(format!("afade=t=in:st=0:d={}", fin));
+            }
+            if fout > 0.0 {
+                chain.push(format!("afade=t=out:st={}:d={}", len - fout, fout));
+            }
+            if at > 0.0 {
+                let ms = (at * 1000.0).round() as i64;
+                chain.push(format!("adelay={}|{}", ms, ms));
+            }
+            if m.duck && !speech.is_empty() {
+                chain.push(format!(
+                    "volume='1-(1-{})*({})':eval=frame",
+                    m.duck_to, speech
+                ));
+            }
+            enc_filters.push(format!(
+                "[{}:a:0]{}[{}]",
+                idx,
+                chain.join(","),
+                tag
+            ));
+            bus.push(tag);
+        }
+        if !bus.is_empty() {
+            let mut music_out = bus[0].clone();
+            if bus.len() > 1 {
+                let labels: String = bus.iter().map(|x| format!("[{}]", x)).collect();
+                enc_filters.push(format!(
+                    "{}amix=inputs={}:normalize=0:duration=longest[musicbus]",
+                    labels,
+                    bus.len()
+                ));
+                music_out = "musicbus".into();
+            }
+            if !enc_audio.is_empty() {
+                let cur = enc_audio.clone();
+                enc_filters.push(format!(
+                    "[{}][{}]amix=inputs=2:normalize=0:duration=longest[withmusic]",
+                    cur, music_out
+                ));
+                enc_audio = "withmusic".into();
+            } else {
+                enc_audio = music_out;
             }
         }
+    }
+
+    if !enc_audio.is_empty() {
+        enc_filters.push(format!(
+            "[{}]apad,atrim=duration={},asetpts=N/SR/TB[final_audio]",
+            enc_audio, duration
+        ));
+        enc_audio = "final_audio".into();
+        audio_desc = if dub_enabled && !timeline.is_empty() {
+            "audio gốc + lồng tiếng + nhạc"
+        } else if !music_tracks.is_empty() {
+            "audio gốc + nhạc"
+        } else {
+            "audio gốc"
+        };
+    } else {
+        audio_desc = "không audio";
+    }
+
+    enc_args.extend(str_vec(&["-map", "0:v:0"]));
+    if !enc_audio.is_empty() {
+        enc_args.extend(str_vec(&["-filter_complex"]));
+        enc_args.push(enc_filters.join(";"));
+        enc_args.extend(str_vec(&["-map"]));
+        enc_args.push(format!("[{}]", enc_audio));
         enc_args.extend(str_vec(&["-c:a", "aac", "-b:a"]));
         enc_args.push(format!("{}k", o.audio_bitrate));
     } else {
@@ -445,7 +637,7 @@ pub fn try_render(
             step: Some(format!(
                 "GPU compositor wgpu ({}) · {} · decode {} → encode {}",
                 comp.info().adapter,
-                if original { "audio gốc" } else { "không audio" },
+                audio_desc,
                 hw_decoder.as_deref().unwrap_or("software"),
                 choice.encoder
             )),
@@ -735,7 +927,7 @@ pub fn try_render(
                 .or_else(|| d.as_f64())
         })
         .unwrap_or(0.0);
-    if audio_streams != usize::from(original)
+    if audio_streams != usize::from(!enc_audio.is_empty())
         || !actual_duration.is_finite()
         || (actual_duration - duration).abs() > 1.0 / fps + 1024.0 / 48000.0
     {
@@ -782,7 +974,7 @@ pub fn try_render(
         "smartRender": false,
         "smartRenderReason": "GPU compositor wgpu render đầy đủ (không stream-copy)",
         "videoMode": "encode",
-        "audioMode": if original { "encode" } else { "none" },
+        "audioMode": if !enc_audio.is_empty() { "encode" } else { "none" },
         "directRemux": false,
         "filterThreads": 0,
         "encoderThreads": thread_plan.encoder_threads,

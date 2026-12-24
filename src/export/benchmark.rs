@@ -353,6 +353,32 @@ pub fn run_with(cfg: BenchConfig, smoke: bool, root: PathBuf) -> Result<Value, S
             Some(false),
         ));
 
+        let hw_gpu = crate::export::hardware::available_hardware_encoders(&caps, "h264")
+            .into_iter()
+            .next()
+            .cloned();
+        let mut o_gpu_hw = o_gpu.clone();
+        o_gpu_hw.hardware = true;
+        if let Some(hw) = hw_gpu {
+            o_gpu_hw.hardware_encoder = hw.name.clone();
+            scenarios.push(run_scenario(
+                &db,
+                "gpu_compositor_hardware_optional",
+                "GPU compositor wgpu + encoder phần cứng H.264 đã probe (decode phần cứng ưu tiên NVENC→CUDA), tự fallback filter CPU nếu lỗi",
+                &p_sub,
+                &o_gpu_hw,
+                "bench-gpu-hw",
+                Some(false),
+            ));
+        } else {
+            scenarios.push(skipped_scenario(
+                "gpu_compositor_hardware_optional",
+                "GPU compositor + encoder phần cứng",
+                "Không có encoder phần cứng H.264 khả dụng trên máy này (probe thất bại hoặc FFmpeg không hỗ trợ)",
+                &o_gpu_hw,
+            ));
+        }
+
         let mut o_limited = o_sub.clone();
         o_limited.threads = 2.0;
         scenarios.push(run_scenario(
@@ -426,6 +452,17 @@ pub fn run_with(cfg: BenchConfig, smoke: bool, root: PathBuf) -> Result<Value, S
                 &o_mix,
                 "bench-smart-audio",
                 Some(true),
+            ));
+            let mut o_gpu_mix = o_mix.clone();
+            o_gpu_mix.gpu_compositor = true;
+            scenarios.push(run_scenario(
+                &db,
+                "gpu_compositor_audio_mix",
+                "GPU compositor wgpu + trộn audio gốc và nhạc nền (loop/fade/ducking) bằng filter_complex",
+                &p_mix,
+                &o_gpu_mix,
+                "bench-gpu-audio-mix",
+                Some(false),
             ));
         }
 

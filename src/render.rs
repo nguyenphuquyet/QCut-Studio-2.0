@@ -600,8 +600,22 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
                 gpu_compositor_fallback = Some(reason);
             }
             Err(e) => {
-                let _ = fs::remove_dir_all(&temp);
-                return Err(e);
+                // Tự fallback về đường filter graph CPU (có retry hardware → CPU riêng)
+                // thay vì làm hỏng job; trừ khi người dùng đã hủy.
+                if e == "Đã hủy" {
+                    let _ = fs::remove_dir_all(&temp);
+                    return Err(e);
+                }
+                let _ = db.job_update(
+                    job_id,
+                    crate::db::JobPatch {
+                        step: Some(format!(
+                            "GPU compositor lỗi — chuyển sang filter CPU: {e}"
+                        )),
+                        ..Default::default()
+                    },
+                );
+                gpu_compositor_fallback = Some(format!("GPU pipeline lỗi: {e}"));
             }
         }
     }

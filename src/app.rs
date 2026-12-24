@@ -287,8 +287,12 @@ pub struct App {
     dash_create_open: bool,
     feature_menu: bool,
     show_jobs: bool,
-    /// Hộp thoại "Xuất video" (mở từ nút Xuất trên header).
+    /// Hộp thoại "Xuất video" (cấu hình, mở từ nút Xuất trên header).
     show_export: bool,
+    /// Hộp thoại tiến trình/kết quả xuất video (mở sau khi bấm nút Xuất video).
+    show_export_progress: bool,
+    /// Job export đang theo dõi trong hộp thoại tiến trình.
+    export_job_id: Option<String>,
     tl_sel: TlSel,
     /// Menu chuột phải trên clip video: (vị trí màn hình, id clip, thời điểm timeline).
     video_ctx: Option<(Pos2, String, f64)>,
@@ -1007,6 +1011,8 @@ impl App {
             feature_menu: false,
             show_jobs: false,
             show_export: false,
+            show_export_progress: false,
+            export_job_id: None,
             tl_sel: TlSel::None,
             video_ctx: None,
             video_clip_index: None,
@@ -1178,6 +1184,8 @@ impl App {
                 self.feature_menu = false;
                 self.show_jobs = false;
                 self.show_export = false;
+                self.show_export_progress = false;
+                self.export_job_id = None;
                 self.preview_zoom = 1.0;
                 self.timeline_zoom = 1.0;
                 self.playing = false;
@@ -1199,6 +1207,8 @@ impl App {
         self.auto_pipeline = None;
         self.header_rename = false;
         self.show_export = false;
+        self.show_export_progress = false;
+        self.export_job_id = None;
         self.video_ctx = None;
         self.video_clip_index = None;
         self.layer_drag = None;
@@ -1298,16 +1308,20 @@ impl App {
         ok
     }
 
-    fn enqueue_for(&mut self, p: &mut Project, kind: &str, payload: Value) {
+    fn enqueue_for(&mut self, p: &mut Project, kind: &str, payload: Value) -> Option<String> {
         if !self.save_current(p, false) {
-            return;
+            return None;
         }
         match self.db.enqueue(&p.id, kind, payload) {
-            Ok(_) => {
+            Ok(id) => {
                 self.refresh_jobs_for(&p.id);
                 self.toast(format!("Đã xếp hàng: {}", kind_label(kind)));
+                Some(id)
             }
-            Err(e) => self.toast_err(e),
+            Err(e) => {
+                self.toast_err(e);
+                None
+            }
         }
     }
 

@@ -1864,7 +1864,7 @@ impl App {
         card(ui, "Engine xuất & phần cứng", |ui| {
             note(
                 ui,
-                "Engine: FFmpeg CLI + control plane trong ứng dụng. Năng lực phần cứng được probe thật (encode thử vài frame / decode thử trên media nguồn) và luôn fallback CPU nếu lỗi. Bản này không dùng GPU compositing/wgpu và không có zero-copy native decoder→encoder.",
+                "Engine: FFmpeg CLI + control plane trong ứng dụng. Năng lực phần cứng được probe thật (encode thử vài frame / decode thử trên media nguồn) và luôn fallback CPU nếu lỗi. Có thể bật GPU compositor wgpu/WGSL (tự fallback filter CPU nếu cấu hình chưa hỗ trợ); chưa có zero-copy native decoder→encoder.",
                 theme::muted(),
                 12.0,
             );
@@ -1982,8 +1982,6 @@ impl App {
         ui.add_space(10.0);
 
         let mut new_res: Option<String> = None;
-        let mut enqueue_clicked = false;
-        let mut open_tools = false;
         card(ui, "Thiết lập xuất video", |ui| {
             field(ui, "Preset nhanh", |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -2274,44 +2272,9 @@ impl App {
                 &mut self.export.gpu_compositor,
                 "Dùng GPU compositor wgpu/WGSL khi cấu hình hỗ trợ (tự fallback filter CPU nếu chưa hỗ trợ)",
             );
-            ui.add_space(4.0);
-            let dir_text = if self.settings.export_dir.is_empty() {
-                "(mặc định trong Cài đặt)".to_string()
-            } else {
-                self.settings.export_dir.clone()
-            };
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Thư mục lưu").color(theme::muted()));
-                ui.label(RichText::new(&dir_text).size(12.0).color(theme::text()));
-                if ui.small_button("Đổi trong Cài đặt...").clicked() {
-                    open_tools = true;
-                }
-            });
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                if action_button(ui, "Xuất video") {
-                    enqueue_clicked = true;
-                }
-                ui.label(
-                    RichText::new("Tác vụ xuất dùng ảnh chụp dự án hiện tại; có thể hủy trong Hàng đợi tác vụ trên thanh tiêu đề.")
-                        .size(12.0)
-                        .color(theme::muted()),
-                );
-            });
         });
         if let Some(res) = new_res {
             apply_export_resolution(&mut self.export, &res, p.canvas.width, p.canvas.height);
-        }
-        if open_tools {
-            self.open_settings(Some(SettingsTab::Tools));
-        }
-        if enqueue_clicked {
-            if p.media.is_none() {
-                self.toast_err("Hãy nhập media trước khi xuất video.");
-            } else {
-                let payload = json!({ "options": self.export.clone() });
-                self.enqueue_for(p, "export", payload);
-            }
         }
         ui.add_space(10.0);
 
