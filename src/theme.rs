@@ -40,26 +40,26 @@ fn c(dark: [u8; 3], light: [u8; 3]) -> Color32 {
 
 /// Main application background.
 pub fn bg() -> Color32 {
-    c([10, 10, 11], [226, 228, 232])
+    c([9, 9, 10], [232, 234, 237])
 }
 /// Canvas/stage background behind the preview.
 pub fn stage() -> Color32 {
-    c([26, 26, 28], [255, 255, 255])
+    c([24, 24, 27], [255, 255, 255])
 }
 /// Panel and header surface.
 pub fn panel() -> Color32 {
-    c([26, 26, 28], [255, 255, 255])
+    c([24, 24, 27], [255, 255, 255])
 }
 /// Secondary raised surface.
 pub fn panel2() -> Color32 {
-    c([36, 36, 39], [242, 243, 245])
+    c([36, 36, 41], [243, 244, 246])
 }
 /// Third-level surface (hover, chips).
 pub fn panel3() -> Color32 {
-    c([50, 50, 55], [230, 232, 236])
+    c([50, 50, 57], [231, 233, 237])
 }
 pub fn line() -> Color32 {
-    c([42, 42, 46], [228, 230, 234])
+    c([40, 40, 46], [229, 231, 235])
 }
 pub fn line_strong() -> Color32 {
     c([72, 72, 79], [196, 199, 206])
@@ -72,7 +72,7 @@ pub fn muted() -> Color32 {
 }
 /// Bright accent used for active highlights, icons and outlines.
 pub fn accent() -> Color32 {
-    c([34, 207, 222], [0, 143, 158])
+    c([0, 218, 232], [0, 143, 158])
 }
 /// Secondary / lighter accent (gradient end, highlights).
 pub fn accent2() -> Color32 {
@@ -80,10 +80,14 @@ pub fn accent2() -> Color32 {
 }
 /// Primary solid button color (mapped from the old purple token).
 pub fn primary() -> Color32 {
-    c([0, 163, 180], [0, 151, 168])
+    c([0, 205, 220], [0, 190, 205])
 }
 pub fn primary_hover() -> Color32 {
-    c([18, 186, 204], [0, 128, 143])
+    c([74, 228, 238], [0, 172, 187])
+}
+/// Chữ/biểu tượng đặt trên nút primary (nền cyan sáng).
+pub fn on_primary() -> Color32 {
+    Color32::from_rgb(6, 24, 28)
 }
 pub fn accent_soft() -> Color32 {
     if is_dark() {
@@ -125,7 +129,7 @@ pub fn shadow() -> Color32 {
     }
 }
 pub fn preview_bg() -> Color32 {
-    c([8, 9, 11], [255, 255, 255])
+    c([14, 14, 16], [245, 246, 248])
 }
 
 pub fn font(size: f32) -> FontId {
@@ -199,33 +203,33 @@ pub fn apply_style(ctx: &Context) {
         w.noninteractive.weak_bg_fill = panel;
         w.noninteractive.bg_stroke = Stroke::new(1.0, line);
         w.noninteractive.fg_stroke = Stroke::new(1.0, muted);
-        w.noninteractive.corner_radius = egui::CornerRadius::same(6);
+        w.noninteractive.corner_radius = egui::CornerRadius::same(8);
 
         w.inactive.bg_fill = panel2;
         w.inactive.weak_bg_fill = panel2;
         w.inactive.bg_stroke = Stroke::NONE;
         w.inactive.fg_stroke = Stroke::new(1.0, text);
-        w.inactive.corner_radius = egui::CornerRadius::same(4);
+        w.inactive.corner_radius = egui::CornerRadius::same(8);
 
         w.hovered.bg_fill = panel3;
         w.hovered.weak_bg_fill = panel3;
         w.hovered.bg_stroke = Stroke::new(1.0, line_strong);
         w.hovered.fg_stroke = Stroke::new(1.0, text);
-        w.hovered.corner_radius = egui::CornerRadius::same(4);
+        w.hovered.corner_radius = egui::CornerRadius::same(8);
         w.hovered.expansion = 0.0;
 
         w.active.bg_fill = accent_soft;
         w.active.weak_bg_fill = accent_soft;
         w.active.bg_stroke = Stroke::new(1.0, accent_line);
         w.active.fg_stroke = Stroke::new(1.0, accent);
-        w.active.corner_radius = egui::CornerRadius::same(4);
+        w.active.corner_radius = egui::CornerRadius::same(8);
         w.active.expansion = 0.0;
 
         w.open.bg_fill = panel3;
         w.open.weak_bg_fill = panel3;
         w.open.bg_stroke = Stroke::new(1.0, accent_line);
         w.open.fg_stroke = Stroke::new(1.0, text);
-        w.open.corner_radius = egui::CornerRadius::same(4);
+        w.open.corner_radius = egui::CornerRadius::same(8);
 
         v.selection.bg_fill = if dark {
             Color32::from_rgba_unmultiplied(34, 207, 222, 110)

@@ -1333,6 +1333,41 @@ fn project_date(raw: &str) -> String {
     }
 }
 
+/// Nền chuyển màu bo góc cho ô "Dự án mới".
+fn paint_hero(painter: &egui::Painter, r: Rect, hovered: bool) {
+    const RAD: f32 = 14.0;
+    let lift = if hovered { 18 } else { 0 };
+    let color = |x: f32| {
+        let t = ((x - r.left()) / r.width().max(1.0)).clamp(0.0, 1.0);
+        let mix = |a: f32, b: f32| (a + (b - a) * t) as u8;
+        Color32::from_rgb(
+            mix(0.0, 66.0).saturating_add(lift),
+            mix(166.0, 82.0).saturating_add(lift),
+            mix(184.0, 214.0).saturating_add(lift),
+        )
+    };
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(r.center(), color(r.center().x));
+    let corners = [
+        (Pos2::new(r.right() - RAD, r.top() + RAD), -90.0_f32),
+        (Pos2::new(r.right() - RAD, r.bottom() - RAD), 0.0),
+        (Pos2::new(r.left() + RAD, r.bottom() - RAD), 90.0),
+        (Pos2::new(r.left() + RAD, r.top() + RAD), 180.0),
+    ];
+    for (center, start) in corners {
+        for step in 0..=8 {
+            let angle = (start + step as f32 * 90.0 / 8.0).to_radians();
+            let p = Pos2::new(center.x + RAD * angle.cos(), center.y + RAD * angle.sin());
+            mesh.colored_vertex(p, color(p.x));
+        }
+    }
+    let n = mesh.vertices.len() as u32 - 1;
+    for i in 1..=n {
+        mesh.add_triangle(0, i, i % n + 1);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 fn project_card(
     ui: &mut Ui,
     sum: &ProjectSummary,
@@ -1740,13 +1775,8 @@ impl super::App {
                         // Create area: cả banner là nút tạo dự án.
                         let avail_w = ui.available_width();
                         let (area, banner) =
-                            ui.allocate_exact_size(Vec2::new(avail_w, 120.0), Sense::click());
-                        let fill = if banner.hovered() {
-                            theme::primary_hover()
-                        } else {
-                            theme::primary()
-                        };
-                        ui.painter().rect_filled(area, CornerRadius::same(8), fill);
+                            ui.allocate_exact_size(Vec2::new(avail_w, 156.0), Sense::click());
+                        paint_hero(ui.painter(), area, banner.hovered());
                         let c = area.center();
                         paint_icon_center(
                             ui,
