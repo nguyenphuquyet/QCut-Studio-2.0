@@ -154,6 +154,7 @@ fn scenario_config(o: &ExportOptions) -> Value {
         "hardware": o.hardware,
         "hardwareEncoder": o.hardware_encoder,
         "subtitleMode": o.subtitle_mode,
+        "fastFilter": o.fast_filter,
     })
 }
 
