@@ -2280,10 +2280,6 @@ impl App {
                     12.0,
                 );
             }
-            ui.checkbox(
-                &mut self.export.fast_filter,
-                "Dùng filter nhanh (fast-path) khi đủ điều kiện (mặc định tắt; tự fallback filter đầy đủ nếu không an toàn)",
-            );
         });
         if let Some(res) = new_res {
             apply_export_resolution(&mut self.export, &res, p.canvas.width, p.canvas.height);

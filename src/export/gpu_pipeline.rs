@@ -986,9 +986,6 @@ pub fn try_render(
         "fallbackReason": choice.fallback_reason,
         "hardwareAcceleration": if choice.hardware || hw_decoder.is_some() { "hardware" } else { "software" },
         "resources": resources,
-        "filterPath": "gpu-compositor",
-        "fastFilterRequested": crate::render::fast_filter_requested(o),
-        "fastFilterFallback": "GPU compositor pipeline được chọn trước filter CPU",
     });
     Ok(GpuAttempt::Done(
         serde_json::to_string(&json!({

@@ -768,302 +768,6 @@ impl<'a> RenderCtx<'a> {
     }
 }
 
-// ---------- Fast filter path (video identity + phụ đề hard) ----------
-
-/// Quyết định bật fast-path từ option + env; env hợp lệ sẽ ghi đè option để dễ so sánh.
-fn fast_filter_requested_from(option: bool, env_value: Option<&str>) -> bool {
-    if let Some(raw) = env_value {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "1" | "true" | "on" | "yes" => return true,
-            "0" | "false" | "off" | "no" => return false,
-            _ => {}
-        }
-    }
-    option
-}
-
-pub(crate) fn fast_filter_requested(o: &ExportOptions) -> bool {
-    let env = std::env::var("QCUT_FAST_FILTER").ok();
-    fast_filter_requested_from(o.fast_filter, env.as_deref())
-}
-
-fn parse_rate_value(value: Option<&Value>) -> Option<f64> {
-    let v = value?;
-    if let Some(n) = v.as_f64() {
-        return (n.is_finite() && n > 0.0).then_some(n);
-    }
-    let s = v.as_str()?.trim();
-    if let Some((a, b)) = s.split_once('/') {
-        let a = a.trim().parse::<f64>().ok()?;
-        let b = b.trim().parse::<f64>().ok()?;
-        if a.is_finite() && b.is_finite() && a > 0.0 && b > 0.0 {
-            Some(a / b)
-        } else {
-            None
-        }
-    } else {
-        let n = s.parse::<f64>().ok()?;
-        (n.is_finite() && n > 0.0).then_some(n)
-    }
-}
-
-fn parse_aspect_ratio(value: &str) -> Option<(f64, f64)> {
-    let parts: Vec<&str> = value
-        .trim()
-        .split(|c| c == ':' || c == '/')
-        .collect();
-    if parts.len() != 2 {
-        return None;
-    }
-    let a = parts[0].trim().parse::<f64>().ok()?;
-    let b = parts[1].trim().parse::<f64>().ok()?;
-    if a.is_finite() && b.is_finite() && a > 0.0 && b > 0.0 {
-        Some((a, b))
-    } else {
-        None
-    }
-}
-
-fn fast_color_allowed(value: &str, allowed: &[&str]) -> bool {
-    let v = value.trim().to_ascii_lowercase();
-    if v.is_empty() || v == "unknown" || v == "unspecified" {
-        return true;
-    }
-    allowed.iter().any(|a| *a == v)
-}
-
-fn check_probe_rotation(v: &Value) -> Result<(), String> {
-    if let Some(rot) = v.get("tags").and_then(|t| t.get("rotate")) {
-        let deg = if let Some(n) = rot.as_f64() {
-            n
-        } else if let Some(s) = rot.as_str() {
-            s.trim()
-                .parse::<f64>()
-                .map_err(|_| "rotation metadata không xác minh được".to_string())?
-        } else {
-            return Err("rotation metadata không xác minh được".into());
-        };
-        if deg.abs() > 0.01 {
-            return Err(format!("nguồn có rotation metadata {}°", deg));
-        }
-    }
-    if let Some(list) = v.get("side_data_list").and_then(Value::as_array) {
-        for sd in list {
-            if let Some(rot) = sd.get("rotation") {
-                let deg = if let Some(n) = rot.as_f64() {
-                    n
-                } else if let Some(s) = rot.as_str() {
-                    s.trim()
-                        .parse::<f64>()
-                        .map_err(|_| "rotation metadata không xác minh được".to_string())?
-                } else {
-                    return Err("rotation metadata không xác minh được".into());
-                };
-                if deg.abs() > 0.01 {
-                    return Err(format!("nguồn có rotation metadata {}°", deg));
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Trả `Ok(())` nếu đủ cả 10 điều kiện an toàn để dùng filter rút gọn:
-/// `[0:v]format=yuv420p` + (một) overlay phụ đề hard; ngược lại trả lý do fallback.
-#[allow(clippy::too_many_arguments)]
-fn evaluate_fast_filter(
-    p: &Project,
-    o: &ExportOptions,
-    media: &Media,
-    visible_layers: &[&Layer],
-    out_w: f64,
-    out_h: f64,
-    duration: f64,
-    fps: f64,
-    bit_depth: u32,
-    encoder: &str,
-    probe: Result<&Value, &str>,
-    requested: bool,
-) -> Result<(), String> {
-    if !requested {
-        return Err("fast-path đang tắt (mặc định)".into());
-    }
-    if !duration.is_finite() || duration <= 0.0 {
-        return Err("thời lượng không hợp lệ".into());
-    }
-    if media.width <= 1.0 || media.height <= 1.0 {
-        return Err("nguồn không có kích thước video hợp lệ".into());
-    }
-    if bit_depth >= 10 {
-        return Err("xuất 10-bit không dùng fast-path".into());
-    }
-    if crate::export::hardware::is_vaapi_encoder(encoder) {
-        return Err("encoder VAAPI cần format nv12/hwupload".into());
-    }
-    if !p.video_is_full_source() {
-        return Err("timeline đã cắt/xoá hoặc không phủ toàn bộ nguồn".into());
-    }
-    if (out_w - media.width).abs() > 0.5 || (out_h - media.height).abs() > 0.5 {
-        return Err(format!(
-            "độ phân giải output {}x{} khác nguồn {}x{}",
-            out_w, out_h, media.width, media.height
-        ));
-    }
-    if (p.canvas.width - out_w).abs() > 0.5 || (p.canvas.height - out_h).abs() > 0.5 {
-        return Err("canvas khác kích thước output/nguồn".into());
-    }
-    let mut video_count = 0usize;
-    let mut subtitle_count = 0usize;
-    for l in visible_layers {
-        match l.kind.as_str() {
-            "video" => {
-                video_count += 1;
-                if l.x.abs() > 1e-6
-                    || l.y.abs() > 1e-6
-                    || (l.width - out_w).abs() > 0.5
-                    || (l.height - out_h).abs() > 0.5
-                    || (l.scale - 1.0).abs() > 1e-6
-                    || l.rotation.abs() > 1e-6
-                    || (l.opacity - 1.0).abs() > 1e-6
-                    || l.flip_h
-                    || l.flip_v
-                {
-                    return Err("lớp video có biến đổi vị trí/kích thước/rotation/opacity/flip".into());
-                }
-                if l.start > 1e-6 || l.end < duration - 1e-6 {
-                    return Err("lớp video không phủ hết thời lượng timeline".into());
-                }
-            }
-            "subtitle" => {
-                subtitle_count += 1;
-                if subtitle_count > 1 {
-                    return Err("có nhiều hơn 1 lớp phụ đề hard".into());
-                }
-                if o.subtitle_mode != "hard" {
-                    return Err("lớp phụ đề không dùng chế độ hard".into());
-                }
-                if !o.components.subtitle || !p.features.subtitle {
-                    return Err("phụ đề đang tắt trong thành phần/tính năng".into());
-                }
-            }
-            other => {
-                return Err(format!("có lớp '{}' không hỗ trợ fast-path", other));
-            }
-        }
-    }
-    if video_count != 1 {
-        return Err("cần đúng 1 lớp video gốc hiển thị".into());
-    }
-    let info = match probe {
-        Ok(v) => v,
-        Err(e) => return Err(format!("không probe được nguồn: {e}")),
-    };
-    let streams = info
-        .get("streams")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "probe nguồn thiếu streams".to_string())?;
-    let video_streams: Vec<&Value> = streams
-        .iter()
-        .filter(|s| s.get("codec_type").and_then(Value::as_str) == Some("video"))
-        .collect();
-    if video_streams.len() != 1 {
-        return Err(format!(
-            "nguồn có {} video stream (cần đúng 1)",
-            video_streams.len()
-        ));
-    }
-    let v = video_streams[0];
-    let pw = v
-        .get("width")
-        .and_then(Value::as_f64)
-        .ok_or_else(|| "probe thiếu width".to_string())?;
-    let ph = v
-        .get("height")
-        .and_then(Value::as_f64)
-        .ok_or_else(|| "probe thiếu height".to_string())?;
-    if (pw - out_w).abs() > 0.5 || (ph - out_h).abs() > 0.5 {
-        return Err(format!(
-            "kích thước probe {}x{} khác output {}x{}",
-            pw, ph, out_w, out_h
-        ));
-    }
-    let pix = v.get("pix_fmt").and_then(Value::as_str).unwrap_or("");
-    if pix != "yuv420p" {
-        return Err(format!("pix_fmt nguồn '{}' khác yuv420p", pix));
-    }
-    let sar = v
-        .get("sample_aspect_ratio")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    if sar.is_empty() {
-        return Err("SAR không xác minh được (probe thiếu sample_aspect_ratio)".into());
-    }
-    let (sn, sd) = parse_aspect_ratio(sar)
-        .ok_or_else(|| format!("SAR không xác minh được: '{}'", sar))?;
-    if (sn / sd - 1.0).abs() > 0.01 {
-        return Err(format!("SAR '{}' khác 1:1", sar));
-    }
-    let dar = v
-        .get("display_aspect_ratio")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    if !dar.is_empty() {
-        let (dn, dd) = parse_aspect_ratio(dar)
-            .ok_or_else(|| format!("DAR không xác minh được: '{}'", dar))?;
-        if (dn / dd - out_w / out_h).abs() > 0.01 {
-            return Err(format!("DAR '{}' khác tỉ lệ output", dar));
-        }
-    }
-    check_probe_rotation(v)?;
-    let r_fps = parse_rate_value(v.get("r_frame_rate"))
-        .ok_or_else(|| "không xác minh được r_frame_rate".to_string())?;
-    let avg_fps = parse_rate_value(v.get("avg_frame_rate"))
-        .ok_or_else(|| "không xác minh được avg_frame_rate".to_string())?;
-    if (r_fps - avg_fps).abs() > 0.01 {
-        return Err(format!(
-            "nguồn VFR: r_frame_rate {} khác avg_frame_rate {}",
-            r_fps, avg_fps
-        ));
-    }
-    if (fps - r_fps).abs() > 0.01 {
-        return Err(format!("FPS đích {} khác FPS nguồn {}", fps, r_fps));
-    }
-    let range = v
-        .get("color_range")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if !fast_color_allowed(range, &["tv"]) {
-        return Err(format!("color_range '{}' không an toàn", range));
-    }
-    let space = v
-        .get("color_space")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if !fast_color_allowed(
-        space,
-        &["bt709", "bt601", "bt470bg", "smpte170m", "smpte240m"],
-    ) {
-        return Err(format!("color_space '{}' không an toàn", space));
-    }
-    let transfer = v
-        .get("color_transfer")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if !fast_color_allowed(transfer, &["bt709", "bt601", "smpte170m", "linear"]) {
-        return Err(format!("color_transfer '{}' không an toàn", transfer));
-    }
-    let primaries = v
-        .get("color_primaries")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if !fast_color_allowed(primaries, &["bt709", "bt470bg", "smpte170m", "smpte240m"]) {
-        return Err(format!("color_primaries '{}' không an toàn", primaries));
-    }
-    Ok(())
-}
-
 pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<String, String> {
     let Some(media) = p.media.as_ref() else {
         return Err("Hãy import media trước khi export".into());
@@ -1202,57 +906,14 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
     let mut fallback_reason = choice.fallback_reason.clone();
     let src_path = db.asset(&media.file)?;
 
-    // Probe metadata màu của nguồn một lần cho cả fast-path và filter graph cũ.
-    let source_probe: Result<Value, String> = if copy_video {
-        Err("stream-copy".into())
-    } else {
-        process::probe(db, &ffprobe, &src_path)
-    };
+    // Probe metadata màu của nguồn một lần cho filter graph.
     let color_spec = if copy_video {
         ColorSpec::fallback(w, h)
     } else {
-        match &source_probe {
-            Ok(info) => ColorSpec::from_probe(info, w, h),
+        match process::probe(db, &ffprobe, &src_path) {
+            Ok(info) => ColorSpec::from_probe(&info, w, h),
             Err(_) => ColorSpec::fallback(w, h),
         }
-    };
-    // Quyết định fast-path filter rút gọn (mặc định tắt; env QCUT_FAST_FILTER ghi đè).
-    let fast_requested = fast_filter_requested(o);
-    let mut fast_filter_fallback = String::new();
-    let mut use_fast_filter = false;
-    if copy_video {
-        fast_filter_fallback = "không áp dụng cho stream-copy/Smart Render".into();
-    } else if fast_requested {
-        let probe_arg = match &source_probe {
-            Ok(v) => Ok(v),
-            Err(e) => Err(e.as_str()),
-        };
-        match evaluate_fast_filter(
-            p,
-            o,
-            media,
-            &visible_layers,
-            w,
-            h,
-            duration,
-            fps,
-            bit_depth,
-            &choice.encoder,
-            probe_arg,
-            fast_requested,
-        ) {
-            Ok(()) => use_fast_filter = true,
-            Err(reason) => fast_filter_fallback = reason,
-        }
-    } else {
-        fast_filter_fallback = "fast-path đang tắt (mặc định hoặc QCUT_FAST_FILTER=0)".into();
-    }
-    let filter_path = if copy_video {
-        "stream-copy"
-    } else if use_fast_filter {
-        "fast"
-    } else {
-        "legacy"
     };
 
     // Direct remux: khi video đã stream-copy và audio gốc giữ nguyên (không mix/volume/nhạc/lồng tiếng),
@@ -1333,25 +994,16 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
         clips.len().max(1) as i64
     };
     let thread_plan = crate::export::config::thread_plan(o, encoder_is_hw);
-    let mut prep_step = format!(
-        "Chuẩn bị xuất · {} · filter {} · decode {} · encode {}",
+    let prep_step = format!(
+        "Chuẩn bị xuất · {} · decode {} · encode {}",
         if copy_video {
             "Smart Render (stream copy)"
         } else {
             "Render"
         },
-        match filter_path {
-            "fast" => "nhanh (fast-path)",
-            "stream-copy" => "stream-copy",
-            _ => "đầy đủ",
-        },
         hw_decoder.as_deref().unwrap_or("CPU"),
         encoder_name
     );
-    if !use_fast_filter && !copy_video {
-        let short: String = fast_filter_fallback.chars().take(140).collect();
-        prep_step.push_str(&format!(" · lý do: {}", short));
-    }
     let _ = db.job_update(
         job_id,
         crate::db::JobPatch {
@@ -1384,12 +1036,7 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
         source_audio: "0:a:0".into(),
         color: color_spec.clone(),
     };
-    if use_fast_filter {
-        let label = ctx.label();
-        ctx.filters
-            .push(format!("[0:v]format=yuv420p[{}]", label));
-        ctx.current = label;
-    } else if !copy_video {
+    if !copy_video {
         ctx.filters.push(format!(
             "color=c=black:s={}x{}:r={}:d={},format=yuv420p{}[base]",
             w,
@@ -1415,14 +1062,6 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
                     .unwrap_or(false)
                 || (l.kind == "video" && !o.components.video)
             {
-                continue;
-            }
-            if use_fast_filter {
-                // Video identity đã nằm ở [0:v]format=yuv420p; eligibility chỉ cho phép
-                // tối đa 1 subtitle hard (các layer khác đều bị từ chối).
-                if l.kind == "subtitle" && o.subtitle_mode == "hard" && !p.segments.is_empty() {
-                    ctx.add_subtitle_track(l)?;
-                }
                 continue;
             }
             if l.kind == "video" && media.width > 0.0 {
@@ -2102,9 +1741,6 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
             "resources": resource_metrics,
             "gpuCompositorRequested": o.gpu_compositor,
             "gpuCompositorFallback": gpu_compositor_fallback,
-            "filterPath": filter_path,
-            "fastFilterRequested": fast_requested,
-            "fastFilterFallback": fast_filter_fallback,
         });
         Ok(serde_json::to_string(&json!({
             "file": if saved_to.is_empty() { output.clone() } else { String::new() },
@@ -2178,96 +1814,6 @@ mod tests {
         assert_eq!(raster.h, 64);
         assert_eq!(raster.rgba_premul.len(), 64 * 64 * 4);
         assert!(raster.rgba_premul.iter().any(|v| *v > 0));
-    }
-
-    // ---------- Fast filter path tests ----------
-
-    struct FastFixture {
-        p: Project,
-        m: Media,
-        v: Layer,
-        s: Layer,
-        o: ExportOptions,
-    }
-
-    fn fast_probe() -> Value {
-        json!({
-            "streams": [{
-                "codec_type": "video",
-                "width": 1920,
-                "height": 1080,
-                "pix_fmt": "yuv420p",
-                "sample_aspect_ratio": "1:1",
-                "display_aspect_ratio": "16:9",
-                "r_frame_rate": "30/1",
-                "avg_frame_rate": "30/1",
-                "color_range": "tv",
-                "color_space": "bt709",
-                "color_transfer": "bt709",
-                "color_primaries": "bt709"
-            }]
-        })
-    }
-
-    fn fast_fixture() -> FastFixture {
-        let m = Media {
-            file: "a.mp4".into(),
-            name: "a.mp4".into(),
-            duration: 30.0,
-            width: 1920.0,
-            height: 1080.0,
-            fps: 30.0,
-            codec: "h264".into(),
-            has_audio: true,
-            thumbnail: String::new(),
-            waveform: Vec::new(),
-        };
-        let mut p = create_project("Fast");
-        p.media = Some(m.clone());
-        p.canvas = Canvas {
-            width: 1920.0,
-            height: 1080.0,
-        };
-        p.features.subtitle = true;
-        p.features.original = true;
-        let v = Layer {
-            kind: "video".into(),
-            x: 0.0,
-            y: 0.0,
-            width: 1920.0,
-            height: 1080.0,
-            scale: 1.0,
-            rotation: 0.0,
-            opacity: 1.0,
-            start: 0.0,
-            end: 30.0,
-            ..Default::default()
-        };
-        let s = Layer {
-            kind: "subtitle".into(),
-            start: 0.0,
-            end: 30.0,
-            ..Default::default()
-        };
-        let o = ExportOptions::default();
-        FastFixture { p, m, v, s, o }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn eval_fast(
-        f: &FastFixture,
-        layers: &[&Layer],
-        out_w: f64,
-        out_h: f64,
-        fps: f64,
-        bit_depth: u32,
-        encoder: &str,
-        probe: Result<&Value, &str>,
-        requested: bool,
-    ) -> Result<(), String> {
-        evaluate_fast_filter(
-            &f.p, &f.o, &f.m, layers, out_w, out_h, 30.0, fps, bit_depth, encoder, probe, requested,
-        )
     }
 
     #[test]
@@ -2370,7 +1916,6 @@ mod tests {
         o.preset = "ultrafast".into();
         o.hardware = false;
         o.subtitle_mode = "hard".into();
-        o.fast_filter = false;
         o.components.video = true;
         o.components.original = false;
         o.components.subtitle = true;
@@ -2382,7 +1927,6 @@ mod tests {
         o.components.dubbing = false;
         let result = crate::export::ExportEngine::run(&db, &p, &o, "legacy-color").unwrap();
         let v: Value = serde_json::from_str(&result).unwrap();
-        assert_eq!(v["metrics"]["filterPath"], "legacy");
         let out_path = v["savedTo"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -2576,7 +2120,6 @@ mod tests {
                 o.preset = "ultrafast".into();
                 o.hardware = false;
                 o.subtitle_mode = "hard".into();
-                o.fast_filter = false;
                 o.components.original = false;
                 o.components.glass = false;
                 o.components.text = false;
@@ -2639,7 +2182,6 @@ mod tests {
                 p.mix.mode = "original".into();
                 let result = crate::export::ExportEngine::run(&db, &p, &o, "legacy-color-case").unwrap();
                 let v: Value = serde_json::from_str(&result).unwrap();
-                assert_eq!(v["metrics"]["filterPath"], "legacy", "{kind}/{case}");
                 let out_path = v["savedTo"].as_str().filter(|s| !s.is_empty())
                     .map(PathBuf::from)
                     .or_else(|| v["file"].as_str().and_then(|f| db.asset(f).ok()))
@@ -2697,17 +2239,17 @@ mod tests {
     }
 
     #[test]
-    fn fast_filter_colored_subtitles_bt709_bt601_untagged() {
+    fn colored_subtitles_bt709_bt601_untagged() {
         let exe_ff = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
         let exe_fp = if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" };
         let tools = crate::process::tools_root().join("ffmpeg");
         let ffmpeg = tools.join(exe_ff);
         let ffprobe = tools.join(exe_fp);
         if !ffmpeg.is_file() || !ffprobe.is_file() {
-            eprintln!("SKIP fast_filter_colored_subtitles_bt709_bt601_untagged: thiếu FFmpeg");
+            eprintln!("SKIP colored_subtitles_bt709_bt601_untagged: thiếu FFmpeg");
             return;
         }
-        let root = std::env::temp_dir().join(format!("qcut-fast-color-subs-{}", new_id()));
+        let root = std::env::temp_dir().join(format!("qcut-color-subs-{}", new_id()));
         fs::create_dir_all(&root).unwrap();
         let db = crate::db::Db::open(root.join("data")).unwrap();
         let mut settings = db.get_settings(false).unwrap();
@@ -2787,241 +2329,77 @@ mod tests {
             let src_raw = raw_frame(&src_path);
             let colors = [("red", "#ff0000", (1.0, 0.0, 0.0)), ("yellow", "#ffff00", (1.0, 1.0, 0.0))];
             for (cname, hex, rgb) in colors {
-                let mut outputs: Vec<(bool, Vec<u8>)> = Vec::new();
-                for fast in [false, true] {
-                    let media = Media {
-                        file: file.clone(), name: file.clone(), duration: 0.2,
-                        width: 320.0, height: 180.0, fps: 30.0, codec: "h264".into(),
-                        has_audio: false, thumbnail: String::new(), waveform: Vec::new(),
-                    };
-                    let mut p = create_project(&format!("Fast color {kind} {cname} {fast}"));
-                    p.media = Some(media);
-                    p.canvas = Canvas { width: 320.0, height: 180.0 };
-                    p.layers = vec![
-                        Layer {
-                            kind: "video".into(), x: 0.0, y: 0.0, width: 320.0, height: 180.0,
-                            start: 0.0, end: 0.2, ..Default::default()
-                        },
-                        Layer {
-                            kind: "subtitle".into(), x: 20.0, y: 10.0, width: 160.0, height: 40.0,
-                            font_size: 20.0, color: "#ffffff".into(),
-                            background: hex.into(), background_opacity: 1.0,
-                            start: 0.0, end: 0.2, ..Default::default()
-                        },
-                    ];
-                    p.segments = vec![Segment {
-                        subtitle: "TEST".into(),
-                        ..Segment::new(0.0, 0.2, "TEST".into(), "vi".into())
-                    }];
-                    p.mix.mode = "original".into();
-                    let mut o = ExportOptions::default();
-                    o.width = 320.0; o.height = 180.0;
-                    o.fps = "original".into(); o.codec = "h264".into();
-                    o.quality = 0.0; o.preset = "ultrafast".into();
-                    o.hardware = false; o.subtitle_mode = "hard".into();
-                    o.fast_filter = fast;
-                    o.components.original = false;
-                    o.components.glass = false; o.components.text = false;
-                    o.components.image = false; o.components.overlay = false;
-                    o.components.music = false; o.components.dubbing = false;
-                    o.components.subtitle = true;
-                    let result = crate::export::ExportEngine::run(&db, &p, &o, "fast-color-sub").unwrap();
-                    let v: Value = serde_json::from_str(&result).unwrap();
-                    assert_eq!(v["metrics"]["filterPath"], if fast { "fast" } else { "legacy" }, "{kind}/{cname}");
-                    let fb = v["metrics"]["fastFilterFallback"].as_str().unwrap_or("");
-                    if fast {
-                        assert_eq!(fb, "", "{kind}/{cname}/{fast}");
-                    } else {
-                        assert!(!fb.is_empty(), "{kind}/{cname}/{fast}: thiếu lý do legacy");
-                    }
-                    let out_path = v["savedTo"].as_str().filter(|s| !s.is_empty())
-                        .map(PathBuf::from)
-                        .or_else(|| v["file"].as_str().and_then(|f| db.asset(f).ok()))
-                        .expect("no output");
-                    let info = crate::process::probe(&db, &fp, &out_path).unwrap();
-                    let stream = info["streams"].as_array().and_then(|a| a.iter().find(|s| {
-                        s.get("codec_type").and_then(Value::as_str) == Some("video")
-                    })).expect("no video stream");
-                    let tag = |k: &str| stream.get(k).and_then(Value::as_str).unwrap_or("");
-                    if let Some((r, s, trc, p)) = tags {
-                        assert_eq!(tag("color_range"), r, "{kind}/{cname} range");
-                        assert_eq!(tag("color_space"), s, "{kind}/{cname} space");
-                        assert_eq!(tag("color_transfer"), trc, "{kind}/{cname} transfer");
-                        assert_eq!(tag("color_primaries"), p, "{kind}/{cname} primaries");
-                    } else {
-                        assert_eq!(tag("color_range"), "", "{kind}/{cname} untagged range");
-                        assert_eq!(tag("color_space"), "", "{kind}/{cname} untagged space");
-                        assert_eq!(tag("color_transfer"), "", "{kind}/{cname} untagged transfer");
-                        assert_eq!(tag("color_primaries"), "", "{kind}/{cname} untagged primaries");
-                    }
-                    let raw = raw_frame(&out_path);
-                    // Ô phụ đề (nền đặc) đúng matrix/range nguồn.
-                    let expected = expected_yuv(rgb.0, rgb.1, rgb.2, matrix);
-                    let sub_px = sample(&raw, 25, 15);
-                    assert!(close(sub_px, expected, 8), "{kind}/{cname}/{fast} sub={sub_px:?} expected={expected:?}");
-                    // Các ô màu bar ngoài vùng phụ đề không bị lệch so với nguồn.
-                    for sx in [22usize, 68, 114, 160, 205, 251, 297] {
-                        let src_px = sample(&src_raw, sx, 90);
-                        let out_px = sample(&raw, sx, 90);
-                        assert!(close(src_px, out_px, 5), "{kind}/{cname}/{fast} bar x={sx} src={src_px:?} out={out_px:?}");
-                    }
-                    outputs.push((fast, raw));
+                let media = Media {
+                    file: file.clone(), name: file.clone(), duration: 0.2,
+                    width: 320.0, height: 180.0, fps: 30.0, codec: "h264".into(),
+                    has_audio: false, thumbnail: String::new(), waveform: Vec::new(),
+                };
+                let mut p = create_project(&format!("Color sub {kind} {cname}"));
+                p.media = Some(media);
+                p.canvas = Canvas { width: 320.0, height: 180.0 };
+                p.layers = vec![
+                    Layer {
+                        kind: "video".into(), x: 0.0, y: 0.0, width: 320.0, height: 180.0,
+                        start: 0.0, end: 0.2, ..Default::default()
+                    },
+                    Layer {
+                        kind: "subtitle".into(), x: 20.0, y: 10.0, width: 160.0, height: 40.0,
+                        font_size: 20.0, color: "#ffffff".into(),
+                        background: hex.into(), background_opacity: 1.0,
+                        start: 0.0, end: 0.2, ..Default::default()
+                    },
+                ];
+                p.segments = vec![Segment {
+                    subtitle: "TEST".into(),
+                    ..Segment::new(0.0, 0.2, "TEST".into(), "vi".into())
+                }];
+                p.mix.mode = "original".into();
+                let mut o = ExportOptions::default();
+                o.width = 320.0; o.height = 180.0;
+                o.fps = "original".into(); o.codec = "h264".into();
+                o.quality = 0.0; o.preset = "ultrafast".into();
+                o.hardware = false; o.subtitle_mode = "hard".into();
+                o.components.original = false;
+                o.components.glass = false; o.components.text = false;
+                o.components.image = false; o.components.overlay = false;
+                o.components.music = false; o.components.dubbing = false;
+                o.components.subtitle = true;
+                let result = crate::export::ExportEngine::run(&db, &p, &o, "color-sub").unwrap();
+                let v: Value = serde_json::from_str(&result).unwrap();
+                let out_path = v["savedTo"].as_str().filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                    .or_else(|| v["file"].as_str().and_then(|f| db.asset(f).ok()))
+                    .expect("no output");
+                let info = crate::process::probe(&db, &fp, &out_path).unwrap();
+                let stream = info["streams"].as_array().and_then(|a| a.iter().find(|s| {
+                    s.get("codec_type").and_then(Value::as_str) == Some("video")
+                })).expect("no video stream");
+                let tag = |k: &str| stream.get(k).and_then(Value::as_str).unwrap_or("");
+                if let Some((r, s, trc, p)) = tags {
+                    assert_eq!(tag("color_range"), r, "{kind}/{cname} range");
+                    assert_eq!(tag("color_space"), s, "{kind}/{cname} space");
+                    assert_eq!(tag("color_transfer"), trc, "{kind}/{cname} transfer");
+                    assert_eq!(tag("color_primaries"), p, "{kind}/{cname} primaries");
+                } else {
+                    assert_eq!(tag("color_range"), "", "{kind}/{cname} untagged range");
+                    assert_eq!(tag("color_space"), "", "{kind}/{cname} untagged space");
+                    assert_eq!(tag("color_transfer"), "", "{kind}/{cname} untagged transfer");
+                    assert_eq!(tag("color_primaries"), "", "{kind}/{cname} untagged primaries");
                 }
-                // Fast và legacy phải cho cùng màu phụ đề (sai khác nhỏ do encode/order).
-                let legacy_px = sample(&outputs[0].1, 25, 15);
-                let fast_px = sample(&outputs[1].1, 25, 15);
-                assert!(close(legacy_px, fast_px, 4), "{kind}/{cname} legacy={legacy_px:?} fast={fast_px:?}");
+                let raw = raw_frame(&out_path);
+                // Ô phụ đề (nền đặc) đúng matrix/range nguồn.
+                let expected = expected_yuv(rgb.0, rgb.1, rgb.2, matrix);
+                let sub_px = sample(&raw, 25, 15);
+                assert!(close(sub_px, expected, 8), "{kind}/{cname} sub={sub_px:?} expected={expected:?}");
+                // Các ô màu bar ngoài vùng phụ đề không bị lệch so với nguồn.
+                for sx in [22usize, 68, 114, 160, 205, 251, 297] {
+                    let src_px = sample(&src_raw, sx, 90);
+                    let out_px = sample(&raw, sx, 90);
+                    assert!(close(src_px, out_px, 5), "{kind}/{cname} bar x={sx} src={src_px:?} out={out_px:?}");
+                }
             }
         }
         let _ = fs::remove_dir_all(&root);
     }
 
-    #[test]
-    fn fast_filter_defaults_off_and_env_override() {
-        assert!(!ExportOptions::default().fast_filter);
-        assert!(!fast_filter_requested_from(false, None));
-        assert!(fast_filter_requested_from(true, None));
-        assert!(fast_filter_requested_from(false, Some("1")));
-        assert!(fast_filter_requested_from(false, Some(" true ")));
-        assert!(!fast_filter_requested_from(true, Some("0")));
-        assert!(!fast_filter_requested_from(true, Some("off")));
-    }
-
-    #[test]
-    fn fast_filter_accepts_identity_video_and_optional_subtitle() {
-        let f = fast_fixture();
-        let probe = fast_probe();
-        // Default/requested=false must fallback.
-        assert!(eval_fast(&f, &[&f.v], 1920.0, 1080.0, 30.0, 8, "libx264", Ok(&probe), false).is_err());
-        // Requested=true, valid identity + optional one hard subtitle.
-        assert!(eval_fast(&f, &[&f.v], 1920.0, 1080.0, 30.0, 8, "libx264", Ok(&probe), true).is_ok());
-        assert!(eval_fast(
-            &f,
-            &[&f.v, &f.s],
-            1920.0,
-            1080.0,
-            30.0,
-            8,
-            "libx264",
-            Ok(&probe),
-            true
-        )
-        .is_ok());
-        // Color metadata unspecified (missing keys) is accepted as verified unspecified.
-        let mut unspec = fast_probe();
-        for key in ["color_range", "color_space", "color_transfer", "color_primaries"] {
-            unspec["streams"][0].as_object_mut().unwrap().remove(key);
-        }
-        assert!(eval_fast(&f, &[&f.v], 1920.0, 1080.0, 30.0, 8, "libx264", Ok(&unspec), true).is_ok());
-    }
-
-    #[test]
-    fn fast_filter_rejects_unsafe_probe_and_format_conditions() {
-        let f = fast_fixture();
-        let probe = fast_probe();
-        // Probe failures.
-        assert!(eval_fast(&f, &[&f.v], 1920.0, 1080.0, 30.0, 8, "libx264", Err("ffprobe lỗi"), true).is_err());
-        let mut no_streams = fast_probe();
-        no_streams["streams"] = json!([]);
-        assert!(eval_fast(&f, &[&f.v], 1920.0, 1080.0, 30.0, 8, "libx264", Ok(&no_streams), true).is_err());
-        let mut two_video = fast_probe();
-        let second = two_video["streams"][0].clone();
-        two_video["streams"].as_array_mut().unwrap().push(second);
-        assert!(eval_fast(&f, &[&f.v], 1920.0, 1080.0, 30.0, 8, "libx264", Ok(&two_video), true).is_err());
-        // Size mismatch probe/output/canvas or source.
-        let mut size_probe = fast_probe();
-        size_probe["streams"][0]["width"] = json!(1280);
-        assert!(eval_fast(&f, &[&f.v], 1920.0, 1080.0, 30.0, 8, "libx264", Ok(&size_probe), true).is_err());
-        assert!(eval_fast(&f, &[&f.v], 1280.0, 720.0, 30.0, 8, "libx264", Ok(&probe), true).is_err());
-        let mut canvas_bad = fast_fixture();
-        canvas_bad.p.canvas.width = 1280.0;
-        assert!(eval_fast(&canvas_bad, &[&canvas_bad.v], 1920.0, 1080.0, 30.0, 8, "libx264", Ok(&probe), true).is_err());
-        // SAR / DAR / rotation / VFR / FPS / pix_fmt / color metadata.
-        let mut bad = fast_probe();
-        bad["streams"][0]["sample_aspect_ratio"] = json!("4:3");
-        assert!(eval_fast(&f, &[&f.v], 1920.0, 1080.0, 30.0, 8, "libx264", Ok(&bad), true).is_err());
-        let mut bad = fast_probe();
-        bad["streams"][0].as_object_mut().unwrap().remove("sample_aspect_ratio");
-        assert!(eval_fast(&f, &[&f.v], 1920.0, 1080.0, 30.0, 8, "libx264", Ok(&bad), true).is_err());
-        let mut bad = fast_probe();
-        bad["streams"][0]["display_aspect_ratio"] = json!("4:3");
-        assert!(eval_fast(&f, &[&f.v], 1920.0, 1080.0, 30.0, 8, "libx264", Ok(&bad), true).is_err());
-        let mut bad = fast_probe();
-        bad["streams"][0]["side_data_list"] = json!([{"rotation": -90}]);
-        assert!(eval_fast(&f, &[&f.v], 1920.0, 1080.0, 30.0, 8, "libx264", Ok(&bad), true).is_err());
-        let mut bad = fast_probe();
-        bad["streams"][0]["tags"] = json!({"rotate": "180"});
-        assert!(eval_fast(&f, &[&f.v], 1920.0, 1080.0, 30.0, 8, "libx264", Ok(&bad), true).is_err());
-        let mut bad = fast_probe();
-        bad["streams"][0]["avg_frame_rate"] = json!("2997/100");
-        assert!(eval_fast(&f, &[&f.v], 1920.0, 1080.0, 30.0, 8, "libx264", Ok(&bad), true).is_err());
-        let mut bad = fast_probe();
-        bad["streams"][0].as_object_mut().unwrap().remove("avg_frame_rate");
-        assert!(eval_fast(&f, &[&f.v], 1920.0, 1080.0, 30.0, 8, "libx264", Ok(&bad), true).is_err());
-        assert!(eval_fast(&f, &[&f.v], 1920.0, 1080.0, 25.0, 8, "libx264", Ok(&probe), true).is_err());
-        let mut bad = fast_probe();
-        bad["streams"][0]["pix_fmt"] = json!("yuv420p10le");
-        assert!(eval_fast(&f, &[&f.v], 1920.0, 1080.0, 30.0, 8, "libx264", Ok(&bad), true).is_err());
-        for (key, value) in [
-            ("color_range", "pc"),
-            ("color_space", "bt2020nc"),
-            ("color_transfer", "smpte2084"),
-            ("color_primaries", "bt2020"),
-        ] {
-            let mut bad = fast_probe();
-            bad["streams"][0][key] = json!(value);
-            assert!(eval_fast(&f, &[&f.v], 1920.0, 1080.0, 30.0, 8, "libx264", Ok(&bad), true).is_err());
-        }
-    }
-
-    #[test]
-    fn fast_filter_rejects_unsafe_timeline_layers_and_encoder() {
-        let f = fast_fixture();
-        let probe = fast_probe();
-        // EDL gap / not full source.
-        let mut edl = fast_fixture();
-        edl.p.video_clips = vec![
-            VideoClip { id: "a".into(), source_start: 0.0, source_end: 10.0 },
-            VideoClip { id: "b".into(), source_start: 12.0, source_end: 30.0 },
-        ];
-        assert!(eval_fast(&edl, &[&edl.v], 1920.0, 1080.0, 30.0, 8, "libx264", Ok(&probe), true).is_err());
-        // 10-bit / VAAPI.
-        assert!(eval_fast(&f, &[&f.v], 1920.0, 1080.0, 30.0, 10, "libx264", Ok(&probe), true).is_err());
-        assert!(eval_fast(&f, &[&f.v], 1920.0, 1080.0, 30.0, 8, "h264_vaapi", Ok(&probe), true).is_err());
-        // Transform/opacity/rotation/flip/timing.
-        let bad_layers = vec![
-            Layer { x: 1.0, ..f.v.clone() },
-            Layer { y: 1.0, ..f.v.clone() },
-            Layer { width: 1280.0, ..f.v.clone() },
-            Layer { height: 720.0, ..f.v.clone() },
-            Layer { scale: 0.5, ..f.v.clone() },
-            Layer { rotation: 15.0, ..f.v.clone() },
-            Layer { opacity: 0.5, ..f.v.clone() },
-            Layer { flip_h: true, ..f.v.clone() },
-            Layer { flip_v: true, ..f.v.clone() },
-            Layer { start: 1.0, ..f.v.clone() },
-            Layer { end: 29.0, ..f.v.clone() },
-        ];
-        for bad in &bad_layers {
-            assert!(eval_fast(&f, &[bad], 1920.0, 1080.0, 30.0, 8, "libx264", Ok(&probe), true).is_err());
-        }
-        // Extra / multiple layers.
-        let glass = Layer { kind: "glass".into(), ..f.v.clone() };
-        assert!(eval_fast(&f, &[&f.v, &glass], 1920.0, 1080.0, 30.0, 8, "libx264", Ok(&probe), true).is_err());
-        let text = Layer { kind: "text".into(), ..f.v.clone() };
-        assert!(eval_fast(&f, &[&f.v, &text], 1920.0, 1080.0, 30.0, 8, "libx264", Ok(&probe), true).is_err());
-        let overlay = Layer { kind: "overlay".into(), ..f.v.clone() };
-        assert!(eval_fast(&f, &[&f.v, &overlay], 1920.0, 1080.0, 30.0, 8, "libx264", Ok(&probe), true).is_err());
-        let v2 = f.v.clone();
-        assert!(eval_fast(&f, &[&f.v, &v2], 1920.0, 1080.0, 30.0, 8, "libx264", Ok(&probe), true).is_err());
-        let s2 = f.s.clone();
-        assert!(eval_fast(&f, &[&f.v, &f.s, &s2], 1920.0, 1080.0, 30.0, 8, "libx264", Ok(&probe), true).is_err());
-        // Subtitle mode not hard / components off.
-        let mut soft = fast_fixture();
-        soft.o.subtitle_mode = "soft".into();
-        assert!(eval_fast(&soft, &[&soft.v, &soft.s], 1920.0, 1080.0, 30.0, 8, "libx264", Ok(&probe), true).is_err());
-        let mut no_sub = fast_fixture();
-        no_sub.o.components.subtitle = false;
-        assert!(eval_fast(&no_sub, &[&no_sub.v, &no_sub.s], 1920.0, 1080.0, 30.0, 8, "libx264", Ok(&probe), true).is_err());
-    }
 }

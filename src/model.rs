@@ -1951,10 +1951,6 @@ pub struct ExportOptions {
     pub bit_depth: f64,
     /// Thử dùng GPU compositor (wgpu/WGSL) khi cấu hình được hỗ trợ; tự fallback CPU.
     pub gpu_compositor: bool,
-    /// Bật fast-path filter graph rút gọn (video identity + phụ đề hard) khi đủ điều kiện.
-    /// Mặc định tắt; có thể bật tạm bằng biến môi trường `QCUT_FAST_FILTER=1`
-    /// (đặt `=0` để ép tắt khi so sánh).
-    pub fast_filter: bool,
 }
 impl Default for ExportOptions {
     fn default() -> Self {
@@ -1978,7 +1974,6 @@ impl Default for ExportOptions {
             hardware_encoder: "auto".into(),
             bit_depth: 8.0,
             gpu_compositor: false,
-            fast_filter: false,
         }
     }
 }
