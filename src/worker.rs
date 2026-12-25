@@ -705,7 +705,7 @@ fn recognize_ocr(db: &Arc<Db>, job: &Job, p: &Project, ocr: &OcrSettings) -> Res
             } else {
                 ocr.device.trim()
             };
-            let device = if device.is_empty() { "cpu" } else { device };
+            let device = if device.is_empty() { "auto" } else { device };
             let mut on_event_job = job.clone();
             let run_result = {
                 let mut on_event = |event: crate::ocr::OcrEvent| match event {

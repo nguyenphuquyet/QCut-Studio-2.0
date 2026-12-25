@@ -53,10 +53,10 @@ enum OcrDeviceMode {
 
 fn device_mode(device: &str) -> OcrDeviceMode {
     let value = device.trim().to_ascii_lowercase();
-    if value.is_empty() || value == "cpu" {
-        OcrDeviceMode::Cpu
-    } else if value == "auto" {
+    if value.is_empty() || value == "auto" {
         OcrDeviceMode::Auto
+    } else if value == "cpu" {
+        OcrDeviceMode::Cpu
     } else {
         OcrDeviceMode::Gpu
     }
@@ -890,11 +890,22 @@ mod tests {
 
     #[test]
     fn device_mode_parsing() {
-        assert_eq!(device_mode(""), OcrDeviceMode::Cpu);
+        assert_eq!(device_mode(""), OcrDeviceMode::Auto);
         assert_eq!(device_mode(" CPU "), OcrDeviceMode::Cpu);
         assert_eq!(device_mode("auto"), OcrDeviceMode::Auto);
         assert_eq!(device_mode("cuda"), OcrDeviceMode::Gpu);
         assert_eq!(device_mode("CoreML"), OcrDeviceMode::Gpu);
+    }
+
+    #[test]
+    fn auto_gpu_candidates_include_platform_gpu() {
+        let candidates = gpu_provider_candidates("auto");
+        assert!(!candidates.is_empty());
+        #[cfg(target_os = "windows")]
+        {
+            assert!(candidates.contains(&ExecutionProvider::Cuda));
+            assert!(candidates.contains(&ExecutionProvider::DirectMl));
+        }
     }
 
     #[test]

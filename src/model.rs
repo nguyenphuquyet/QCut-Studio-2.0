@@ -409,7 +409,7 @@ pub struct OcrSettings {
 impl Default for OcrSettings {
     fn default() -> Self {
         Self {
-            // Empty inherits Settings.rapid_ocr_device (CPU by default).
+            // Empty inherits Settings.rapid_ocr_device (auto by default).
             device: String::new(),
             language: "zh".into(),
             sample_fps: 6.0,
@@ -1701,11 +1701,11 @@ pub const OCR_LANGS: [(&str, &str); 8] = [
     ("es", "Español"),
 ];
 /// Project-level OCR device selection. Empty value inherits the global
-/// `Settings.rapid_ocr_device` (CPU by default).
+/// `Settings.rapid_ocr_device` (auto by default).
 pub const OCR_DEVICE_OPTIONS: [(&str, &str); 9] = [
     ("", "Theo cài đặt chung"),
-    ("cpu", "CPU (tương thích mọi phần cứng)"),
     ("auto", "Tự động (GPU nếu có, không thì CPU)"),
+    ("cpu", "CPU (tương thích mọi phần cứng)"),
     ("gpu", "GPU (tự dò, lỗi thì CPU)"),
     ("cuda", "CUDA (NVIDIA)"),
     ("directml", "DirectML (Windows)"),
@@ -1715,8 +1715,8 @@ pub const OCR_DEVICE_OPTIONS: [(&str, &str); 9] = [
 ];
 /// Global default OCR device, used when a project does not override it.
 pub const GLOBAL_OCR_DEVICE_OPTIONS: [(&str, &str); 8] = [
-    ("cpu", "CPU (mặc định, tương thích mọi phần cứng)"),
-    ("auto", "Tự động (GPU nếu có, không thì CPU)"),
+    ("auto", "Tự động (mặc định - GPU nếu có, không thì CPU)"),
+    ("cpu", "CPU (tương thích mọi phần cứng)"),
     ("gpu", "GPU (tự dò, lỗi thì CPU)"),
     ("cuda", "CUDA (NVIDIA)"),
     ("directml", "DirectML (Windows)"),
@@ -1820,6 +1820,9 @@ pub struct Settings {
     /// One-time marker used to migrate old settings to default reasoning "medium".
     #[serde(default)]
     pub reasoning_medium_default_migrated: bool,
+    /// One-time marker: migrate legacy CPU device defaults to "auto".
+    #[serde(default)]
+    pub gpu_auto_default_migrated: bool,
     pub reasoning_levels: Vec<ReasoningLevel>,
     pub whisper_model: String,
     pub whisper_device: String,
@@ -1849,10 +1852,11 @@ impl Default for Settings {
             translation_auto_compress: true,
             reasoning_levels_enabled: true,
             reasoning_medium_default_migrated: false,
+            gpu_auto_default_migrated: false,
             reasoning_levels: default_reasoning_levels(),
             whisper_model: String::new(),
-            whisper_device: "cpu".into(),
-            rapid_ocr_device: "cpu".into(),
+            whisper_device: "auto".into(),
+            rapid_ocr_device: "auto".into(),
             whisper_compute: "int8".into(),
             whisper_vad: true,
             piper: String::new(),

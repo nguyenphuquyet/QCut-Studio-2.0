@@ -617,6 +617,22 @@ impl Db {
             settings.reasoning_medium_default_migrated = true;
             settings.reasoning_levels_enabled = true;
         }
+        // One-time migration: before automatic GPU selection existed, new
+        // installs stored "cpu" for Whisper/OCR. Move that legacy default to
+        // "auto"; explicit values chosen after this migration are preserved.
+        if !settings.gpu_auto_default_migrated {
+            if settings.whisper_device.trim().is_empty()
+                || settings.whisper_device.trim().eq_ignore_ascii_case("cpu")
+            {
+                settings.whisper_device = "auto".into();
+            }
+            if settings.rapid_ocr_device.trim().is_empty()
+                || settings.rapid_ocr_device.trim().eq_ignore_ascii_case("cpu")
+            {
+                settings.rapid_ocr_device = "auto".into();
+            }
+            settings.gpu_auto_default_migrated = true;
+        }
         // Migrate old/probed context defaults to the canonical defaults
         // (500k input / 128k output).
         if (settings.translation_input_tokens - 8192.0).abs() < 0.5
@@ -1029,6 +1045,36 @@ mod tests {
         let mut bad = secret;
         bad.export_dir = "relative/path".into();
         assert!(db.save_settings(bad).is_err());
+    }
+
+    #[test]
+    fn settings_migrate_legacy_cpu_devices_to_auto() {
+        let (_root, db) = open("settings-gpu-auto");
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT OR REPLACE INTO settings VALUES(1,?)",
+                [json!({
+                    "whisperDevice": "cpu",
+                    "rapidOcrDevice": "cpu"
+                })
+                .to_string()],
+            )
+            .unwrap();
+        }
+        let migrated = db.get_settings(false).unwrap();
+        assert_eq!(migrated.whisper_device, "auto");
+        assert_eq!(migrated.rapid_ocr_device, "auto");
+        assert!(migrated.gpu_auto_default_migrated);
+
+        let mut explicit = migrated;
+        explicit.whisper_device = "cpu".into();
+        explicit.rapid_ocr_device = "cpu".into();
+        db.save_settings(explicit).unwrap();
+        let saved = db.get_settings(false).unwrap();
+        assert_eq!(saved.whisper_device, "cpu");
+        assert_eq!(saved.rapid_ocr_device, "cpu");
+        assert!(saved.gpu_auto_default_migrated);
     }
 
     #[test]

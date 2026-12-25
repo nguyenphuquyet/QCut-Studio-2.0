@@ -4241,6 +4241,7 @@ impl App {
                     "settings_whisper_device",
                     &mut self.settings.whisper_device,
                     &[
+                        ("auto", "Tự động (GPU nếu có, không thì CPU)"),
                         ("cpu", "CPU (int8, tương thích mọi CPU)"),
                         ("gpu", "GPU (CUDA float16, tự quay về CPU nếu không có)"),
                     ],
@@ -4255,7 +4256,7 @@ impl App {
                 );
             });
             ui.label(
-                RichText::new("Whisper dùng Python runtime + faster-whisper (CTranslate2): CPU chạy int8 trên mọi CPU (kể cả CPU cũ không có AVX2), GPU dùng CUDA float16 nếu máy có CUDA và tự quay về CPU khi không khả dụng. RapidOCR dùng ONNX Runtime động, mặc định bản CPU-only tương thích mọi phần cứng; GPU khả dụng khi thư viện runtime GPU được đặt trong thư mục onnxruntime-gpu/ cạnh exe (hoặc QCUT_ORT_GPU_DIR/QCUT_ORT_GPU_LIB).")
+                RichText::new("Mặc định Tự động: Whisper dùng GPU CUDA float16 nếu máy có CUDA, không thì CPU int8 (CPU chạy được trên mọi CPU kể cả CPU cũ không có AVX2). RapidOCR dùng GPU nếu thư viện ONNX Runtime GPU được đặt trong thư mục onnxruntime-gpu/ cạnh exe (hoặc QCUT_ORT_GPU_DIR/QCUT_ORT_GPU_LIB) và execution provider khả dụng, không thì tự quay về CPU (bản CPU-only tương thích mọi phần cứng).")
                     .size(11.5)
                     .color(theme::muted()),
             );
@@ -4450,6 +4451,7 @@ impl App {
                     "models_whisper_device",
                     &mut self.settings.whisper_device,
                     &[
+                        ("auto", "Tự động (GPU nếu có, fallback CPU)"),
                         ("cpu", "CPU (int8)"),
                         ("gpu", "GPU (CUDA float16)"),
                     ],
@@ -4457,7 +4459,7 @@ impl App {
                 );
             });
             ui.label(
-                RichText::new("CPU dùng int8 nên chạy nhanh và tương thích mọi CPU (kể cả CPU cũ không có AVX2); model tiny/base/small phù hợp CPU phổ thông. GPU dùng CUDA float16 khi máy có CUDA, nếu không sẽ tự quay về CPU; model large-v3-turbo khuyến nghị khi có GPU hoặc CPU mạnh.")
+                RichText::new("Tự động (mặc định): thử GPU CUDA float16 nếu máy có CUDA, không có hoặc lỗi sẽ tự quay về CPU int8. CPU int8 chạy được trên mọi CPU (kể cả CPU cũ không có AVX2); model tiny/base/small phù hợp CPU phổ thông, large-v3-turbo khuyến nghị khi có GPU hoặc CPU mạnh.")
                     .size(12.0)
                     .color(theme::muted()),
             );

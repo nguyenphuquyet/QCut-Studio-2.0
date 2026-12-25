@@ -65,15 +65,33 @@ def resolve_model_arg(root, model_arg):
     return model_arg, True
 
 
-def load_model(model_arg, data_root, use_gpu):
+def cuda_device_count():
+    """Best-effort probe: số GPU CUDA mà CTranslate2 có thể dùng."""
+    try:
+        import ctranslate2
+
+        return int(ctranslate2.get_cuda_device_count())
+    except Exception:
+        return 0
+
+
+def load_model(model_arg, data_root, device_mode):
     from faster_whisper import WhisperModel
 
     threads = max(1, min(8, os.cpu_count() or 4))
     target, needs_download = resolve_model_arg(data_root, model_arg)
     models_root = data_root / "models" / "faster-whisper"
     download_root = str(models_root) if needs_download else None
+    mode = (device_mode or "auto").strip().lower()
+    try_gpu = mode in ("gpu", "auto")
+    if mode == "auto" and try_gpu and cuda_device_count() <= 0:
+        sys.stderr.write(
+            "QCut Whisper: tự động chọn CPU/int8 (không tìm thấy GPU CUDA khả dụng).\n"
+        )
+        sys.stderr.flush()
+        try_gpu = False
 
-    if use_gpu:
+    if try_gpu:
         try:
             model = WhisperModel(
                 target,
@@ -84,6 +102,8 @@ def load_model(model_arg, data_root, use_gpu):
                 num_workers=1,
                 download_root=download_root,
             )
+            sys.stderr.write("QCut Whisper: dùng GPU CUDA float16.\n")
+            sys.stderr.flush()
             return model, True
         except Exception as exc:  # CUDA runtime/driver missing -> CPU fallback
             sys.stderr.write(
@@ -100,6 +120,8 @@ def load_model(model_arg, data_root, use_gpu):
         num_workers=1,
         download_root=download_root,
     )
+    sys.stderr.write("QCut Whisper: dùng CPU/int8.\n")
+    sys.stderr.flush()
     return model, False
 
 
@@ -109,7 +131,7 @@ def transcribe(args):
     use_vad = args[2] == "1"
     raw_language = args[3].strip()
     n_samples = int(args[4])
-    device_pref = args[5].strip().lower()
+    device_pref = args[5].strip().lower() if len(args) > 5 else "auto"
 
     explicit_language = None
     if raw_language and raw_language.lower() != "auto":
@@ -124,7 +146,7 @@ def transcribe(args):
     duration = max(float(audio.shape[0]) / SAMPLE_RATE, 0.001)
 
     emit({"t": "prog", "v": 0.0, "p": "load", "i": 0, "n": 0, "w": 0.0})
-    model, using_gpu = load_model(model_arg, root, device_pref == "gpu")
+    model, using_gpu = load_model(model_arg, root, device_pref)
     if use_vad:
         emit({"t": "prog", "v": 0.0, "p": "vad", "i": 0, "n": 0, "w": 0.0})
 

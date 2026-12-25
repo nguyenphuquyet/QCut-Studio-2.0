@@ -51,6 +51,21 @@ pub struct UpdateInfo {
     pub downloads: Vec<UpdateDownload>,
 }
 
+/// Nhận diện bản cài Legacy GPU qua file `tools/ffmpeg/FFMPEG_EDITION.txt`
+/// do bộ cài/CI tạo (Standard hoặc Legacy GPU).
+fn marker_marks_legacy(text: &str) -> bool {
+    text.to_ascii_lowercase().contains("legacy")
+}
+
+pub fn is_legacy_gpu_install() -> bool {
+    let path = crate::process::tools_root()
+        .join("ffmpeg")
+        .join("FFMPEG_EDITION.txt");
+    fs::read_to_string(path)
+        .map(|text| marker_marks_legacy(&text))
+        .unwrap_or(false)
+}
+
 /// Platform identifier used by the update server for this executable.
 pub fn current_platform() -> &'static str {
     #[cfg(target_os = "macos")]
@@ -63,7 +78,11 @@ pub fn current_platform() -> &'static str {
     }
     #[cfg(target_os = "windows")]
     {
-        "windows-x64"
+        if is_legacy_gpu_install() {
+            "windows-x64-legacy"
+        } else {
+            "windows-x64"
+        }
     }
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
@@ -71,13 +90,9 @@ pub fn current_platform() -> &'static str {
     }
 }
 
-/// Pick the installer that matches the running OS/CPU from `downloads`.
-/// Older servers without `downloads` keep using the top-level fields.
-fn apply_platform_download(info: &mut UpdateInfo) -> Result<(), String> {
-    if info.downloads.is_empty() {
-        return Ok(());
-    }
-    let target = current_platform();
+/// Pick the installer that matches the running OS/CPU and edition from
+/// `downloads`. Older servers without `downloads` keep using top-level fields.
+fn apply_platform_download_for(info: &mut UpdateInfo, target: &str) -> Result<(), String> {
     let Some(selected) = info
         .downloads
         .iter()
@@ -100,6 +115,13 @@ fn apply_platform_download(info: &mut UpdateInfo) -> Result<(), String> {
     }
     info.sha256 = selected.sha256.clone();
     Ok(())
+}
+
+fn apply_platform_download(info: &mut UpdateInfo) -> Result<(), String> {
+    if info.downloads.is_empty() {
+        return Ok(());
+    }
+    apply_platform_download_for(info, current_platform())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -786,6 +808,82 @@ mod tests {
         assert_eq!(info.download_url, "https://example.test/proxy");
         assert_eq!(info.file_name, "target.zip");
         assert_eq!(info.sha256, "target-sha");
+    }
+
+    #[test]
+    fn legacy_gpu_install_selects_only_legacy_installer() {
+        let mut info = UpdateInfo {
+            version: "1.1.1".into(),
+            downloads: vec![
+                UpdateDownload {
+                    platform: "windows-x64".into(),
+                    download_url: "https://example.test/standard-setup.exe".into(),
+                    file_name: "QCut-Studio-1.1.1-win64-setup.exe".into(),
+                    sha256: "standard-sha".into(),
+                },
+                UpdateDownload {
+                    platform: "windows-x64-legacy".into(),
+                    download_url: "https://example.test/legacy-setup.exe".into(),
+                    file_name: "QCut-Studio-1.1.1-win64-legacy-gpu-setup.exe".into(),
+                    sha256: "legacy-sha".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        apply_platform_download_for(&mut info, "windows-x64-legacy").expect("select legacy");
+        assert_eq!(info.download_url, "https://example.test/legacy-setup.exe");
+        assert_eq!(
+            info.file_name,
+            "QCut-Studio-1.1.1-win64-legacy-gpu-setup.exe"
+        );
+        assert_eq!(info.sha256, "legacy-sha");
+
+        let mut standard = UpdateInfo {
+            version: "1.1.1".into(),
+            downloads: vec![
+                UpdateDownload {
+                    platform: "windows-x64".into(),
+                    download_url: "https://example.test/standard-setup.exe".into(),
+                    file_name: "QCut-Studio-1.1.1-win64-setup.exe".into(),
+                    sha256: "standard-sha".into(),
+                },
+                UpdateDownload {
+                    platform: "windows-x64-legacy".into(),
+                    download_url: "https://example.test/legacy-setup.exe".into(),
+                    file_name: "QCut-Studio-1.1.1-win64-legacy-gpu-setup.exe".into(),
+                    sha256: "legacy-sha".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        apply_platform_download_for(&mut standard, "windows-x64").expect("select standard");
+        assert_eq!(standard.download_url, "https://example.test/standard-setup.exe");
+        assert_eq!(standard.file_name, "QCut-Studio-1.1.1-win64-setup.exe");
+    }
+
+    #[test]
+    fn legacy_gpu_install_never_falls_back_to_standard_installer() {
+        let mut info = UpdateInfo {
+            version: "1.1.1".into(),
+            downloads: vec![UpdateDownload {
+                platform: "windows-x64".into(),
+                download_url: "https://example.test/standard-setup.exe".into(),
+                file_name: "QCut-Studio-1.1.1-win64-setup.exe".into(),
+                sha256: "standard-sha".into(),
+            }],
+            ..Default::default()
+        };
+        let err = apply_platform_download_for(&mut info, "windows-x64-legacy").unwrap_err();
+        assert!(err.contains("windows-x64-legacy"), "{err}");
+        assert_eq!(info.download_url, "");
+    }
+
+    #[test]
+    fn edition_marker_detects_legacy_gpu() {
+        assert!(marker_marks_legacy("edition=Legacy GPU (NVENC SDK 11.1)\r\n"));
+        assert!(marker_marks_legacy("edition=legacy gpu"));
+        assert!(!marker_marks_legacy("edition=Standard (NVENC SDK 12.1+)\n"));
+        assert!(!marker_marks_legacy(""));
     }
 
     #[test]

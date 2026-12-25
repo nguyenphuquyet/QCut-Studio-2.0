@@ -3088,6 +3088,7 @@ impl App {
                             "rec_whisper_device",
                             &mut self.settings.whisper_device,
                             &[
+                                ("auto", "Tự động (GPU nếu có, fallback CPU)"),
                                 ("cpu", "CPU (int8)"),
                                 ("gpu", "GPU (CUDA float16, tự quay về CPU)"),
                             ],

@@ -221,11 +221,7 @@ fn transcribe_inner(
         .open(&stderr_path)
         .map(Stdio::from)
         .unwrap_or_else(|_| Stdio::null());
-    let device_arg = if device.trim().eq_ignore_ascii_case("gpu") {
-        "gpu"
-    } else {
-        "cpu"
-    };
+    let device_arg = whisper_device_arg(device);
     let mut cmd = hidden_command(&python.to_string_lossy());
     cmd.arg(&worker)
         .arg(&root)
@@ -405,4 +401,28 @@ fn transcribe_inner(
     ));
     crate::diag::crash_log(&root, &format!("---- whisper worker dừng ----\n{}", msg));
     Err(msg)
+}
+
+/// Chuẩn hóa lựa chọn thiết bị Whisper gửi sang worker Python.
+fn whisper_device_arg(device: &str) -> &'static str {
+    match device.trim().to_ascii_lowercase().as_str() {
+        "gpu" => "gpu",
+        "auto" => "auto",
+        _ => "cpu",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whisper_device_arg_supports_auto() {
+        assert_eq!(whisper_device_arg("auto"), "auto");
+        assert_eq!(whisper_device_arg(" AUTO "), "auto");
+        assert_eq!(whisper_device_arg("gpu"), "gpu");
+        assert_eq!(whisper_device_arg(" GPU "), "gpu");
+        assert_eq!(whisper_device_arg("cpu"), "cpu");
+        assert_eq!(whisper_device_arg(""), "cpu");
+    }
 }
