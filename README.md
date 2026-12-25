@@ -1,4 +1,4 @@
-# QCut Studio 1.0.10 (Rust)
+# QCut Studio 1.0.11 (Rust)
 
 Ứng dụng dựng video, phụ đề, dịch, lồng tiếng và xuất bản viết hoàn toàn bằng **Rust + egui/eframe**, hỗ trợ Windows, Linux và macOS (Apple Silicon & Intel x86_64). Quét phụ đề cứng dùng **RapidOCR + ONNX Runtime** native. Nhận dạng giọng nói dùng **Python + faster-whisper (CTranslate2)**: bộ cài đóng gói sẵn `python-build-standalone` và `faster-whisper` trong `tools/python/`, không còn `whisper-rs` / `whisper.cpp` / `ggml` / LLVM.
 
@@ -127,11 +127,11 @@ Build thủ công trên Windows (sau khi đã chuẩn bị `dist\QCut-Studio` nh
 choco install wixtoolset -y --no-progress
 
 pwsh -NoProfile -File installer\build_msi.ps1 `
-  -Version 1.0.10 `
+  -Version 1.0.11 `
   -StageDir "dist\QCut-Studio" `
   -IconFile "public\logo.ico" `
   -LicenseFile "LICENSE" `
-  -Output "dist\QCut-Studio-1.0.10-win64.msi"
+  -Output "dist\QCut-Studio-1.0.11-win64.msi"
 ```
 
 Script tự sinh `AppFiles.wxs` từ cây `dist\QCut-Studio` (mỗi thư mục một component với GUID ổn định theo đường dẫn), tạo file RTF cho trang giấy phép từ `LICENSE`, rồi gọi `candle` + `light` (extension `WixUIExtension`). Bộ cài dùng `WixUI_InstallDir` với `WIXUI_INSTALLDIR=INSTALLDIR` để người dùng có thể đổi thư mục cài đặt.
@@ -165,7 +165,7 @@ Workflow `.github/workflows/build.yml` chỉ build cho **Windows x64** với 2 n
 - Job `ffmpeg_legacy` dùng `.github/workflows/build-ffmpeg.yml` (có thể chạy tay để làm nóng cache) và `actions/cache` khóa theo `hashFiles('.github/ffmpeg-legacy-version.txt')`; các job Linux/macOS không phụ thuộc job này.
 - Mọi lần push/PR hoặc chạy tay đều upload artifact build (Windows artifact `QCut-Studio-<version>-win64` gồm cả Standard và Legacy GPU).
 - Khi push tag dạng `v*`, chạy tay với `release=true`, hoặc push lên `main` khi cờ `RELEASE_ON_PUSH` trong `env` của workflow là `"true"` (hiện đang bật), job `release` tạo/cập nhật GitHub Release theo tag `v<version>` trong `Cargo.toml` và đính kèm bộ cài Windows Standard + Legacy GPU. Release chỉ yêu cầu job `windows` (gồm `ffmpeg_legacy` + self-test cả 2 gói) thành công.
-- Phiên bản hiện tại: **1.0.10** (bật cờ release cho bản push này).
+- Phiên bản hiện tại: **1.0.11** (bật cờ release cho bản push này).
 - Không còn bước cài LLVM/CMake/clang-cl hay đóng gói `whisper.dll`/`ggml*.dll`/model VAD Silero. Model Whisper (faster-whisper) được tải trong ứng dụng vào `<data_dir>/models/faster-whisper/`.
 - Piper trên Linux/macOS được cài bằng `pip install piper-tts==1.9.2` vào `tools/python/` (wheel chính thức cho Linux x64 / macOS arm64 / macOS x86_64) và gọi qua wrapper `tools/piper/piper`; CI kiểm tra tổng hợp giọng tiếng Việt thật bằng chính wrapper này trên cả Linux và macOS. Bản Windows vẫn dùng `tools/piper/piper.exe` trong repo.
 

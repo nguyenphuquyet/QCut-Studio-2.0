@@ -274,9 +274,9 @@ fn tl_palette(kind: &str) -> (Color32, Color32, Color32) {
         "video" => {
             if dark {
                 (
-                    Color32::from_rgb(14, 86, 94),
-                    Color32::from_rgb(42, 190, 200),
-                    Color32::from_rgb(214, 250, 252),
+                    Color32::from_rgba_unmultiplied(37, 64, 112, 235),
+                    Color32::from_rgb(96, 165, 250),
+                    Color32::from_rgb(219, 234, 254),
                 )
             } else {
                 (
@@ -952,7 +952,7 @@ impl App {
         }
         ui.painter().rect_filled(full, 0, theme::bg());
 
-        const HEADER_H: f32 = 48.0;
+        const HEADER_H: f32 = 44.0;
         egui::Panel::top("studio_header")
             .resizable(false)
             .show_separator_line(false)
@@ -1491,7 +1491,7 @@ impl App {
         {
             let mut u = region_ui(ui, right, "hdr_right", Layout::right_to_left(Align::Center));
             u.spacing_mut().item_spacing.x = 4.0;
-            if icons::btn_small_w(&mut u, Some(Ic::Upload), "Xuất", Btn::Primary, 100.0) {
+            if icons::btn_small_w(&mut u, Some(Ic::Download), "Xuất", Btn::Primary, 84.0) {
                 self.show_export = true;
             }
             sh::v_divider(&mut u);
@@ -1541,7 +1541,7 @@ impl App {
         let mut region = region_ui(ui, rect, "studio_left", Layout::top_down(Align::Min));
         region
             .painter()
-            .rect_filled(rect, CornerRadius::same(10), theme::panel());
+            .rect_filled(rect, CornerRadius::same(6), theme::panel());
 
         // ---- thanh công cụ: biểu tượng trên, nhãn dưới ----
         let mut tabs: Vec<(Tab, Ic, &str)> = Vec::new();
@@ -1564,7 +1564,7 @@ impl App {
         if !tabs.iter().any(|t| t.0 == self.tab) {
             self.tab = Tab::Design;
         }
-        const BAR_H: f32 = 62.0;
+        const BAR_H: f32 = 54.0;
         let cell_w = (rect.width() - 8.0) / tabs.len() as f32;
         for (i, (tab, ic, label)) in tabs.iter().enumerate() {
             let cell = Rect::from_min_size(
@@ -1580,20 +1580,17 @@ impl App {
             } else {
                 theme::muted()
             };
-            if active || resp.hovered() {
-                let fill = if active { theme::accent_soft() } else { theme::panel2() };
+            if resp.hovered() {
                 region
                     .painter()
-                    .rect_filled(cell.shrink2(Vec2::new(2.0, 0.0)), CornerRadius::same(8), fill);
-            }
-            if resp.hovered() {
+                    .rect_filled(cell, CornerRadius::same(4), theme::panel2());
                 ctx.set_cursor_icon(CursorIcon::PointingHand);
             }
             sh::paint_icon_center(
                 &mut region,
                 *ic,
-                Pos2::new(cell.center().x, cell.top() + 18.0),
-                21.0,
+                Pos2::new(cell.center().x, cell.top() + 15.0),
+                18.0,
                 color,
                 1.8,
             );
@@ -1751,7 +1748,7 @@ impl App {
         let mut region = region_ui(ui, rect, "studio_right", Layout::top_down(Align::Min));
         region
             .painter()
-            .rect_filled(rect, CornerRadius::same(10), theme::panel());
+            .rect_filled(rect, CornerRadius::same(6), theme::panel());
 
         // Nội dung bảng phụ thuộc vào mục đang chọn.
         let layer = matches!(self.tl_sel, TlSel::Layer(_));
@@ -2289,7 +2286,7 @@ impl App {
         let mut region = region_ui(ui, rect, "studio_stage", Layout::top_down(Align::Min));
         let painter = region.painter().clone();
 
-        painter.rect_filled(rect, CornerRadius::same(10), theme::panel());
+        painter.rect_filled(rect, CornerRadius::same(6), theme::panel());
         let top_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 34.0));
         let status_rect = Rect::from_min_max(
             Pos2::new(rect.left(), rect.bottom() - 44.0),
@@ -3654,7 +3651,7 @@ impl App {
         }
         let mut region = region_ui(ui, rect, "studio_timeline", Layout::top_down(Align::Min));
         let painter = region.painter().clone();
-        painter.rect_filled(rect, CornerRadius::same(10), theme::panel());
+        painter.rect_filled(rect, CornerRadius::same(6), theme::panel());
         let bar_h = 40.0_f32.min(rect.height());
         let bar_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), bar_h));
         painter.rect_filled(

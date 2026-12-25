@@ -1255,69 +1255,34 @@ fn social_btn(ui: &mut Ui, ic: Ic, tip: &str) -> bool {
     resp.clicked()
 }
 
-fn link_row(ui: &mut Ui, ic: Ic, text: &str, tip: &str) -> bool {
-    let w = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::hover());
-    let id = ui
-        .scope_id()
-        .with(("link_row", text, rect.min.x.to_bits(), rect.min.y.to_bits()));
-    let resp = ui.interact(rect, id, Sense::click());
+/// Thẻ hành động lớn ở đầu trang: icon bên trái, tiêu đề + mô tả bên phải.
+fn action_card(ui: &mut Ui, width: f32, ic: Ic, title: &str, sub: &str, primary: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 88.0), Sense::click());
     let hovered = resp.hovered();
-    let color = if hovered { theme::accent() } else { theme::muted() };
-    paint_icon_center(ui, ic, Pos2::new(rect.left() + 7.0, rect.center().y), 13.0, color, 1.8);
-    ui.painter().text(
-        Pos2::new(rect.left() + 20.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        text,
-        theme::font(12.0),
-        color,
-    );
+    let (fill, border, fg, sub_fg, chip) = if primary {
+        let fill = if hovered { theme::primary_hover() } else { theme::primary() };
+        (fill, fill, Color32::WHITE, Color32::from_white_alpha(215), Color32::from_white_alpha(35))
+    } else {
+        let fill = if hovered { theme::panel2() } else { theme::panel() };
+        let border = if hovered { theme::accent_line() } else { theme::line() };
+        (fill, border, theme::text(), theme::muted(), theme::accent_soft())
+    };
+    ui.painter().rect(rect, CornerRadius::same(10), fill, Stroke::new(1.0, border), StrokeKind::Inside);
+    let c = Pos2::new(rect.left() + 42.0, rect.center().y);
+    ui.painter().circle_filled(c, 22.0, chip);
+    paint_icon_center(ui, ic, c, 22.0, if primary { Color32::WHITE } else { theme::accent() }, 2.0);
+    let x = rect.left() + 76.0;
+    let max_w = (rect.right() - x - 12.0).max(0.0);
+    let title_font = theme::font_semibold(16.0);
+    let sub_font = theme::font(12.0);
+    let title = elide_for_width(ui, title, &title_font, max_w);
+    let sub_text = elide_for_width(ui, sub, &sub_font, max_w);
+    ui.painter().text(Pos2::new(x, rect.center().y - 11.0), Align2::LEFT_CENTER, title, title_font, fg);
+    ui.painter().text(Pos2::new(x, rect.center().y + 13.0), Align2::LEFT_CENTER, sub_text, sub_font, sub_fg);
     if hovered {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        let _ = resp.clone().on_hover_text(tip);
     }
-    resp.clicked()
-}
-
-fn side_tool_row(ui: &mut Ui, ic: Ic, label: &str, tip: &str) -> bool {
-    let w = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::hover());
-    let id = ui
-        .scope_id()
-        .with(("side_tool", tip, rect.min.x.to_bits(), rect.min.y.to_bits()));
-    let resp = ui.interact(rect, id, Sense::click());
-    let hovered = resp.hovered();
-    let box_rect = Rect::from_min_size(rect.min, Vec2::splat(32.0));
-    if hovered {
-        ui.painter()
-            .rect_filled(box_rect, CornerRadius::same(8), theme::panel2());
-    }
-    ui.painter().rect_stroke(
-        box_rect.shrink(0.5),
-        CornerRadius::same(8),
-        Stroke::new(1.0, if hovered { theme::accent_line() } else { theme::line() }),
-        StrokeKind::Inside,
-    );
-    paint_icon_center(
-        ui,
-        ic,
-        box_rect.center(),
-        16.0,
-        if hovered { theme::accent() } else { theme::muted() },
-        1.8,
-    );
-    ui.painter().text(
-        Pos2::new(box_rect.right() + 10.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        theme::font(12.0),
-        if hovered { theme::text() } else { theme::muted() },
-    );
-    if hovered {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        let _ = resp.clone().on_hover_text(tip);
-    }
-    resp.clicked()
+    resp.on_hover_text(sub).clicked()
 }
 
 fn project_date(raw: &str) -> String {
@@ -1331,41 +1296,6 @@ fn project_date(raw: &str) -> String {
     } else {
         date.to_string()
     }
-}
-
-/// Nền chuyển màu bo góc cho ô "Dự án mới".
-fn paint_hero(painter: &egui::Painter, r: Rect, hovered: bool) {
-    const RAD: f32 = 14.0;
-    let lift = if hovered { 18 } else { 0 };
-    let color = |x: f32| {
-        let t = ((x - r.left()) / r.width().max(1.0)).clamp(0.0, 1.0);
-        let mix = |a: f32, b: f32| (a + (b - a) * t) as u8;
-        Color32::from_rgb(
-            mix(0.0, 66.0).saturating_add(lift),
-            mix(166.0, 82.0).saturating_add(lift),
-            mix(184.0, 214.0).saturating_add(lift),
-        )
-    };
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(r.center(), color(r.center().x));
-    let corners = [
-        (Pos2::new(r.right() - RAD, r.top() + RAD), -90.0_f32),
-        (Pos2::new(r.right() - RAD, r.bottom() - RAD), 0.0),
-        (Pos2::new(r.left() + RAD, r.bottom() - RAD), 90.0),
-        (Pos2::new(r.left() + RAD, r.top() + RAD), 180.0),
-    ];
-    for (center, start) in corners {
-        for step in 0..=8 {
-            let angle = (start + step as f32 * 90.0 / 8.0).to_radians();
-            let p = Pos2::new(center.x + RAD * angle.cos(), center.y + RAD * angle.sin());
-            mesh.colored_vertex(p, color(p.x));
-        }
-    }
-    let n = mesh.vertices.len() as u32 - 1;
-    for i in 1..=n {
-        mesh.add_triangle(0, i, i % n + 1);
-    }
-    painter.add(egui::Shape::mesh(mesh));
 }
 
 fn project_card(
@@ -1385,9 +1315,9 @@ fn project_card(
     let id = ui
         .scope_id()
         .with(("pcard", &sum.id, rect.min.x.to_bits(), rect.min.y.to_bits()));
-    let thumb_resp = ui.interact(thumb_rect, id.with("thumb"), Sense::click());
+    // Đăng ký trước các nút con để nút đổi tên/nhân bản/xóa vẫn nhận click.
+    let card_resp = ui.interact(rect, id.with("card"), Sense::click());
     let hovered_card = ui.rect_contains_pointer(rect);
-    let hovered_thumb = ui.rect_contains_pointer(thumb_rect);
 
     let painter = ui.painter().with_clip_rect(rect.expand(2.0));
     painter.rect(
@@ -1448,12 +1378,12 @@ fn project_card(
     }
 
     // Hover overlay on the thumbnail.
-    if hovered_thumb {
+    if hovered_card {
         painter.rect_filled(thumb_rect, CornerRadius::same(7), Color32::from_black_alpha(95));
         paint_icon_center(ui, Ic::FolderOpen, thumb_rect.center(), 30.0, Color32::WHITE, 1.8);
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    if thumb_resp.clicked() {
+    if card_resp.clicked() {
         *open_id = Some(sum.id.clone());
     }
 
@@ -1461,11 +1391,11 @@ fn project_card(
     let info_left = rect.left() + 14.0;
     let name_y = thumb_rect.bottom() + 13.0;
     let name_font = theme::font_semibold(15.0);
-    let name_max = fit_chars(w - 28.0, 7.6);
+    let name = elide_for_width(ui, &sum.name, &name_font, w - 28.0);
     painter.text(
         Pos2::new(info_left, name_y),
         Align2::LEFT_TOP,
-        truncate_chars(&sum.name, name_max),
+        name,
         name_font,
         theme::text(),
     );
@@ -1494,7 +1424,7 @@ fn project_card(
         "failed" => ("Tác vụ lỗi", theme::err(), true, false),
         _ => {
             if sum.media.is_some() {
-                ("Sẵn sàng chỉnh sửa", theme::accent(), false, false)
+                ("Sẵn sàng", theme::accent(), false, false)
             } else {
                 ("Chờ import", theme::muted(), false, true)
             }
@@ -1665,19 +1595,19 @@ impl super::App {
                 if side_nav(ui, Ic::Settings2, "Cài đặt", false, 44.0, 14.0) {
                     open_settings = true;
                 }
+                let dark = theme::is_dark();
+                let (theme_ic, theme_label) = if dark {
+                    (Ic::Sun, "Giao diện sáng")
+                } else {
+                    (Ic::Moon, "Giao diện tối")
+                };
+                if side_nav(ui, theme_ic, theme_label, false, 44.0, 14.0) {
+                    toggle_theme = true;
+                }
 
-                // Footer pinned to bottom.
+                // Chân sidebar: tài khoản và liên hệ.
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    // Bottom-left account button: login popup / account & balance.
-                    if dashboard_account_button(ui, &dash_account) {
-                        if dash_account.logged_in {
-                            open_account_tab = true;
-                        } else {
-                            open_login_modal = true;
-                        }
-                    }
-                    ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         if social_btn(ui, Ic::Share2, "Facebook") {
@@ -1686,37 +1616,23 @@ impl super::App {
                         if social_btn(ui, Ic::ListMusic, "TikTok") {
                             open_url = Some("https://www.tiktok.com/@quyet.210");
                         }
+                        if social_btn(ui, Ic::Mail, "Sao chép email: quyetguic@gmail.com") {
+                            copied_mail = true;
+                        }
                     });
-                    ui.add_space(10.0);
-                    if link_row(ui, Ic::Mail, "quyetguic@gmail.com", "Bấm để sao chép email") {
-                        copied_mail = true;
-                    }
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new(format!(
-                            "© {} QCut Studio. All rights reserved.",
-                            2026
-                        ))
-                        .font(theme::font(12.0))
-                        .color(theme::muted()),
+                        RichText::new("Hỗ trợ & liên hệ")
+                            .font(theme::font(12.0))
+                            .color(theme::muted()),
                     );
-                    ui.add_space(12.0);
-                    let (line_rect, _) =
-                        ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-                    ui.painter().rect_filled(line_rect, 0, theme::line());
-                    ui.add_space(10.0);
-                    let dark = theme::is_dark();
-                    if side_tool_row(
-                        ui,
-                        if dark { Ic::Sun } else { Ic::Moon },
-                        if dark {
-                            "Chuyển sang giao diện sáng"
+                    ui.add_space(14.0);
+                    if dashboard_account_button(ui, &dash_account) {
+                        if dash_account.logged_in {
+                            open_account_tab = true;
                         } else {
-                            "Chuyển sang giao diện tối"
-                        },
-                        "Đổi giao diện",
-                    ) {
-                        toggle_theme = true;
+                            open_login_modal = true;
+                        }
                     }
                 });
             });
@@ -1737,6 +1653,13 @@ impl super::App {
                     0,
                     theme::line(),
                 );
+        ui.painter().text(
+            Pos2::new(bar_rect.left() + 32.0, bar_rect.center().y),
+            Align2::LEFT_CENTER,
+            "Bắt đầu",
+            theme::font_semibold(14.0),
+            theme::text(),
+        );
                 if !is_macos() {
                     let mut bar_ui = ui.new_child(
                         UiBuilder::new()
@@ -1758,10 +1681,8 @@ impl super::App {
                     .fill(theme::bg())
                     .inner_margin(Margin {
                         left: 32,
-                        // Compensate for the solid scroll bar so the right gutter
-                        // visually matches the left one.
-                        right: 12,
-                        top: 20,
+                        right: 32,
+                top: 20,
                         bottom: 24,
                     })
                     .show(&mut content_ui, |ui| {
@@ -1772,48 +1693,39 @@ impl super::App {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
 
-                        // Create area: cả banner là nút tạo dự án.
-                        let avail_w = ui.available_width();
-                        let (area, banner) =
-                            ui.allocate_exact_size(Vec2::new(avail_w, 156.0), Sense::click());
-                        paint_hero(ui.painter(), area, banner.hovered());
-                        let c = area.center();
-                        paint_icon_center(
-                            ui,
-                            Ic::Plus,
-                            Pos2::new(c.x - 62.0, c.y - 10.0),
-                            24.0,
-                            Color32::WHITE,
-                            2.4,
-                        );
-                        ui.painter().text(
-                            Pos2::new(c.x - 40.0, c.y - 10.0),
-                            Align2::LEFT_CENTER,
-                            "Dự án mới",
-                            theme::font_semibold(19.0),
-                            Color32::WHITE,
-                        );
-                        ui.painter().text(
-                            Pos2::new(c.x, c.y + 24.0),
-                            Align2::CENTER_CENTER,
-                            "Chọn video hoặc audio — MP4, MOV, MKV, MP3, WAV",
-                            theme::font(12.0),
-                            Color32::from_white_alpha(210),
-                        );
-                        if banner.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        }
-                        if banner.clicked() {
-                            pick_file_clicked = true;
-                        }
-                        ui.add_space(8.0);
-                        if icons::btn_small(ui, Some(Ic::Upload), "Tạo dự án trống", Btn::Secondary) {
-                            open_blank_modal = true;
-                        }
+                // Hai cách tạo dự án đặt cạnh nhau.
+                let avail_w = ui.available_width();
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    let main_w = ((avail_w - 12.0) * 0.64).floor();
+                    if action_card(
+                        ui,
+                        main_w,
+                        Ic::Plus,
+                        "Dự án mới từ video / audio",
+                        "Chọn tệp MP4, MOV, MKV, MP3, WAV…",
+                        true,
+                    ) {
+                        pick_file_clicked = true;
+                    }
+                    if action_card(
+                        ui,
+                        avail_w - 12.0 - main_w,
+                        Ic::Clapperboard,
+                        "Dự án trống",
+                        "Thêm media sau",
+                        false,
+                    ) {
+                        open_blank_modal = true;
+                    }
+                });
 
-                        ui.add_space(20.0);
+                ui.add_space(24.0);
 
-                        // Projects header.
+                        let sort_id = Id::new("dash_sort_by_name");
+                let mut sort_by_name = ui.data(|d| d.get_temp::<bool>(sort_id)).unwrap_or(false);
+
+                // Projects header.
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             ui.label(
@@ -1828,18 +1740,31 @@ impl super::App {
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 search_box(ui, &mut self.dash_query, "Tìm dự án…", 240.0);
+                        let label = if sort_by_name { "Tên A–Z" } else { "Mới nhất" };
+                        if icons::btn_small_w(ui, None, label, Btn::Secondary, 96.0) {
+                            sort_by_name = !sort_by_name;
+                            ui.data_mut(|d| d.insert_temp(sort_id, sort_by_name));
+                        }
                             });
                         });
                         ui.add_space(12.0);
 
                         let q = self.dash_query.trim().to_lowercase();
-                        let shown: Vec<usize> = (0..projects.len())
+                        let mut shown: Vec<usize> = (0..projects.len())
                             .filter(|&i| {
                                 q.is_empty() || projects[i].name.to_lowercase().contains(&q)
                             })
                             .collect();
 
-                        if projects.is_empty() {
+                        shown.sort_by(|&a, &b| {
+                    if sort_by_name {
+                        projects[a].name.to_lowercase().cmp(&projects[b].name.to_lowercase())
+                    } else {
+                        projects[b].updated.cmp(&projects[a].updated)
+                    }
+                });
+
+                if projects.is_empty() {
                             let (r, _) = ui.allocate_exact_size(
                                 Vec2::new(ui.available_width(), 250.0),
                                 Sense::hover(),

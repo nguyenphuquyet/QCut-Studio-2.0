@@ -1,10 +1,10 @@
-# EXPORT ARCHITECTURE - QCut Studio 1.0.10
+# EXPORT ARCHITECTURE - QCut Studio 1.0.11
 
 ## 1. Quyết định kiến trúc
 
 **Giữ FFmpeg CLI làm execution core cho filter graph/encode, bổ sung control plane bằng Rust trong `src/export/` và GPU compositor wgpu tuỳ chọn.**
 
-Lý do (cập nhật theo mã nguồn 1.0.10):
+Lý do (cập nhật theo mã nguồn 1.0.11):
 
 1. Pipeline filter graph hiện tại (layer/blend/glass/subtitle PNG concat/audio mixing) đã chạy đúng và được self-test xác nhận qua CI; thay toàn bộ bằng `libav*` đòi hỏi binding native (ffmpeg-next...) và rủi ro build lớn nên chưa làm. GPU compositing đã được bổ sung **tuỳ chọn** bằng `wgpu 0.19` + WGSL (`gpuCompositor=true`), không thay đường mặc định.
 2. `cargo build --release --locked` trong CI bắt buộc `Cargo.lock` khớp tuyệt đối; các dependency mới (`wgpu 0.19`, `pollster 0.3`) được thêm vào `Cargo.toml`/`Cargo.lock` ở commit `4d91676` (khi đó `Cargo.toml` vẫn ghi `1.0.7`, không phải `1.0.8`). CI run `51570098038` (commit `3645025`) và `51576128713` (commit `a8cd709`) — đều ở version `1.0.7` — đã build `--locked` + self-test thành công; riêng thay đổi working tree cho `1.0.8` (bump version + audio mix/UI) chưa commit và **chưa có run CI xác nhận**.

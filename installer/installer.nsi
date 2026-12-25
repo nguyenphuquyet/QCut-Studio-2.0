@@ -4,10 +4,10 @@
 !include "x64.nsh"
 
 !ifndef VERSION
-  !define VERSION "1.0.10"
+  !define VERSION "1.0.11"
 !endif
 !ifndef VERSION4
-  !define VERSION4 "1.0.10.0"
+  !define VERSION4 "1.0.11.0"
 !endif
 !ifndef STAGE_DIR
   !define STAGE_DIR "dist\QCut-Studio"
