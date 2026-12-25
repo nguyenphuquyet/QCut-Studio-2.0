@@ -49,3 +49,4 @@
 7. Hardware rate control chất lượng cao (CQ/CQP) theo từng encoder thay vì bitrate heuristic.
 8. ~~AV1 output path & 10-bit pipeline~~ — **đã triển khai**: AV1 qua `libsvtav1`/`libaom-av1`/hardware AV1 đã probe; H.265 10-bit main10 qua libx265 phần mềm (có self-test optional).
 9. Zero-copy native GPU interop (Level 1/2) và GPU compute shader/text rendering native chưa triển khai; GPU pipeline v1 vẫn giới hạn 1 video layer identity, 8-bit H.264/H.265, phụ đề hard/text/ảnh raster CPU (xem `EXPORT_ARCHITECTURE.md` mục 7).
+10. **TODO(màu GPU compositor):** `gpu_pipeline`/`gpu_compositor` chưa chỉ định matrix/range ở bước decode RGBA/encode yuv420p và chưa gắn tag màu nguồn → có thể lệch màu và mất tag bt709/bt601 (đã xác minh bằng mô phỏng decode→RGBA→encode: 4 tag trống, lệch bar tối đa 18). Cần probe `ColorSpec`, áp matrix/range tường minh và `setparams` tag đầu ra tương tự filter CPU; trong lúc chờ, UI tab Xuất hiển thị cảnh báo khi bật GPU compositor.

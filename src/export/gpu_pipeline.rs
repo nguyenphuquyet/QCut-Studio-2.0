@@ -20,6 +20,10 @@
 //!   nhạc nền (loop/fade/ducking) dựng bằng FFmpeg filter_complex rồi encode
 //!   AAC như đường CPU; phụ đề mềm chưa hỗ trợ. Không phải zero-copy: frame đi
 //!   qua CPU pipe (Level 3/4).
+//! - TODO(màu): đường GPU hiện ép decode `-pix_fmt rgba` và encode `-pix_fmt yuv420p`
+//!   theo mặc định, chưa chỉ định matrix/range và chưa gắn tag màu nguồn → có thể
+//!   lệch màu/mất tag bt709/bt601. Cần probe ColorSpec và áp dụng cách tương tự
+//!   filter CPU (scale in/out_color_matrix + out_range + setparams) trước khi bật mặc định.
 
 use std::collections::HashMap;
 use std::fs;

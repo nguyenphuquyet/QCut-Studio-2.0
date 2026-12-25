@@ -2697,6 +2697,186 @@ mod tests {
     }
 
     #[test]
+    fn fast_filter_colored_subtitles_bt709_bt601_untagged() {
+        let exe_ff = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+        let exe_fp = if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" };
+        let tools = crate::process::tools_root().join("ffmpeg");
+        let ffmpeg = tools.join(exe_ff);
+        let ffprobe = tools.join(exe_fp);
+        if !ffmpeg.is_file() || !ffprobe.is_file() {
+            eprintln!("SKIP fast_filter_colored_subtitles_bt709_bt601_untagged: thiếu FFmpeg");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("qcut-fast-color-subs-{}", new_id()));
+        fs::create_dir_all(&root).unwrap();
+        let db = crate::db::Db::open(root.join("data")).unwrap();
+        let mut settings = db.get_settings(false).unwrap();
+        settings.ffmpeg = ffmpeg.to_string_lossy().to_string();
+        settings.ffprobe = ffprobe.to_string_lossy().to_string();
+        settings.export_dir = root.join("exports").to_string_lossy().to_string();
+        db.save_settings(settings).unwrap();
+        let ff = ffmpeg.to_string_lossy().to_string();
+        let fp = ffprobe.to_string_lossy().to_string();
+        let run_ff = |args: &[String]| {
+            let out = std::process::Command::new(&ff).args(args).output().unwrap();
+            assert!(out.status.success(), "ffmpeg fail: {}", String::from_utf8_lossy(&out.stderr));
+            out.stdout
+        };
+        let raw_frame = |path: &Path| -> Vec<u8> {
+            run_ff(&[
+                "-hide_banner".into(), "-v".into(), "error".into(), "-i".into(),
+                path.to_string_lossy().to_string(), "-frames:v".into(), "1".into(),
+                "-f".into(), "rawvideo".into(), "-pix_fmt".into(), "yuv420p".into(), "-".into(),
+            ])
+        };
+        let sample = |raw: &[u8], x: usize, y: usize| -> (u8, u8, u8) {
+            let w = 320usize;
+            let h = 180usize;
+            (
+                raw[y * w + x],
+                raw[w * h + (y / 2) * (w / 2) + (x / 2)],
+                raw[w * h + (w / 2) * (h / 2) + (y / 2) * (w / 2) + (x / 2)],
+            )
+        };
+        let close = |a: (u8, u8, u8), b: (u8, u8, u8), tol: i32| -> bool {
+            (a.0 as i32 - b.0 as i32).abs() <= tol
+                && (a.1 as i32 - b.1 as i32).abs() <= tol
+                && (a.2 as i32 - b.2 as i32).abs() <= tol
+        };
+        let expected_yuv = |r: f64, g: f64, b: f64, matrix: &str| -> (u8, u8, u8) {
+            let (kr, kb) = if matrix == "bt709" { (0.2126, 0.0722) } else { (0.299, 0.114) };
+            let kg = 1.0 - kr - kb;
+            let yp = kr * r + kg * g + kb * b;
+            let cb = (b - yp) / (2.0 * (1.0 - kb));
+            let cr = (r - yp) / (2.0 * (1.0 - kr));
+            (
+                (16.0 + 219.0 * yp).round().clamp(0.0, 255.0) as u8,
+                (128.0 + 224.0 * cb).round().clamp(0.0, 255.0) as u8,
+                (128.0 + 224.0 * cr).round().clamp(0.0, 255.0) as u8,
+            )
+        };
+        let kinds = [
+            ("bt709", Some(("tv", "bt709", "bt709", "bt709")), "bt709"),
+            ("bt601", Some(("tv", "smpte170m", "smpte170m", "smpte170m")), "bt601"),
+            ("untagged", None, "bt601"),
+        ];
+        for (kind, tags, matrix) in kinds {
+            let file = format!("subs_bars_{kind}.mp4");
+            let src_path = db.asset(&file).unwrap();
+            let mut args: Vec<String> = vec![
+                "-hide_banner".into(), "-y".into(), "-f".into(), "lavfi".into(), "-i".into(),
+                "smptebars=s=320x180:r=30:d=0.2".into(),
+            ];
+            if let Some((r, s, trc, p)) = tags {
+                args.extend([
+                    "-color_range".into(), r.into(), "-colorspace".into(), s.into(),
+                    "-color_trc".into(), trc.into(), "-color_primaries".into(), p.into(),
+                ]);
+            } else {
+                args.extend([
+                    "-vf".into(),
+                    "setparams=range=unknown:colorspace=unknown:color_primaries=unknown:color_trc=unknown".into(),
+                ]);
+            }
+            args.extend([
+                "-c:v".into(), "libx264".into(), "-preset".into(), "ultrafast".into(),
+                "-qp".into(), "0".into(), "-pix_fmt".into(), "yuv420p".into(),
+                src_path.to_string_lossy().to_string(),
+            ]);
+            run_ff(&args);
+            let src_raw = raw_frame(&src_path);
+            let colors = [("red", "#ff0000", (1.0, 0.0, 0.0)), ("yellow", "#ffff00", (1.0, 1.0, 0.0))];
+            for (cname, hex, rgb) in colors {
+                let mut outputs: Vec<(bool, Vec<u8>)> = Vec::new();
+                for fast in [false, true] {
+                    let media = Media {
+                        file: file.clone(), name: file.clone(), duration: 0.2,
+                        width: 320.0, height: 180.0, fps: 30.0, codec: "h264".into(),
+                        has_audio: false, thumbnail: String::new(), waveform: Vec::new(),
+                    };
+                    let mut p = create_project(&format!("Fast color {kind} {cname} {fast}"));
+                    p.media = Some(media);
+                    p.canvas = Canvas { width: 320.0, height: 180.0 };
+                    p.layers = vec![
+                        Layer {
+                            kind: "video".into(), x: 0.0, y: 0.0, width: 320.0, height: 180.0,
+                            start: 0.0, end: 0.2, ..Default::default()
+                        },
+                        Layer {
+                            kind: "subtitle".into(), x: 20.0, y: 10.0, width: 160.0, height: 40.0,
+                            font_size: 20.0, color: "#ffffff".into(),
+                            background: hex.into(), background_opacity: 1.0,
+                            start: 0.0, end: 0.2, ..Default::default()
+                        },
+                    ];
+                    p.segments = vec![Segment {
+                        subtitle: "TEST".into(),
+                        ..Segment::new(0.0, 0.2, "TEST".into(), "vi".into())
+                    }];
+                    p.mix.mode = "original".into();
+                    let mut o = ExportOptions::default();
+                    o.width = 320.0; o.height = 180.0;
+                    o.fps = "original".into(); o.codec = "h264".into();
+                    o.quality = 0.0; o.preset = "ultrafast".into();
+                    o.hardware = false; o.subtitle_mode = "hard".into();
+                    o.fast_filter = fast;
+                    o.components.original = false;
+                    o.components.glass = false; o.components.text = false;
+                    o.components.image = false; o.components.overlay = false;
+                    o.components.music = false; o.components.dubbing = false;
+                    o.components.subtitle = true;
+                    let result = crate::export::ExportEngine::run(&db, &p, &o, "fast-color-sub").unwrap();
+                    let v: Value = serde_json::from_str(&result).unwrap();
+                    assert_eq!(v["metrics"]["filterPath"], if fast { "fast" } else { "legacy" }, "{kind}/{cname}");
+                    let fb = v["metrics"]["fastFilterFallback"].as_str().unwrap_or("");
+                    if fast {
+                        assert_eq!(fb, "", "{kind}/{cname}/{fast}");
+                    } else {
+                        assert!(!fb.is_empty(), "{kind}/{cname}/{fast}: thiếu lý do legacy");
+                    }
+                    let out_path = v["savedTo"].as_str().filter(|s| !s.is_empty())
+                        .map(PathBuf::from)
+                        .or_else(|| v["file"].as_str().and_then(|f| db.asset(f).ok()))
+                        .expect("no output");
+                    let info = crate::process::probe(&db, &fp, &out_path).unwrap();
+                    let stream = info["streams"].as_array().and_then(|a| a.iter().find(|s| {
+                        s.get("codec_type").and_then(Value::as_str) == Some("video")
+                    })).expect("no video stream");
+                    let tag = |k: &str| stream.get(k).and_then(Value::as_str).unwrap_or("");
+                    if let Some((r, s, trc, p)) = tags {
+                        assert_eq!(tag("color_range"), r, "{kind}/{cname} range");
+                        assert_eq!(tag("color_space"), s, "{kind}/{cname} space");
+                        assert_eq!(tag("color_transfer"), trc, "{kind}/{cname} transfer");
+                        assert_eq!(tag("color_primaries"), p, "{kind}/{cname} primaries");
+                    } else {
+                        assert_eq!(tag("color_range"), "", "{kind}/{cname} untagged range");
+                        assert_eq!(tag("color_space"), "", "{kind}/{cname} untagged space");
+                        assert_eq!(tag("color_transfer"), "", "{kind}/{cname} untagged transfer");
+                        assert_eq!(tag("color_primaries"), "", "{kind}/{cname} untagged primaries");
+                    }
+                    let raw = raw_frame(&out_path);
+                    // Ô phụ đề (nền đặc) đúng matrix/range nguồn.
+                    let expected = expected_yuv(rgb.0, rgb.1, rgb.2, matrix);
+                    let sub_px = sample(&raw, 25, 15);
+                    assert!(close(sub_px, expected, 8), "{kind}/{cname}/{fast} sub={sub_px:?} expected={expected:?}");
+                    // Các ô màu bar ngoài vùng phụ đề không bị lệch so với nguồn.
+                    for sx in [22usize, 68, 114, 160, 205, 251, 297] {
+                        let src_px = sample(&src_raw, sx, 90);
+                        let out_px = sample(&raw, sx, 90);
+                        assert!(close(src_px, out_px, 5), "{kind}/{cname}/{fast} bar x={sx} src={src_px:?} out={out_px:?}");
+                    }
+                    outputs.push((fast, raw));
+                }
+                // Fast và legacy phải cho cùng màu phụ đề (sai khác nhỏ do encode/order).
+                let legacy_px = sample(&outputs[0].1, 25, 15);
+                let fast_px = sample(&outputs[1].1, 25, 15);
+                assert!(close(legacy_px, fast_px, 4), "{kind}/{cname} legacy={legacy_px:?} fast={fast_px:?}");
+            }
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn fast_filter_defaults_off_and_env_override() {
         assert!(!ExportOptions::default().fast_filter);
         assert!(!fast_filter_requested_from(false, None));

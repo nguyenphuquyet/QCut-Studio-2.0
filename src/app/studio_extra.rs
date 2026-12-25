@@ -2272,6 +2272,14 @@ impl App {
                 &mut self.export.gpu_compositor,
                 "Dùng GPU compositor wgpu/WGSL khi cấu hình hỗ trợ (tự fallback filter CPU nếu chưa hỗ trợ)",
             );
+            if self.export.gpu_compositor {
+                note(
+                    ui,
+                    "Cảnh báo: GPU compositor chưa áp matrix/range màu theo nguồn và có thể làm mất tag màu (bt709/bt601) — video xuất có thể lệch màu. Dùng filter CPU nếu cần màu chính xác.",
+                    theme::warn(),
+                    12.0,
+                );
+            }
             ui.checkbox(
                 &mut self.export.fast_filter,
                 "Dùng filter nhanh (fast-path) khi đủ điều kiện (mặc định tắt; tự fallback filter đầy đủ nếu không an toàn)",
