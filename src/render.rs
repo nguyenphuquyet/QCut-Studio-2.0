@@ -325,6 +325,148 @@ pub fn mix_dubbing(
     Ok(files[0].clone())
 }
 
+// ---------- Color metadata / explicit YUV↔RGB conversion ----------
+
+#[derive(Clone, Debug, PartialEq)]
+struct ColorSpec {
+    /// Range dùng cho scale: "tv" hoặc "pc".
+    range: String,
+    /// Matrix dùng cho scale: bt709 / bt601 / smpte240m / fcc / bt2020.
+    matrix: String,
+    /// Chuỗi option cho setparams (rỗng nếu nguồn không có tag màu).
+    tag_params: String,
+}
+
+fn default_color_matrix(w: f64, h: f64) -> &'static str {
+    if w >= 1280.0 || h >= 720.0 {
+        "bt709"
+    } else {
+        "bt601"
+    }
+}
+
+fn probe_color_str(stream: Option<&Value>, key: &str) -> Option<String> {
+    let s = stream?.get(key)?.as_str()?.trim().to_ascii_lowercase();
+    if s.is_empty()
+        || s == "unknown"
+        || s == "reserved"
+        || s == "unspecified"
+    {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+impl ColorSpec {
+    fn fallback(w: f64, h: f64) -> Self {
+        Self {
+            range: "tv".into(),
+            matrix: default_color_matrix(w, h).into(),
+            tag_params: String::new(),
+        }
+    }
+
+    fn from_stream(stream: Option<&Value>, w: f64, h: f64) -> Self {
+        let range_raw = probe_color_str(stream, "color_range");
+        let space_raw = probe_color_str(stream, "color_space");
+        let transfer_raw = probe_color_str(stream, "color_transfer");
+        let primaries_raw = probe_color_str(stream, "color_primaries");
+        let range = match range_raw.as_deref() {
+            Some("pc") | Some("full") | Some("jpeg") => "pc",
+            _ => "tv",
+        };
+        let matrix = match space_raw.as_deref() {
+            Some("bt709") => "bt709",
+            Some("smpte170m") | Some("bt470bg") | Some("bt470") | Some("bt601") => "bt601",
+            Some("smpte240m") => "smpte240m",
+            Some("fcc") => "fcc",
+            Some("bt2020nc") | Some("bt2020c") | Some("bt2020") => "bt2020",
+            _ => default_color_matrix(w, h),
+        };
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(r) = &range_raw {
+            let tag_range = match r.as_str() {
+                "pc" | "full" | "jpeg" => "pc",
+                _ => "tv",
+            };
+            parts.push(format!("range={}", tag_range));
+        }
+        if let Some(s) = &space_raw {
+            parts.push(format!("colorspace={}", s));
+        }
+        if let Some(t) = &transfer_raw {
+            parts.push(format!("color_trc={}", t));
+        }
+        if let Some(p) = &primaries_raw {
+            parts.push(format!("color_primaries={}", p));
+        }
+        Self {
+            range: range.to_string(),
+            matrix: matrix.to_string(),
+            tag_params: parts.join(":"),
+        }
+    }
+
+    fn from_probe(info: &Value, w: f64, h: f64) -> Self {
+        let stream = info
+            .get("streams")
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter().find(|s| {
+                    s.get("codec_type").and_then(Value::as_str) == Some("video")
+                })
+            });
+        Self::from_stream(stream, w, h)
+    }
+
+    fn yuv_scale_opts(&self) -> String {
+        format!(
+            "in_color_matrix={0}:out_color_matrix={0}:in_range={1}:out_range={1}",
+            self.matrix, self.range
+        )
+    }
+
+    /// YUV (nguồn) → RGBA full-range; phải đứng ngay trước `format=rgba` để scale nhận conversion.
+    fn yuv_to_rgba_filter(&self) -> String {
+        format!(
+            "scale=in_color_matrix={0}:out_color_matrix={0}:in_range={1}:out_range=pc",
+            self.matrix, self.range
+        )
+    }
+
+    /// RGBA full-range (video layer sau transform) → YUVA420P theo matrix/range nguồn.
+    fn rgba_to_yuva_filter(&self) -> String {
+        format!(
+            "scale=in_range=pc:out_color_matrix={0}:out_range={1}",
+            self.matrix, self.range
+        )
+    }
+
+    /// RGB/RGBA full-range (PNG phụ đề/chữ/ảnh) → YUVA420P theo matrix/range nguồn.
+    fn rgb_to_yuva_filter(&self) -> String {
+        format!(
+            "scale=in_range=pc:out_color_matrix={0}:out_range={1}",
+            self.matrix, self.range
+        )
+    }
+
+    fn setparams_filter(&self) -> Option<String> {
+        if self.tag_params.is_empty() {
+            None
+        } else {
+            Some(format!("setparams={}", self.tag_params))
+        }
+    }
+
+    fn tag_suffix(&self) -> String {
+        match self.setparams_filter() {
+            Some(s) => format!(",{}", s),
+            None => String::new(),
+        }
+    }
+}
+
 // ---------- Render ----------
 struct RenderCtx<'a> {
     db: &'a Db,
@@ -350,6 +492,8 @@ struct RenderCtx<'a> {
     source_video: String,
     /// Nhãn audio gốc (mặc định `0:a:0`; khi cắt clip là `orig_audio_cat`).
     source_audio: String,
+    /// Matrix/range/tag màu của nguồn để mọi bước YUV↔RGB dùng thống nhất.
+    color: ColorSpec,
 }
 
 impl<'a> RenderCtx<'a> {
@@ -415,12 +559,19 @@ impl<'a> RenderCtx<'a> {
         self.args.push(file.to_string_lossy().to_string());
         let idx = self.inputs;
         self.inputs += 1;
+        let png = self.label();
         let next = self.label();
         let s0 = start.max(0.0);
         let e0 = end.min(self.duration);
         self.filters.push(format!(
-            "[{}][{}:v]overlay=0:0:enable='between(t,{},{})':shortest=1[{}]",
-            self.current, idx, s0, e0, next
+            "[{}:v]{},format=yuva420p[{}]",
+            idx,
+            self.color.rgb_to_yuva_filter(),
+            png
+        ));
+        self.filters.push(format!(
+            "[{}][{}]overlay=0:0:enable='between(t,{},{})':shortest=1[{}]",
+            self.current, png, s0, e0, next
         ));
         self.current = next;
         Ok(())
@@ -506,6 +657,7 @@ impl<'a> RenderCtx<'a> {
         fs::write(&concat, lines.join("\n")).map_err(|e| e.to_string())?;
         let idx = self.inputs;
         self.inputs += 1;
+        let png = self.label();
         let next = self.label();
         self.args.push("-f".into());
         self.args.push("concat".into());
@@ -514,8 +666,14 @@ impl<'a> RenderCtx<'a> {
         self.args.push("-i".into());
         self.args.push(concat.to_string_lossy().to_string());
         self.filters.push(format!(
-            "[{}][{}:v]overlay=0:0:eof_action=pass[{}]",
-            self.current, idx, next
+            "[{}:v]{},format=yuva420p[{}]",
+            idx,
+            self.color.rgb_to_yuva_filter(),
+            png
+        ));
+        self.filters.push(format!(
+            "[{}][{}]overlay=0:0:eof_action=pass[{}]",
+            self.current, png, next
         ));
         self.current = next;
         Ok(())
@@ -542,13 +700,56 @@ impl<'a> RenderCtx<'a> {
         let c2 = self.label();
         let bl = self.label();
         let next = self.label();
+        let out = self.label();
+        // Asset overlay có thể là video (YUV) hoặc ảnh (RGB); chọn matrix/range đúng cho
+        // bước chuyển sang GBRP, rồi trả kết quả về yuv420p theo matrix/range nguồn.
+        let asset_info = process::probe(self.db, self.ffprobe, &path).ok();
+        let asset_pix = asset_info
+            .as_ref()
+            .and_then(|v| {
+                v.get("streams")
+                    .and_then(Value::as_array)
+                    .and_then(|a| {
+                        a.iter().find(|s| {
+                            s.get("codec_type").and_then(Value::as_str) == Some("video")
+                        })
+                    })
+            })
+            .and_then(|s| s.get("pix_fmt"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let asset_is_rgb = asset_pix.starts_with("rgb")
+            || asset_pix.starts_with("bgr")
+            || asset_pix.starts_with("gbr")
+            || asset_pix.starts_with("argb")
+            || asset_pix.starts_with("abgr")
+            || asset_pix.starts_with("rgba")
+            || asset_pix.starts_with("bgra")
+            || asset_pix.starts_with("pal8")
+            || asset_pix.starts_with("gray");
+        let asset_scale_opts = if asset_is_rgb {
+            "in_range=pc:out_range=pc".to_string()
+        } else {
+            let spec = asset_info
+                .as_ref()
+                .map(|info| ColorSpec::from_probe(info, self.w, self.h))
+                .unwrap_or_else(|| self.color.clone());
+            format!(
+                "in_color_matrix={0}:out_color_matrix={0}:in_range={1}:out_range=pc",
+                spec.matrix, spec.range
+            )
+        };
         self.filters.push(format!(
-            "[{}:v]scale={}:{}:force_original_aspect_ratio=increase,crop={}:{},setsar=1,format=gbrp[{}]",
-            idx, self.w, self.h, self.w, self.h, ov
+            "[{}:v]scale={}:{}:force_original_aspect_ratio=increase:{},crop={}:{},setsar=1,format=gbrp[{}]",
+            idx, self.w, self.h, asset_scale_opts, self.w, self.h, ov
         ));
+        let main_opts = format!(
+            "in_color_matrix={0}:out_color_matrix={0}:in_range={1}:out_range=pc",
+            self.color.matrix, self.color.range
+        );
         self.filters.push(format!(
-            "[{}]format=gbrp,split[{}][{}]",
-            self.current, c1, c2
+            "[{}]scale={}:{}:{},format=gbrp,split[{}][{}]",
+            self.current, self.w, self.h, main_opts, c1, c2
         ));
         self.filters.push(format!(
             "[{}][{}]blend=all_mode={}:all_opacity={}:shortest=1[{}]",
@@ -558,7 +759,11 @@ impl<'a> RenderCtx<'a> {
             "[{}][{}]overlay=0:0:enable='between(t,{},{})':shortest=1[{}]",
             c2, bl, start, end, next
         ));
-        self.current = next;
+        self.filters.push(format!(
+            "[{}]scale=in_range=pc:out_color_matrix={}:out_range={},format=yuv420p[{}]",
+            next, self.color.matrix, self.color.range, out
+        ));
+        self.current = out;
         Ok(())
     }
 }
@@ -997,6 +1202,20 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
     let mut fallback_reason = choice.fallback_reason.clone();
     let src_path = db.asset(&media.file)?;
 
+    // Probe metadata màu của nguồn một lần cho cả fast-path và filter graph cũ.
+    let source_probe: Result<Value, String> = if copy_video {
+        Err("stream-copy".into())
+    } else {
+        process::probe(db, &ffprobe, &src_path)
+    };
+    let color_spec = if copy_video {
+        ColorSpec::fallback(w, h)
+    } else {
+        match &source_probe {
+            Ok(info) => ColorSpec::from_probe(info, w, h),
+            Err(_) => ColorSpec::fallback(w, h),
+        }
+    };
     // Quyết định fast-path filter rút gọn (mặc định tắt; env QCUT_FAST_FILTER ghi đè).
     let fast_requested = fast_filter_requested(o);
     let mut fast_filter_fallback = String::new();
@@ -1004,8 +1223,7 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
     if copy_video {
         fast_filter_fallback = "không áp dụng cho stream-copy/Smart Render".into();
     } else if fast_requested {
-        let probed = process::probe(db, &ffprobe, &src_path);
-        let probe_arg = match &probed {
+        let probe_arg = match &source_probe {
             Ok(v) => Ok(v),
             Err(e) => Err(e.as_str()),
         };
@@ -1164,6 +1382,7 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
         audio_path: String::new(),
         source_video: "0:v".into(),
         source_audio: "0:a:0".into(),
+        color: color_spec.clone(),
     };
     if use_fast_filter {
         let label = ctx.label();
@@ -1172,8 +1391,12 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
         ctx.current = label;
     } else if !copy_video {
         ctx.filters.push(format!(
-            "color=c=black:s={}x{}:r={}:d={}[base]",
-            w, h, fps, duration
+            "color=c=black:s={}x{}:r={}:d={},format=yuv420p{}[base]",
+            w,
+            h,
+            fps,
+            duration,
+            color_spec.tag_suffix()
         ));
     }
     let rx = ctx.rx;
@@ -1206,39 +1429,57 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
                 let lw = even(l.width * l.scale * rx);
                 let lh = even(l.height * l.scale * ry);
                 let scaled = ctx.label();
+                let scale_opts = color_spec.yuv_scale_opts();
                 let mut transform = match l.fit.as_str() {
                     "cover" => format!(
-                        "scale={}:{}:force_original_aspect_ratio=increase,crop={}:{}",
-                        lw, lh, lw, lh
+                        "scale={}:{}:force_original_aspect_ratio=increase:{},crop={}:{}",
+                        lw, lh, scale_opts, lw, lh
                     ),
-                    "fill" => format!("scale={}:{}", lw, lh),
+                    "fill" => format!("scale={}:{}:{}", lw, lh, scale_opts),
                     "none" => format!(
-                        "scale={}:{},pad=max(iw\\,{}):max(ih\\,{}):(ow-iw)/2:(oh-ih)/2:color=black@0,crop={}:{}",
+                        "scale={}:{}:{}:pad=max(iw\\,{}):max(ih\\,{}):(ow-iw)/2:(oh-ih)/2:color=black@0,crop={}:{}",
                         even(media.width * rx * l.scale),
                         even(media.height * ry * l.scale),
+                        scale_opts,
                         lw,
                         lh,
                         lw,
                         lh
                     ),
                     _ => format!(
-                        "scale={}:{}:force_original_aspect_ratio=decrease,pad={}:{}:(ow-iw)/2:(oh-ih)/2:color=black@0",
-                        lw, lh, lw, lh
+                        "scale={}:{}:force_original_aspect_ratio=decrease:{},pad={}:{}:(ow-iw)/2:(oh-ih)/2:color=black@0",
+                        lw, lh, scale_opts, lw, lh
                     ),
                 };
-                transform.push_str(",format=rgba");
                 if l.flip_h {
                     transform.push_str(",hflip");
                 }
                 if l.flip_v {
                     transform.push_str(",vflip");
                 }
-                transform.push_str(&format!(",colorchannelmixer=aa={}", l.opacity));
-                if l.rotation != 0.0 {
+                let needs_rgba =
+                    (l.opacity - 1.0).abs() > 1e-9 || l.rotation.abs() > 1e-9;
+                if needs_rgba {
+                    // Chỉ cần RGBA khi có opacity/rotation; mọi bước YUV↔RGBA đều chỉ định
+                    // matrix/range nguồn tường minh, sau đó trả về YUVA420P cùng matrix/range.
                     transform.push_str(&format!(
-                        ",rotate={}*PI/180:ow=rotw({}*PI/180):oh=roth({}*PI/180):c=none",
-                        l.rotation, l.rotation, l.rotation
+                        ",{},format=rgba",
+                        color_spec.yuv_to_rgba_filter()
                     ));
+                    transform.push_str(&format!(",colorchannelmixer=aa={}", l.opacity));
+                    if l.rotation != 0.0 {
+                        transform.push_str(&format!(
+                            ",rotate={}*PI/180:ow=rotw({}*PI/180):oh=roth({}*PI/180):c=none",
+                            l.rotation, l.rotation, l.rotation
+                        ));
+                    }
+                    transform.push_str(&format!(
+                        ",{},format=yuva420p",
+                        color_spec.rgba_to_yuva_filter()
+                    ));
+                } else {
+                    // Identity/scale/flip thuần YUV: không đổi màu, chỉ thêm alpha 255 để overlay.
+                    transform.push_str(",format=yuva420p");
                 }
                 ctx.ensure_source_video(&clips, full_source);
                 ctx.filters.push(format!(
@@ -1598,12 +1839,22 @@ pub fn render(db: &Db, p: &Project, o: &ExportOptions, job_id: &str) -> Result<S
             // Filter graph cuối phụ thuộc encoder (VAAPI cần hwupload; CPU xuất yuv420p).
             let mut filters = base_filters.clone();
             if !copy_video {
+                let tag_suffix = color_spec.tag_suffix();
                 if crate::export::hardware::is_vaapi_encoder(codec) {
-                    filters.push(format!("[{}]format=nv12,hwupload[outvideo]", ctx.current));
+                    filters.push(format!(
+                        "[{}]format=nv12{},hwupload[outvideo]",
+                        ctx.current, tag_suffix
+                    ));
                 } else if bit_depth >= 10 {
-                    filters.push(format!("[{}]format=yuv420p10le[outvideo]", ctx.current));
+                    filters.push(format!(
+                        "[{}]format=yuv420p10le{}[outvideo]",
+                        ctx.current, tag_suffix
+                    ));
                 } else {
-                    filters.push(format!("[{}]format=yuv420p[outvideo]", ctx.current));
+                    filters.push(format!(
+                        "[{}]format=yuv420p{}[outvideo]",
+                        ctx.current, tag_suffix
+                    ));
                 }
             }
             if needs_graph {
@@ -2017,6 +2268,432 @@ mod tests {
         evaluate_fast_filter(
             &f.p, &f.o, &f.m, layers, out_w, out_h, 30.0, fps, bit_depth, encoder, probe, requested,
         )
+    }
+
+    #[test]
+    fn legacy_filter_preserves_bt709_color_and_tags() {
+        let exe_ff = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+        let exe_fp = if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" };
+        let tools = crate::process::tools_root().join("ffmpeg");
+        let ffmpeg = tools.join(exe_ff);
+        let ffprobe = tools.join(exe_fp);
+        if !ffmpeg.is_file() || !ffprobe.is_file() {
+            eprintln!("SKIP legacy_filter_preserves_bt709_color_and_tags: thiếu FFmpeg cục bộ");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("qcut-legacy-color-{}", new_id()));
+        fs::create_dir_all(&root).unwrap();
+        let db = crate::db::Db::open(root.join("data")).unwrap();
+        let mut settings = db.get_settings(false).unwrap();
+        settings.ffmpeg = ffmpeg.to_string_lossy().to_string();
+        settings.ffprobe = ffprobe.to_string_lossy().to_string();
+        settings.export_dir = root.join("exports").to_string_lossy().to_string();
+        db.save_settings(settings).unwrap();
+        let src_path = db.asset("bars709.mp4").unwrap();
+        let st = std::process::Command::new(&ffmpeg)
+            .args([
+                "-hide_banner",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "smptebars=s=320x180:r=30:d=1",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-qp",
+                "0",
+                "-pix_fmt",
+                "yuv420p",
+                "-color_range",
+                "tv",
+                "-colorspace",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                src_path.to_string_lossy().as_ref(),
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(st.success(), "không tạo được nguồn bars709");
+        // Video layer + subtitle layer (segments rỗng) để buộc đường filter cũ,
+        // không stream-copy; không có overlay phụ đề nên vùng màu sạch.
+        let media = Media {
+            file: "bars709.mp4".into(),
+            name: "bars709.mp4".into(),
+            duration: 1.0,
+            width: 320.0,
+            height: 180.0,
+            fps: 30.0,
+            codec: "h264".into(),
+            has_audio: false,
+            thumbnail: String::new(),
+            waveform: Vec::new(),
+        };
+        let mut p = create_project("Legacy color");
+        p.media = Some(media.clone());
+        p.canvas = Canvas {
+            width: 320.0,
+            height: 180.0,
+        };
+        p.layers = vec![
+            Layer {
+                kind: "video".into(),
+                x: 0.0,
+                y: 0.0,
+                width: 320.0,
+                height: 180.0,
+                start: 0.0,
+                end: 1.0,
+                ..Default::default()
+            },
+            Layer {
+                kind: "subtitle".into(),
+                start: 0.0,
+                end: 1.0,
+                ..Default::default()
+            },
+        ];
+        p.segments.clear();
+        p.mix.mode = "original".into();
+        let mut o = ExportOptions::default();
+        o.width = 320.0;
+        o.height = 180.0;
+        o.fps = "original".into();
+        o.codec = "h264".into();
+        o.quality = 0.0;
+        o.preset = "ultrafast".into();
+        o.hardware = false;
+        o.subtitle_mode = "hard".into();
+        o.fast_filter = false;
+        o.components.video = true;
+        o.components.original = false;
+        o.components.subtitle = true;
+        o.components.glass = false;
+        o.components.text = false;
+        o.components.image = false;
+        o.components.overlay = false;
+        o.components.music = false;
+        o.components.dubbing = false;
+        let result = crate::export::ExportEngine::run(&db, &p, &o, "legacy-color").unwrap();
+        let v: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(v["metrics"]["filterPath"], "legacy");
+        let out_path = v["savedTo"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                v["file"]
+                    .as_str()
+                    .and_then(|f| db.asset(f).ok())
+            })
+            .expect("không có file export");
+        let info = crate::process::probe(&db, &ffprobe.to_string_lossy(), &out_path).unwrap();
+        let stream = info["streams"]
+            .as_array()
+            .and_then(|a| {
+                a.iter()
+                    .find(|s| s.get("codec_type").and_then(Value::as_str) == Some("video"))
+            })
+            .expect("thiếu video stream");
+        assert_eq!(stream["color_range"], "tv", "mất tag color_range: {stream}");
+        assert_eq!(stream["color_space"], "bt709", "mất tag color_space: {stream}");
+        assert_eq!(stream["color_transfer"], "bt709", "mất tag color_transfer: {stream}");
+        assert_eq!(stream["color_primaries"], "bt709", "mất tag color_primaries: {stream}");
+        let raw = |path: &Path| -> Vec<u8> {
+            let out = std::process::Command::new(&ffmpeg)
+                .args([
+                    "-hide_banner",
+                    "-v",
+                    "error",
+                    "-i",
+                    path.to_string_lossy().as_ref(),
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-",
+                ])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "decode raw thất bại");
+            out.stdout
+        };
+        let a = raw(&src_path);
+        let b = raw(&out_path);
+        let w = 320usize;
+        let h = 180usize;
+        let y_off = |x: usize, y: usize| y * w + x;
+        let u_off = |x: usize, y: usize| w * h + (y / 2) * (w / 2) + (x / 2);
+        let v_off = |x: usize, y: usize| w * h + (w / 2) * (h / 2) + (y / 2) * (w / 2) + (x / 2);
+        let mut max_diff = 0i32;
+        for x in [20, 60, 100, 140, 180, 220, 260, 300] {
+            for y in [30, 90] {
+                max_diff = max_diff.max((a[y_off(x, y)] as i32 - b[y_off(x, y)] as i32).abs());
+                max_diff = max_diff.max((a[u_off(x, y)] as i32 - b[u_off(x, y)] as i32).abs());
+                max_diff = max_diff.max((a[v_off(x, y)] as i32 - b[v_off(x, y)] as i32).abs());
+            }
+        }
+        let _ = fs::remove_dir_all(&root);
+        assert!(max_diff <= 6, "màu thanh bars lệch quá ngưỡng: max_diff={max_diff}");
+    }
+
+    #[test]
+    fn legacy_filter_color_cases_bt709_bt601_untagged() {
+        let exe_ff = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+        let exe_fp = if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" };
+        let tools = crate::process::tools_root().join("ffmpeg");
+        let ffmpeg = tools.join(exe_ff);
+        let ffprobe = tools.join(exe_fp);
+        if !ffmpeg.is_file() || !ffprobe.is_file() {
+            eprintln!("SKIP legacy_filter_color_cases_bt709_bt601_untagged: thiếu FFmpeg");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("qcut-legacy-color-cases-{}", new_id()));
+        fs::create_dir_all(&root).unwrap();
+        let db = crate::db::Db::open(root.join("data")).unwrap();
+        let mut settings = db.get_settings(false).unwrap();
+        settings.ffmpeg = ffmpeg.to_string_lossy().to_string();
+        settings.ffprobe = ffprobe.to_string_lossy().to_string();
+        settings.export_dir = root.join("exports").to_string_lossy().to_string();
+        db.save_settings(settings).unwrap();
+        let ff = ffmpeg.to_string_lossy().to_string();
+        let fp = ffprobe.to_string_lossy().to_string();
+        let run_ff = |args: &[String]| {
+            let out = std::process::Command::new(&ff).args(args).output().unwrap();
+            assert!(
+                out.status.success(),
+                "ffmpeg fail: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            out.stdout
+        };
+        // PNG đỏ 40x40 (RGB full-range) cho case image.
+        let red_png = db.asset("red.png").unwrap();
+        run_ff(&[
+            "-hide_banner".into(), "-y".into(), "-f".into(), "lavfi".into(), "-i".into(),
+            "color=c=0xFF0000:s=40x40,format=rgba".into(), "-frames:v".into(), "1".into(),
+            red_png.to_string_lossy().to_string(),
+        ]);
+        let raw_frame = |path: &Path| -> Vec<u8> {
+            run_ff(&[
+                "-hide_banner".into(), "-v".into(), "error".into(), "-i".into(),
+                path.to_string_lossy().to_string(), "-frames:v".into(), "1".into(),
+                "-f".into(), "rawvideo".into(), "-pix_fmt".into(), "yuv420p".into(), "-".into(),
+            ])
+        };
+        let sample_yuv = |raw: &[u8], x: usize, y: usize| -> (u8, u8, u8) {
+            let w = 320usize;
+            let h = 180usize;
+            (
+                raw[y * w + x],
+                raw[w * h + (y / 2) * (w / 2) + (x / 2)],
+                raw[w * h + (w / 2) * (h / 2) + (y / 2) * (w / 2) + (x / 2)],
+            )
+        };
+        let close = |a: (u8, u8, u8), b: (u8, u8, u8), tol: i32| -> bool {
+            (a.0 as i32 - b.0 as i32).abs() <= tol
+                && (a.1 as i32 - b.1 as i32).abs() <= tol
+                && (a.2 as i32 - b.2 as i32).abs() <= tol
+        };
+        let kinds = [
+            ("bt709", Some(("tv", "bt709", "bt709", "bt709"))),
+            ("bt601", Some(("tv", "smpte170m", "smpte170m", "smpte170m"))),
+            ("untagged", None),
+        ];
+        let cases = ["subtitle", "text", "image", "scale", "rotation"];
+        for (kind, tags) in kinds {
+            let file = format!("bars_{kind}.mp4");
+            let src_path = db.asset(&file).unwrap();
+            let mut args: Vec<String> = vec![
+                "-hide_banner".into(), "-y".into(), "-f".into(), "lavfi".into(), "-i".into(),
+                "smptebars=s=320x180:r=30:d=0.2".into(),
+            ];
+            if let Some((r, s, trc, p)) = tags {
+                args.extend([
+                    "-color_range".into(), r.into(), "-colorspace".into(), s.into(),
+                    "-color_trc".into(), trc.into(), "-color_primaries".into(), p.into(),
+                ]);
+            } else {
+                args.extend([
+                    "-vf".into(),
+                    "setparams=range=unknown:colorspace=unknown:color_primaries=unknown:color_trc=unknown".into(),
+                ]);
+            }
+            args.extend([
+                "-c:v".into(), "libx264".into(), "-preset".into(), "ultrafast".into(),
+                "-qp".into(), "0".into(), "-pix_fmt".into(), "yuv420p".into(),
+                src_path.to_string_lossy().to_string(),
+            ]);
+            run_ff(&args);
+            let src_raw = raw_frame(&src_path);
+            let matrix = match kind { "bt709" => "bt709", _ => "bt601" };
+            let red_expected: (u8, u8, u8) = match matrix {
+                "bt709" => (63, 102, 240),
+                _ => (81, 90, 240),
+            };
+            for case in cases {
+                let media = Media {
+                    file: file.clone(),
+                    name: file.clone(),
+                    duration: 0.2,
+                    width: 320.0,
+                    height: 180.0,
+                    fps: 30.0,
+                    codec: "h264".into(),
+                    has_audio: false,
+                    thumbnail: String::new(),
+                    waveform: Vec::new(),
+                };
+                let mut p = create_project(&format!("Legacy {kind} {case}"));
+                p.media = Some(media);
+                p.canvas = Canvas { width: 320.0, height: 180.0 };
+                let mut video = Layer {
+                    kind: "video".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    width: 320.0,
+                    height: 180.0,
+                    start: 0.0,
+                    end: 0.2,
+                    ..Default::default()
+                };
+                let mut extra: Option<Layer> = None;
+                let mut segment: Option<Segment> = None;
+                let mut o = ExportOptions::default();
+                o.width = 320.0;
+                o.height = 180.0;
+                o.fps = "original".into();
+                o.codec = "h264".into();
+                o.quality = 0.0;
+                o.preset = "ultrafast".into();
+                o.hardware = false;
+                o.subtitle_mode = "hard".into();
+                o.fast_filter = false;
+                o.components.original = false;
+                o.components.glass = false;
+                o.components.text = false;
+                o.components.image = false;
+                o.components.overlay = false;
+                o.components.music = false;
+                o.components.dubbing = false;
+                match case {
+                    "subtitle" => {
+                        extra = Some(Layer {
+                            kind: "subtitle".into(),
+                            x: 20.0, y: 10.0, width: 160.0, height: 40.0,
+                            font_size: 20.0, color: "#ffffff".into(),
+                            background: "#ff0000".into(), background_opacity: 1.0,
+                            start: 0.0, end: 0.2,
+                            ..Default::default()
+                        });
+                        segment = Some(Segment {
+                            subtitle: "TEST".into(),
+                            ..Segment::new(0.0, 0.2, "TEST".into(), "vi".into())
+                        });
+                        o.components.subtitle = true;
+                    }
+                    "text" => {
+                        extra = Some(Layer {
+                            kind: "text".into(),
+                            content: "X".into(),
+                            x: 20.0, y: 10.0, width: 160.0, height: 40.0,
+                            font_size: 24.0, color: "#ffffff".into(),
+                            background: "#ff0000".into(), background_opacity: 1.0,
+                            start: 0.0, end: 0.2,
+                            ..Default::default()
+                        });
+                        o.components.text = true;
+                    }
+                    "image" => {
+                        extra = Some(Layer {
+                            kind: "image".into(),
+                            asset: "red.png".into(),
+                            x: 20.0, y: 10.0, width: 40.0, height: 40.0,
+                            fit: "fill".into(),
+                            start: 0.0, end: 0.2,
+                            ..Default::default()
+                        });
+                        o.components.image = true;
+                    }
+                    "scale" => {
+                        video.x = 80.0; video.y = 45.0;
+                        video.width = 160.0; video.height = 90.0;
+                        video.fit = "fill".into();
+                    }
+                    "rotation" => {
+                        video.rotation = 180.0;
+                    }
+                    _ => {}
+                }
+                p.layers = vec![video];
+                if let Some(e) = extra { p.layers.push(e); }
+                if let Some(s) = segment { p.segments = vec![s]; }
+                p.mix.mode = "original".into();
+                let result = crate::export::ExportEngine::run(&db, &p, &o, "legacy-color-case").unwrap();
+                let v: Value = serde_json::from_str(&result).unwrap();
+                assert_eq!(v["metrics"]["filterPath"], "legacy", "{kind}/{case}");
+                let out_path = v["savedTo"].as_str().filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                    .or_else(|| v["file"].as_str().and_then(|f| db.asset(f).ok()))
+                    .expect("no output");
+                let info = crate::process::probe(&db, &fp, &out_path).unwrap();
+                let stream = info["streams"].as_array().and_then(|a| a.iter().find(|s| {
+                    s.get("codec_type").and_then(Value::as_str) == Some("video")
+                })).expect("no video stream");
+                let tag = |k: &str| stream.get(k).and_then(Value::as_str).unwrap_or("");
+                if let Some((r, s, trc, p)) = tags {
+                    assert_eq!(tag("color_range"), r, "{kind}/{case} range");
+                    assert_eq!(tag("color_space"), s, "{kind}/{case} space");
+                    assert_eq!(tag("color_transfer"), trc, "{kind}/{case} transfer");
+                    assert_eq!(tag("color_primaries"), p, "{kind}/{case} primaries");
+                } else {
+                    assert_eq!(tag("color_range"), "", "{kind}/{case} untagged range");
+                    assert_eq!(tag("color_space"), "", "{kind}/{case} untagged space");
+                    assert_eq!(tag("color_transfer"), "", "{kind}/{case} untagged transfer");
+                    assert_eq!(tag("color_primaries"), "", "{kind}/{case} untagged primaries");
+                }
+                let out_raw = raw_frame(&out_path);
+                let xs = [22usize, 68, 114, 160, 205, 251, 297];
+                if case == "scale" {
+                    for sx in xs {
+                        let src_px = sample_yuv(&src_raw, sx, 90);
+                        let ox = 80 + sx / 2;
+                        let out_px = sample_yuv(&out_raw, ox, 90);
+                        assert!(close(src_px, out_px, 10), "{kind}/scale x={sx} src={src_px:?} out={out_px:?}");
+                    }
+                    let corner = sample_yuv(&out_raw, 4, 4);
+                    assert!(close(corner, (16, 128, 128), 4), "{kind}/scale bg={corner:?}");
+                } else if case == "rotation" {
+                    for sx in xs {
+                        let src_px = sample_yuv(&src_raw, sx, 90);
+                        let out_px = sample_yuv(&out_raw, 319 - sx, 179 - 90);
+                        assert!(close(src_px, out_px, 14), "{kind}/rotation x={sx} src={src_px:?} out={out_px:?}");
+                    }
+                } else {
+                    for sx in xs {
+                        let src_px = sample_yuv(&src_raw, sx, 90);
+                        let out_px = sample_yuv(&out_raw, sx, 90);
+                        assert!(close(src_px, out_px, 5), "{kind}/{case} x={sx} src={src_px:?} out={out_px:?}");
+                    }
+                    if case == "subtitle" || case == "text" {
+                        let px = sample_yuv(&out_raw, 25, 15);
+                        assert!(close(px, red_expected, 8), "{kind}/{case} red bg={px:?} expected={red_expected:?}");
+                    } else if case == "image" {
+                        let px = sample_yuv(&out_raw, 40, 30);
+                        assert!(close(px, red_expected, 8), "{kind}/image red={px:?} expected={red_expected:?}");
+                    }
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
