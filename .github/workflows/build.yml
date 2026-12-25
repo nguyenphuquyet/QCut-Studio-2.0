@@ -469,9 +469,16 @@ jobs:
             VERSION=$(awk -F'"' '/^version[[:space:]]*=[[:space:]]*"/ {print $2; exit}' Cargo.toml)
             TAG="v${VERSION}"
           fi
+          NOTES_FILE="docs/releases/${TAG}.md"
           echo "Release tag: ${TAG}"
           ls -lh release-assets
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "QCut Studio ${TAG}" --generate-notes
+            if [[ -f "$NOTES_FILE" ]]; then
+              gh release create "$TAG" --title "QCut Studio ${TAG}" --notes-file "$NOTES_FILE"
+            else
+              gh release create "$TAG" --title "QCut Studio ${TAG}" --generate-notes
+            fi
+          elif [[ -f "$NOTES_FILE" ]]; then
+            gh release edit "$TAG" --notes-file "$NOTES_FILE"
           fi
           gh release upload "$TAG" release-assets/* --clobber
