@@ -7,6 +7,8 @@ import {
   defaultFileName,
   inferPlatform,
   isPlatformId,
+  isRemovedPlatformId,
+  looksLikeRemovedPlatform,
   platformDownloadPath,
   type PlatformDownload,
   type PlatformId,
@@ -108,11 +110,15 @@ function normalizeDownload(
   const item = raw as Record<string, unknown>;
   const downloadUrl = String(item.downloadUrl ?? item.url ?? '').trim();
   if (!/^https?:\/\//i.test(downloadUrl)) return null;
+  const rawName = String(item.fileName ?? item.filename ?? '');
+  if (isRemovedPlatformId(item.platform) || looksLikeRemovedPlatform(rawName, downloadUrl)) {
+    return null;
+  }
   const platform = isPlatformId(item.platform)
     ? item.platform
-    : inferPlatform(String(item.fileName ?? item.filename ?? ''), downloadUrl);
+    : inferPlatform(rawName, downloadUrl);
   const fileName =
-    sanitizeFileName(String(item.fileName ?? item.filename ?? '')) ||
+    sanitizeFileName(rawName) ||
     fileNameFromUrl(downloadUrl) ||
     defaultFileName(version, platform);
   const rawSha = String(item.sha256 ?? '').trim().toLowerCase();
@@ -295,6 +301,11 @@ export function buildRelease(input: ReleaseInput): Release {
     if (!/^https?:\/\//i.test(rawUrl)) {
       throw new Error('URL tải xuống phải bắt đầu bằng http:// hoặc https://');
     }
+    if (isRemovedPlatformId(rawPlatformText) || looksLikeRemovedPlatform(rawFileName, rawUrl)) {
+      throw new Error(
+        'Chỉ hỗ trợ bộ cài Windows x64 (Standard hoặc Legacy GPU); Linux/macOS đã bị bỏ'
+      );
+    }
     if (rawPlatformText && !isPlatformId(rawPlatform)) {
       throw new Error('Nền tảng tải xuống không hợp lệ');
     }
@@ -331,6 +342,11 @@ export function buildRelease(input: ReleaseInput): Release {
       throw new Error('SHA-256 phải gồm đúng 64 ký tự hex (hoặc để trống)');
     }
     const inputName = sanitizeFileName(String(input.fileName ?? ''));
+    if (looksLikeRemovedPlatform(inputName, downloadUrl)) {
+      throw new Error(
+        'Chỉ hỗ trợ bộ cài Windows x64 (Standard hoặc Legacy GPU); Linux/macOS đã bị bỏ'
+      );
+    }
     const platform = inferPlatform(inputName, downloadUrl);
     const fileName = inputName || fileNameFromUrl(downloadUrl) || defaultFileName(version, platform);
     downloads.push({ platform, downloadUrl, fileName, sha256 });

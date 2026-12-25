@@ -1,9 +1,10 @@
 export const PLATFORM_IDS = [
   'windows-x64',
-  'linux-x64',
-  'macos-arm64',
-  'macos-x86_64',
+  'windows-x64-legacy',
 ] as const;
+
+// Các nền tảng đã bỏ khỏi trang tải xuống; vẫn nhận diện để lọc dữ liệu cũ.
+const REMOVED_PLATFORM_IDS = ['linux-x64', 'macos-arm64', 'macos-x86_64'] as const;
 
 export type PlatformId = (typeof PLATFORM_IDS)[number];
 
@@ -26,35 +27,19 @@ export interface PlatformMeta {
 export const PLATFORMS: PlatformMeta[] = [
   {
     id: 'windows-x64',
-    label: 'Windows x64',
-    shortLabel: 'Windows x64',
-    buttonLabel: 'Windows',
-    hint: 'Bộ cài MSI hoặc bản portable (.zip)',
-    fileHint: 'QCut-Studio-<version>-win-x64.msi',
+    label: 'Windows x64 (Standard)',
+    shortLabel: 'Windows Standard',
+    buttonLabel: 'Windows (Standard)',
+    hint: 'Bộ cài .exe cho Windows 10/11 64-bit (GPU đời mới)',
+    fileHint: 'QCut-Studio-<version>-win64-setup.exe',
   },
   {
-    id: 'linux-x64',
-    label: 'Linux x64',
-    shortLabel: 'Linux x64',
-    buttonLabel: 'Linux',
-    hint: 'Gói nén .tar.gz',
-    fileHint: 'QCut-Studio-<version>-linux-x64.tar.gz',
-  },
-  {
-    id: 'macos-arm64',
-    label: 'macOS Apple Silicon',
-    shortLabel: 'macOS arm64',
-    buttonLabel: 'Apple Silicon',
-    hint: 'Gói nén .zip · arm64',
-    fileHint: 'QCut-Studio-<version>-macos-arm64.zip',
-  },
-  {
-    id: 'macos-x86_64',
-    label: 'macOS Intel (x86_64)',
-    shortLabel: 'macOS x86_64',
-    buttonLabel: 'Intel',
-    hint: 'Gói nén .zip · x86_64',
-    fileHint: 'QCut-Studio-<version>-macos-x86_64.zip',
+    id: 'windows-x64-legacy',
+    label: 'Windows x64 (Legacy GPU)',
+    shortLabel: 'Windows Legacy GPU',
+    buttonLabel: 'Windows (Legacy GPU)',
+    hint: 'Bộ cài .exe cho Windows 10/11 64-bit + GPU NVIDIA Kepler/Maxwell/Pascal',
+    fileHint: 'QCut-Studio-<version>-win64-legacy-gpu-setup.exe',
   },
 ];
 
@@ -66,14 +51,18 @@ export function isPlatformId(value: unknown): value is PlatformId {
   return typeof value === 'string' && (PLATFORM_IDS as readonly string[]).includes(value);
 }
 
+export function isRemovedPlatformId(value: unknown): boolean {
+  return typeof value === 'string' && (REMOVED_PLATFORM_IDS as readonly string[]).includes(value);
+}
+
+export function looksLikeRemovedPlatform(fileName: string, url = ''): boolean {
+  const haystack = `${fileName} ${url}`.toLowerCase();
+  return /(linux|macos|darwin|osx|\.dmg|\.pkg|\.appimage|\.tar\.gz|\.tgz)/.test(haystack);
+}
+
 export function inferPlatform(fileName: string, url = ''): PlatformId {
   const haystack = `${fileName} ${url}`.toLowerCase();
-  if (/macos|darwin|osx|\.dmg/.test(haystack)) {
-    if (/arm64|aarch64|apple[-_ ]?silicon/.test(haystack)) return 'macos-arm64';
-    if (/x86_64|x64|intel|amd64/.test(haystack)) return 'macos-x86_64';
-    return 'macos-arm64';
-  }
-  if (/linux/.test(haystack)) return 'linux-x64';
+  if (/legacy[-_ ]?gpu/.test(haystack)) return 'windows-x64-legacy';
   return 'windows-x64';
 }
 

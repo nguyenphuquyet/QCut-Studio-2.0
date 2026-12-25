@@ -27,7 +27,6 @@ import {
 } from 'antd';
 import {
   ApiOutlined,
-  AppleOutlined,
   CheckOutlined,
   ClockCircleOutlined,
   CloudDownloadOutlined,
@@ -36,7 +35,6 @@ import {
   DownloadOutlined,
   InfoCircleOutlined,
   LinkOutlined,
-  LinuxOutlined,
   LockOutlined,
   LogoutOutlined,
   RocketOutlined,
@@ -102,10 +100,8 @@ const INITIAL_PUBLISH_VALUES: PublishValues = {
   downloads: PLATFORMS.map(() => ({ downloadUrl: '', fileName: '', sha256: '' })),
 };
 
-function platformIcon(id: PlatformId) {
-  if (id === 'windows-x64') return <WindowsOutlined />;
-  if (id === 'linux-x64') return <LinuxOutlined />;
-  return <AppleOutlined />;
+function platformIcon(_id: PlatformId) {
+  return <WindowsOutlined />;
 }
 
 function formatDateTime(value: string): string {
@@ -606,7 +602,7 @@ export default function AdminPage() {
                                   multiple={false}
                                   showUploadList={false}
                                   disabled={uploading}
-                                  accept=".msi,.exe,.zip,.gz,.tgz,.dmg,.pkg"
+                                  accept=".exe"
                                   beforeUpload={(file) => {
                                     void handleFileSelected(platform.id, file);
                                     return Upload.LIST_IGNORE;

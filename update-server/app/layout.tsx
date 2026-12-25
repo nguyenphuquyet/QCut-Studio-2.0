@@ -6,7 +6,7 @@ import './globals.css';
 export const metadata: Metadata = {
   title: 'QCut Studio — Dựng video, phụ đề & lồng tiếng AI',
   description:
-    'QCut Studio là ứng dụng dựng video, nhận dạng phụ đề, quét phụ đề cứng, dịch thuật AI và lồng tiếng bằng Piper trên Windows, Linux và macOS.',
+    'QCut Studio là ứng dụng dựng video, nhận dạng phụ đề, quét phụ đề cứng, dịch thuật AI và lồng tiếng bằng Piper trên Windows 10/11 64-bit.',
   icons: {
     icon: '/logo.png',
     shortcut: '/logo.png',

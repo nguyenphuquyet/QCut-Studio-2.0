@@ -18,7 +18,6 @@ import {
 } from 'antd';
 import {
   ApiOutlined,
-  AppleOutlined,
   ArrowRightOutlined,
   AudioOutlined,
   CheckCircleFilled,
@@ -30,7 +29,6 @@ import {
   FileTextOutlined,
   FundProjectionScreenOutlined,
   InfoCircleOutlined,
-  LinuxOutlined,
   PlayCircleOutlined,
   RocketOutlined,
   ScanOutlined,
@@ -64,10 +62,8 @@ export interface ReleaseInfo {
   downloads: ReleaseDownloadInfo[];
 }
 
-function platformIcon(platform: PlatformId) {
-  if (platform === 'windows-x64') return <WindowsOutlined />;
-  if (platform === 'linux-x64') return <LinuxOutlined />;
-  return <AppleOutlined />;
+function platformIcon(_platform: PlatformId) {
+  return <WindowsOutlined />;
 }
 
 function formatDate(value: string): string {
@@ -144,7 +140,7 @@ const FEATURES = [
     bg: '#eef2ff',
     title: 'Công cụ đóng gói sẵn',
     desc: 'Bộ cài đi kèm FFmpeg/FFprobe, Piper + giọng, RapidOCR, Python + faster-whisper và ONNX Runtime động chính thức.',
-    tags: ['Không cần cài Python', 'Windows / Linux / macOS', 'ONNX Runtime'],
+    tags: ['Không cần cài Python', 'Windows 10/11 64-bit', 'ONNX Runtime'],
   },
 ];
 
@@ -216,7 +212,7 @@ export default function LandingPage({
           <div>
             <span className="hero-eyebrow">
               <RocketOutlined />
-              QCut Studio 1.0.0 · Rust + egui/eframe
+              QCut Studio {latest?.version ?? '1.0.11'} · Rust + egui/eframe
             </span>
             <Title level={1}>
               Dựng video, phụ đề và <span className="hero-highlight">lồng tiếng AI</span> trong một
@@ -225,7 +221,7 @@ export default function LandingPage({
             <Paragraph className="hero-lead">
               QCut Studio kết hợp nhận dạng giọng nói faster-whisper, quét phụ đề cứng RapidOCR, dịch
               thuật AI theo ngữ cảnh và lồng tiếng Piper — tất cả trong một ứng dụng desktop gọn nhẹ,
-              chạy ổn định trên Windows, Linux và macOS.
+              chạy ổn định trên Windows 10/11 64-bit.
             </Paragraph>
             <div className="hero-actions">
               <Button type="primary" size="large" href="#download" icon={<DownloadOutlined />}>
@@ -518,8 +514,7 @@ export default function LandingPage({
                     <li>
                       <CheckCircleFilled />
                       <span>
-                        Windows 10/11 64-bit (MSI hoặc bản portable), Linux x64 và macOS Intel
-                        x86_64 / Apple Silicon
+                        Windows 10/11 64-bit (bộ cài .exe Standard hoặc Legacy GPU)
                       </span>
                     </li>
                     <li>
@@ -560,10 +555,11 @@ export default function LandingPage({
             >
               <div>
                 <Text strong style={{ display: 'block', fontSize: 15.5 }}>
-                  Chọn nền tảng
+                  Chọn bản cài đặt
                 </Text>
                 <Text type="secondary" style={{ fontSize: 13 }}>
-                  Bản cài đặt tương ứng cho từng hệ điều hành và kiến trúc CPU.
+                  Hai bản cài cho Windows 10/11 64-bit: Standard cho GPU đời mới, Legacy GPU cho GPU
+                  NVIDIA Kepler/Maxwell/Pascal.
                 </Text>
               </div>
               <Tag color="blue" style={{ marginInlineEnd: 0 }}>
@@ -578,7 +574,7 @@ export default function LandingPage({
                   ? download?.fileName || defaultFileName(latest.version, platform.id)
                   : platform.fileHint;
                 return (
-                  <Col xs={24} sm={12} lg={6} key={platform.id}>
+                  <Col xs={24} sm={12} lg={12} key={platform.id}>
                     <Card
                       className={`platform-card${download ? '' : ' unavailable'}`}
                       styles={{
