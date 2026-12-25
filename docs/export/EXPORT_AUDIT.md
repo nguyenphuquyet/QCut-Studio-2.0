@@ -1,6 +1,6 @@
 # EXPORT AUDIT — QCut Studio
 
-> **NHÃN ẢNH CHỤP LỊCH SỬ (baseline trước thay đổi):** Nội dung tài liệu này là bản kiểm kê ban đầu tại commit nền `e8242f6` (khi đó `Cargo.toml` = 1.0.7), **không phải mô tả hiện trạng 1.0.9**. Các mục về CI 3 nền tảng, thiếu GPU compositing/zero-copy, thiếu direct remux/10-bit/tài nguyên... được giữ lại làm mốc lịch sử; trạng thái hiện tại xem `IMPLEMENTATION_PLAN.md`, `HARDWARE_COMPATIBILITY.md`, `EXPORT_ARCHITECTURE.md`, `BENCHMARK.md`. Version hiện tại theo `Cargo.toml` là **1.0.9**.
+> **NHÃN ẢNH CHỤP LỊCH SỬ (baseline trước thay đổi):** Nội dung tài liệu này là bản kiểm kê ban đầu tại commit nền `e8242f6` (khi đó `Cargo.toml` = 1.0.7), **không phải mô tả hiện trạng 1.0.10**. Các mục về CI 3 nền tảng, thiếu GPU compositing/zero-copy, thiếu direct remux/10-bit/tài nguyên... được giữ lại làm mốc lịch sử; trạng thái hiện tại xem `IMPLEMENTATION_PLAN.md`, `HARDWARE_COMPATIBILITY.md`, `EXPORT_ARCHITECTURE.md`, `BENCHMARK.md`. Version hiện tại theo `Cargo.toml` là **1.0.10**.
 
 ## 0. Phạm vi & sai lệch phiên bản
 

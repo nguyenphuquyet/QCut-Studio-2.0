@@ -215,6 +215,8 @@ fn main() -> eframe::Result {
     clear_bundle_quarantine();
     let root = process::data_root();
     let _ = std::fs::create_dir_all(&root);
+    // Lưu vị trí/kích thước/trạng thái cửa sổ vào thư mục dữ liệu để lần mở sau khôi phục đúng như lúc đóng.
+    let window_state_path = root.join("window-state.ron");
     diag::init(&root, "app");
     {
         let crash_root = root.clone();
@@ -271,6 +273,7 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport,
+        persistence_path: Some(window_state_path),
         ..Default::default()
     };
 

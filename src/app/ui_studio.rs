@@ -1236,16 +1236,7 @@ impl App {
         }
         let completed = job.status == "completed";
         let result_path = if completed {
-            super::job_result_path(&job).map(|raw| {
-                if std::path::Path::new(&raw).is_absolute() {
-                    raw
-                } else {
-                    self.db
-                        .asset(&raw)
-                        .map(|pb| pb.to_string_lossy().to_string())
-                        .unwrap_or(raw)
-                }
-            })
+            super::job_result_path(&self.db, &job)
         } else {
             None
         };

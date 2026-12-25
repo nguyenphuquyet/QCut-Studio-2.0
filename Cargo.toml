@@ -1,6 +1,6 @@
 [package]
 name = "qcut-studio"
-version = "1.0.9"
+version = "1.0.10"
 edition = "2021"
 default-run = "qcut-studio"
 
@@ -9,7 +9,7 @@ name = "qcut-studio"
 path = "src/main.rs"
 
 [dependencies]
-eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "wayland", "x11", "clipboard"] }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "wayland", "x11", "clipboard", "persistence"] }
 arboard = "3"
 egui = "0.38.1"
 egui_extras = { version = "0.38.1", features = ["svg"] }

@@ -665,16 +665,34 @@ fn basename(p: &str) -> String {
         .unwrap_or_else(|| p.to_string())
 }
 
-fn job_result_path(job: &Job) -> Option<String> {
+/// Resolve the path in a job result to a usable absolute path.
+/// `savedTo` is already absolute; a relative `file` name refers to `<data>/assets`.
+fn resolve_result_path(db: &Db, raw: &str) -> String {
+    let p = Path::new(raw);
+    if p.is_absolute() {
+        return raw.to_string();
+    }
+    if let Ok(asset) = db.asset(raw) {
+        return asset.to_string_lossy().to_string();
+    }
+    let in_root = db.root.join(raw);
+    if in_root.exists() {
+        return in_root.to_string_lossy().to_string();
+    }
+    db.assets_dir().join(raw).to_string_lossy().to_string()
+}
+
+fn job_result_path(db: &Db, job: &Job) -> Option<String> {
     if job.result.trim().is_empty() {
         return None;
     }
     let v: Value = serde_json::from_str(&job.result).ok()?;
-    v.get("savedTo")
+    let raw = v
+        .get("savedTo")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .or_else(|| v.get("file").and_then(Value::as_str).filter(|s| !s.is_empty()))
-        .map(String::from)
+        .or_else(|| v.get("file").and_then(Value::as_str).filter(|s| !s.is_empty()))?;
+    Some(resolve_result_path(db, raw))
 }
 
 fn hash_str(s: &str) -> u64 {
@@ -2787,7 +2805,7 @@ impl App {
                                     );
                                 }
                                 if job.kind == "export" && job.status == "completed" {
-                                    if let Some(path) = job_result_path(job) {
+                                    if let Some(path) = job_result_path(&self.db, job) {
                                         ui.add(
                                             egui::Label::new(
                                                 RichText::new(&path).size(12.0).color(theme::ok()),
@@ -2855,8 +2873,23 @@ impl App {
     fn reveal_in_explorer(path: &str) {
         #[cfg(windows)]
         {
+            use std::os::windows::process::CommandExt;
+            let normalized = path.replace('/', "\\");
+            let target = Path::new(path);
+            // Explorer cần đúng cú pháp `/select,"<đường dẫn>"` (không để Rust tự quote cả
+            // `/select,...`), nếu không đường dẫn có khoảng trắng sẽ mở sai thư mục.
+            let arg = if target.is_file() {
+                format!("/select,\"{}\"", normalized)
+            } else {
+                let dir = target
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .map(|p| p.to_string_lossy().replace('/', "\\"))
+                    .unwrap_or(normalized);
+                format!("\"{}\"", dir)
+            };
             let _ = std::process::Command::new("explorer")
-                .arg(format!("/select,{}", path))
+                .raw_arg(arg)
                 .spawn();
         }
         #[cfg(target_os = "macos")]
@@ -2865,9 +2898,11 @@ impl App {
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            if let Some(dir) = Path::new(path).parent() {
-                let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
-            }
+            let dir = Path::new(path)
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new(path));
+            let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
         }
     }
 
@@ -4409,6 +4444,17 @@ impl eframe::App for App {
         theme::panel().to_normalized_gamma_f32()
     }
 
+    /// Chỉ lưu trạng thái cửa sổ (vị trí/kích thước/maximize) trong `window-state.ron`,
+    /// không lưu bộ nhớ egui để tránh mang theo trạng thái widget giữa các phiên.
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+
+    /// Lưu định kỳ thường xuyên hơn mặc định 30s để không mất thay đổi nếu ứng dụng bị đóng đột ngột.
+    fn auto_save_interval(&self) -> Duration {
+        Duration::from_secs(5)
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let perf_t0 = Instant::now();
         let ctx = ui.ctx().clone();
@@ -4468,6 +4514,26 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn job_result_path_resolves_relative_asset_and_keeps_absolute() {
+        let root = std::env::temp_dir().join(format!("qcut-job-path-{}", crate::model::new_id()));
+        let db = Db::open(root.clone()).unwrap();
+        let mut job = Job::default();
+        let abs = root.join("exports").join("Video demo.mp4");
+        job.result = json!({"savedTo": abs.to_string_lossy(), "file": ""}).to_string();
+        assert_eq!(
+            job_result_path(&db, &job).unwrap(),
+            abs.to_string_lossy().to_string()
+        );
+        job.result = json!({"savedTo": "", "file": "abc123.mp4"}).to_string();
+        let expected = db.asset("abc123.mp4").unwrap();
+        assert_eq!(
+            std::path::PathBuf::from(job_result_path(&db, &job).unwrap()),
+            expected
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
 
     const SRT: &str = "\u{feff}1\r\n00:00:00,000 --> 00:00:02,000\r\nXin chào\r\ntiếp theo\r\n\r\n2\r\n00:00:02,000 --> 00:00:04,000\r\nTạm biệt\r\n";
 

@@ -2497,7 +2497,7 @@ impl super::App {
                                             );
                                         }
                                         if job.kind == "export" && job.status == "completed" {
-                                            if let Some(path) = job_result_path(job) {
+                                            if let Some(path) = job_result_path(&self.db, job) {
                                                 ui.add_space(4.0);
                                                 ui.add(
                                                     egui::Label::new(
